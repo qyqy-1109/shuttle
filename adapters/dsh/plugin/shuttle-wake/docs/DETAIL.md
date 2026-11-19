@@ -41,3 +41,11 @@
 `wakeLog` 里的 `event` 值：`armed`（已挂上监视）、`wake`（唤醒成功，含 seq 区间与耗时起点）、`no-live-agent`（匹配不到活会话，未推进读指针）、`followup-failed`、`watch-failed`、`no-channel-file`、`torn-line`、`disposed`。
 
 延迟读数怎么算：`wake.ts` 减去该条消息在通道里的 `ts`。
+
+## 两种装法（DSH 侧）
+
+1. **bundle**：`plugin_manager install_bundle` 装成本地包。能在插件管理页看到、能开关；但每次安装/卸载都会在 profile 里跑 `pnpm install`，把不在 lockfile 里的依赖剪进 `node_modules/.ignored/`，界面插件会整块不渲染。详见 `adapters/dsh/README.md` §9。
+2. **path**：在 `$DSH_PROFILE_DIR/cordis.patch.yml` 里 `insert` 一行，`name` 用相对路径指向本包的 `index.js`。不跑 pnpm、不碰 `node_modules`，改代码不用重装；代价是不出现在插件管理页里，且路径相对 patch 文件、profile 挪了就断。实测热加载生效、唤醒 419ms。详见 `adapters/dsh/README.md` §10。
+
+本机现在用的是第 2 种。
+

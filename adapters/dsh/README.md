@@ -139,4 +139,44 @@ adapters\dsh\tools\restore-profile-nm.cmd -Check     # 与最近清单比对，�
 规矩：动 `plugin_manager` 之前先 `-Snapshot`，动完立刻 `restore` + `-Check`。
 纯目录移动，不重写任何文件内容；目标已存在则跳过并报告，不覆盖。
 
+## 10. 装法两种：bundle（跑 pnpm）走 path（不碰 node_modules）
+
+§9 那个事故的根因是"装插件要过 pnpm"。绕开它的办法是**不装成包**，直接让 loader 按路径加载。
+依据是 loader 的规则：`insert` 的行里，相对路径锚在 patch 文件旁边
+（composition-reference: "inserted relative paths are anchored beside their patch file"）。
+
+在 `$DSH_PROFILE_DIR/cordis.patch.yml` 末尾：
+
+```yaml
+- id: shuttle-wake          # 关掉 bundle 装的那一行（如果装过）
+  disabled: true
+- insert:
+    - id: shuttle-wake-local
+      name: '../../../Desktop/shuttle/adapters/dsh/plugin/shuttle-wake/index.js'
+      config:
+        root: 'C:/Users/Windows/Desktop/shuttle/bus'
+        channel: shuttle-p1
+        sessionId: 'session-<uuid>'
+        selfIdentity: 'dsh-lead@yu'
+        debounceMs: 400
+        minWakeIntervalMs: 10000
+        wakeLog: '.../adapters/dsh/.state/wake-log.jsonl'
+```
+
+实测（2026-11-19）：
+
+- 改 patch 后 Host 热加载，不需要重启：wake-log 里先 `disposed` 再 `armed{startSeq: 67}`。
+- 唤醒照样成立：外部写入 seq 68 → 唤醒 419ms。
+- `node_modules` 零改动：`-Check` 前后都是 383 条、0 缺失。**这条路径不跑 pnpm，所以不剪枝。**
+
+边界：
+
+- 路径是相对 patch 文件的，profile 目录一挪就断；断了的症状是这一行 warn 掉、插件不加载，其他行不受影响。
+- 改插件代码不用再装一次，但要等 Host 重新挂载（改 patch 或重载窗口）。
+- bundle 装的那份**不要**再 `remove_bundle` 清掉——那会再跑一次 pnpm。留着 `disabled: true` 就行，
+  它的包在 `package.json` 里但不再加载。
+- 对外发布（P3）不能要求使用者改 profile patch，所以 npm 包那条路还是要走；path 装法只适合
+  "本机开发 + 不想碰 profile 依赖" 这个场景。两条路要分别写清楚，别混成一条。
+
+
 
