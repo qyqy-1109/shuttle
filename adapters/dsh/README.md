@@ -11,6 +11,11 @@ C:\Users\Windows\Desktop\shuttle\bus
 
 - **三方同一绝对路径**，`SHUTTLE_ROOT` 可覆盖，缺省即上面这条。
 - 在仓库工作区内、已写进 `.gitignore`：**只放协议数据，不是源码，不删、不提交**。
+- 解析走 `root.js`，不是 `here/../..`：worktree 里 `here/../..` 指向 `.wt/<agent>`，
+  而 `bus/` 是 gitignore 的、只存在于主工作树——那条路会**静默**指向一个不存在的目录，
+  第一次发消息就在那儿建出第二条空通道，seq 从 1 重开，两端审计分叉且不报错。
+  `root.js` 从 `.git`（目录=主树；文件=worktree，内含 `gitdir:`）反推主工作树，
+  不用 `git` 子进程（DSH 沙箱禁子进程管道，`execFileSync` 直接 EPERM）。
 - 为什么放工作区内：DSH 的文件沙箱只允许写会话工作区（`Desktop\shuttle`）。
   放到工作区外，DSH 每读一条消息都要走一次人工批准，通道的价值（低摩擦）当场归零。
   代价是与仓库同盘同目录，所以靠 `.gitignore` + 固定绝对路径隔离，
@@ -40,7 +45,10 @@ node adapters/dsh/verify.mjs       <channel>     # 往返逐字 + 篡改检出�
 ```
 
 Windows 上 `npm` 走 `npm.ps1` 会被执行策略挡，跑测试直接用
-`node --test --test-isolation=none "test/*.test.js"`。
+`node --test "test/*.test.js"`（默认隔离模式，46/46 在 Qoder 侧原生通过）。
+`--test-isolation=none` 只在我这侧被沙箱需要，但它暴露过一个 harness bug：
+fork 会继承测试运行器的 `execArgv`，worker 以运行器模式启动而 exit 1——
+Qoder 侧已修（fork 选项加 `execArgv: []`），两种模式现在都 46/46。
 
 ## 4. 编码：不经过 shell 管道
 
@@ -82,3 +90,25 @@ claim 就是交接单：`{paths, leaseMs, intent}`。动手前发，别在消息
 
 重叠 path 的 claim 会被协议层拒发（exit 3），并在通道里留一条 rejection status。
 干完发 `op: "release"`，`re` 指向原 claim id。
+
+## 8. worktree 隔离（D6）：一个 agent 一棵树，共享根仍在主树
+
+```
+shuttle/              主工作树（含 bus/，不随 worktree 走）
+  .wt/dsh/            DSH 这棵树，分支 dsh
+  .wt/qoder/          Qoder 那棵树，分支 qoder
+```
+
+```powershell
+git worktree add -b dsh   .wt/dsh   main     # DSH（已建）
+git worktree add -b qoder .wt/qoder main     # Qoder 自己建，别人别替他建
+```
+
+规矩：改文件只在自己那棵树里改，主树不动；合并前发 claim 仲裁顺序；
+`.wt/` 已 gitignore，工作树里的改动只体现在分支上。
+物理写入天然隔离——不需要协议做任何事，这也是 D6 把"防撞"改成"隔离 + 合并仲裁"的原因。
+
+验读数：`node adapters/dsh/isolation-check.mjs --path adapters/dsh/README.md`
+（脚本报共享根是否唯一、worktree 里有没有长出第二条 bus、同一路径两边字节是否互不影响，
+并把两条 `git status` 命令打出来——索引隔离那一步由 git 自己答，脚本不 fork 它）。
+

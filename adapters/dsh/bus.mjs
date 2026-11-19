@@ -26,11 +26,11 @@ import {
   ensureRoot, listChannels, send, readMessages, validate,
   rebuildClaims, saveCard, loadCards, ClaimConflictError,
 } from '../../src/index.js';
+import { resolveRoot } from './root.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = process.env.SHUTTLE_ROOT
-  ? path.resolve(process.env.SHUTTLE_ROOT)
-  : path.resolve(here, '..', '..', 'bus');
+// 共享根解析见 root.js：worktree 里不能用 here/../.. 推，否则静默分叉一条空通道。
+const ROOT = resolveRoot(here);
 const ME = process.env.SHUTTLE_ME || 'dsh-lead@yu';
 const STATE = path.join(here, '.state');
 
