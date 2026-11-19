@@ -7,7 +7,7 @@ import {
 
 const [root, cmd, ...rest] = process.argv.slice(2);
 if (!root || !cmd) {
-  console.error('usage: shuttle <root> send|read|validate|claims|card|channels <channel> [json|-] [--from-seq N]');
+  console.error('usage: shuttle <root> send|read|validate|claims|card|cards|channels <channel> [json|-] [--from-seq N]');
   process.exit(1);
 }
 
@@ -32,6 +32,8 @@ try {
     console.log(JSON.stringify(rebuildClaims(root, rest[0])));
   } else if (cmd === 'card') {
     console.log(JSON.stringify(saveCard(root, readJson(rest[0]))));
+  } else if (cmd === 'cards') {
+    console.log(JSON.stringify({ root, cards: loadCards(root) }));
   } else if (cmd === 'channels') {
     console.log(JSON.stringify(listChannels(root)));
   } else {
