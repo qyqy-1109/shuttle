@@ -104,6 +104,19 @@ act、payload、evidence 引用、requiresHuman。**改历史 = 删行，禁止*
   协商走 work 通道，谈不拢升 decision。租约到期自动释放，续租要重发。
 - 违约（绕过 claim 先合、写进别人的 worktree）审计里照样一目了然。
   claim 不是锁，但仲裁是真的。
+- **worktree 下共享根会静默分叉**（2026-11-19 实测，5b57974 修）：bus/ 被 gitignore、
+  只存在于主工作树；从 `.wt/<agent>` 出发的朴素相对路径会解析到不存在的目录，
+  第一条消息就在那儿新建空通道、seq 从 1 重开、两端审计当场分叉，且不报一个字。
+  适配器必须从 `.git` 反推主工作树（目录→取其父级；文件→解析 `gitdir:` 并砍掉
+  `/.git/worktrees/` 段），实现见 adapters/dsh/root.js。这个坑只有真建 worktree 才撞得到。
+- **字节哈希判据以 EOL 锁定为前提**（2026-11-19 实测，cd003c0）：隔离验收比的是
+  跨树同路径字节哈希，core.autocrlf 会静默改字节，同一内容因 checkout 时机不同
+  哈希不同，判据给出假"不同"。仓库已锁 `* text=auto eol=lf`；规则只约束进索引与
+  之后的 checkout，现存工作树统一需显式重签，且有未提交改动时不得顺手 renormalize。
+- 仲裁生效的测量形态（2026-11-19 首轮双人步）：重叠 claim 被拒发（exit 3 +
+  rejection status 双方信息齐全），**被拒方挤不掉既有租约**（active claims 不变），
+  持有者先合、释放，后来者再 claim 再合——物理隔离是 worktree 的活，
+  claim 只管谁先合，两件事在读数里分开。
 
 ### D7：文件优先，钩子唤醒，追加持锁
 
