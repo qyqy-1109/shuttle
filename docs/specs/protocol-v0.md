@@ -131,8 +131,18 @@ act、payload、evidence 引用、requiresHuman。**改历史 = 删行，禁止*
   实现期实测补充：Windows 下锁文件被他进程持有或处于 delete-pending 时，
   `open 'wx'` 返回 EPERM/EBUSY 而非 EEXIST——锁获取必须把这两种码也当竞争重试，
   否则并发下直接崩（已修，测试覆盖）。锁语义跨宿主有差异，适配器各自验证。
-- 实时性不靠轮询：Qoder 挂 `FileChanged` 钩子盯通道文件，一变即唤醒；
-  DSH 侧挂它自己的事件。唤醒适配器各宿主各写，协议本身不知道宿主存在。
+- 实时性不靠轮询，但唤醒机制按宿主实测，不写纸上假设（2026-11-19 P2 实测修正）：
+  - Qoder Desktop 0.5.14 的 `FileChanged` 钩子真实存在（官方文档核实），但实测**只对
+    agent 工具写入触发**（Write→add / Edit→change）；外部进程追加不触发，
+    watchPaths 注册后亦不触发（10s 观察窗，scratch 判别实验）。原假设"盯通道文件
+    一变即唤醒"对外部写入不成立——而跨宿主消息恰恰都是外部写入。
+  - Qoder 侧实际唤醒路径：`fs.watch`（事件驱动、零轮询）+ 宿主通知面（Monitor），
+    见 adapters/qoder/watch.mjs。读数：selftest 30 条 avg 102ms / max 324ms /
+    p95 293ms；实弹外部写入落盘→唤醒通知送达 48ms。验收 <5s 成立。
+  - FileChanged 钩子（adapters/qoder/hook.mjs，asyncRewake + exit 2 唤醒）保留用于
+    工具写入场景：手动调用验证通过（exit 2 + 逐字消息块 + 132ms），配置即改即生效；
+    不作为外部写入唤醒路径。DSH 侧无文件事件源，需宿主插件内 fs.watch，P2 待其半边。
+  - 唤醒适配器各宿主各写，协议本身不知道宿主存在——这句不变，且正是本次修正的原因。
 - 升级路径预留：文件唤醒不够用时换本地 HTTP daemon + SSE，**消息形状不变**，
   换的只是运输工具（梭子换船，线还是那根线）。
 
@@ -241,8 +251,9 @@ bindings 机制（分级晋升治理）。
    （root.js 根解析、.gitattributes EOL 锁定、适配器）——形状够用，缺的不在消息结构。
    未达标项如实挂账：唤醒属 P2（DSH 侧 0/1，无文件事件源）；人闸仅审计级；
    追加原子性仅本地 NTFS 量过（网络盘 / 崩溃中途未测）。探针文件已删，证据在通道与历史。
-2. **P2 钩子唤醒**：Qoder FileChanged 适配器 + DSH 事件适配器。
-   验收：消息落盘到对方被唤醒 < 5s，不轮询。
+2. **P2 唤醒适配器**：Qoder 侧 fs.watch + 通知面（已测实：外部写入落盘→唤醒 48ms，
+   selftest p95 293ms，零轮询）；FileChanged 钩子仅工具写入触发，保留不主用（D7 实测注记）。
+   DSH 侧宿主插件 fs.watch 待做。验收：消息落盘到对方被唤醒 < 5s，不轮询。
 3. **P3 通用发布**：协议文档 + 适配器模板 + 最小示例（两个 CLI agent 互发
    measure/critique），GitHub + npm（shuttle-protocol，D9）。
    人闸 UI 先不做，decision 通道靠宿主现有交互。

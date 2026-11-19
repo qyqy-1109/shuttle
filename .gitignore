@@ -6,5 +6,9 @@ bus/
 
 # 宿主本地状态（读游标等），不属于协议真相
 adapters/dsh/.state/
+adapters/qoder/.state/
+
+# Qoder 项目本地钩子配置（机器特定路径，不共享）
+.qoder/settings.local.json
 
 node_modules/
