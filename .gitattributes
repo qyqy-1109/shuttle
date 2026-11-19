@@ -1,0 +1,10 @@
+# EOL 归一化：仓库内文本一律 LF（2026-11-19 yu 拍板）
+#
+# 起因是实测不是洁癖：core.autocrlf=true 在本机已两次在提交时静默把 LF 换成 CRLF
+# （a34fb35 与 d9dadad 的 warning 实证），跨 worktree 的字节哈希对比因此被 EOL 污染。
+# 与项目对 BOM/GBK/CRLF 的纪律一致：不赌任何会改写字节的中间层。
+#
+# 注意边界：这条规则只约束"进索引"和"之后的 checkout"。已经签出的工作树文件不会自己变，
+# 要让现存工作树也统一成 LF，得显式重签（git rm --cached -r . && git reset --hard）。
+# 本轮没做重签：主树有 Qoder 未提交的 bin/shuttle.mjs，重签会连它一起改字节。
+* text=auto eol=lf
