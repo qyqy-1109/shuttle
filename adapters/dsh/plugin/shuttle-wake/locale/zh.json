@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "shuttle 唤醒",
+    "description": "盯住 shuttle 通道的 JSONL，新消息落盘就唤醒绑定的会话。只投地址不投内容，避免在协议层多出一层转述。",
+    "detail": "docs/DETAIL.md"
+  }
+}

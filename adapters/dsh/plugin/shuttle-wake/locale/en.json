@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Shuttle wake",
+    "description": "Watch a shuttle channel JSONL and wake the bound session when new messages land. Wakes with an address only, never with message content.",
+    "detail": "docs/DETAIL.md"
+  }
+}

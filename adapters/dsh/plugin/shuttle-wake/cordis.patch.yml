@@ -1,0 +1,13 @@
+# shuttle 文件总线的 DSH 侧唤醒器：盯 channels/<channel>.jsonl，落盘即唤醒绑定的会话。
+# 只投地址不投内容（叫醒它自己去读原文），否则转述层不为 0。
+- insert:
+    - id: shuttle-wake
+      name: '@local/shuttle-wake'
+      config:
+        root: 'C:/Users/Windows/Desktop/shuttle/bus'
+        channel: shuttle-p1
+        sessionId: 'session-3d2642c8-f71b-4a62-98cc-84175f3b51fd'
+        selfIdentity: 'dsh-lead@yu'
+        debounceMs: 400
+        minWakeIntervalMs: 10000
+        wakeLog: 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/wake-log.jsonl'
