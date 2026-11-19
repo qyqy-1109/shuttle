@@ -112,3 +112,31 @@ git worktree add -b qoder .wt/qoder main     # Qoder 自己建，别人别替他
 （脚本报共享根是否唯一、worktree 里有没有长出第二条 bus、同一路径两边字节是否互不影响，
 并把两条 `git status` 命令打出来——索引隔离那一步由 git 自己答，脚本不 fork 它）。
 
+## 9. 装插件会把 profile 的 node_modules 剪掉（2026-11-19 事故）
+
+`plugin_manager` 的每个写动作（`install_bundle` / `remove_bundle` / `set_*`）都会在
+profile 目录里跑一次 `pnpm install`。pnpm 按 lockfile 对账，把 `node_modules` 里
+**不在依赖记录中**的目录整体挪进 `node_modules/.ignored/`。
+
+本机实测那一次搬走了 100 个包，包括整个 `@deepseek-ai/` 子树（`schemastery`、`cosmokit`、
+`dsh-brand`、`dsh-tool-subagent`、`dsh-subagent-claude-code`）与 express/zod 那一批——
+它们是 profile 里 loom 与 agentero 的界面模块加载时要解析的。后果是插件面板与
+loom 的入口（记忆海、人格）整块不渲染，`cordis.patch.yml` 与 bundle 清单却完全正常，
+所以看起来不像"装坏了"，像"消失了"。
+
+还原：
+
+```powershell
+adapters\dsh\tools\restore-profile-nm.cmd            # 把 .ignored 里的搬回原位
+adapters\dsh\tools\restore-profile-nm.cmd -DryRun    # 只看会搬什么
+adapters\dsh\tools\restore-profile-nm.cmd -Snapshot  # 记录当前 node_modules 清单
+adapters\dsh\tools\restore-profile-nm.cmd -Check     # 与最近清单比对，报缺失
+```
+
+搬回之后还要**重载窗口**（Ctrl+R）或重启：渲染进程已经把那几个模块记成加载失败，
+文件回来了它也不会自己重试。
+
+规矩：动 `plugin_manager` 之前先 `-Snapshot`，动完立刻 `restore` + `-Check`。
+纯目录移动，不重写任何文件内容；目标已存在则跳过并报告，不覆盖。
+
+
