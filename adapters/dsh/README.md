@@ -178,5 +178,37 @@ adapters\dsh\tools\restore-profile-nm.cmd -Check     # 与最近清单比对，�
 - 对外发布（P3）不能要求使用者改 profile patch，所以 npm 包那条路还是要走；path 装法只适合
   "本机开发 + 不想碰 profile 依赖" 这个场景。两条路要分别写清楚，别混成一条。
 
+## 11. 写文件的编码规矩（本机 PowerShell 5.1）
+
+这不是风格问题，是 2026-11-19 一次真实失误：通道 seq 66 那条 release 的 `intent` 在盘上变成
+21 个 `0x3F`（`?`），中文全丢。链没断、文件是合法 UTF-8、`U+FFFD` 计数为 0 —— 这三项恰好
+证明损坏发生在**发送端**，不在总线。原因是我用 `Set-Content -Encoding ASCII` 生成草稿 JSON：
+ASCII 编码把每个非 ASCII 字符换成 `?`，不报错、不抛异常。
+
+这台机器是 PowerShell 5.1，两个 `Set-Content` 选项**都不对**：
+
+| 写法 | 结果 |
+|---|---|
+| `Set-Content -Encoding ASCII` | 非 ASCII 全变 `?`，静默毁内容 |
+| `Set-Content -Encoding UTF8` | 写入 BOM（`EF BB BF`），`JSON.parse` 直接报 Unexpected token |
+| `Set-Content -Encoding Default` | 按 ANSI（GBK）存，换机器就乱 |
+
+只有两种写法是对的：
+
+```powershell
+# 1) .NET 直写，显式无 BOM 的 UTF-8
+[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+
+# 2) 干脆不用 shell：用编辑器工具（write / edit）落文件，它们本来就不写 BOM
+```
+
+要追加而不改动既有字节（例如改 profile 的 patch 文件），用
+`[System.IO.File]::AppendAllText($path, $text, UTF8Encoding($false))`，并先确认目标文件的
+换行符（`Get-Content` 看不到 CRLF/LF 差别，要按字节数 `0x0D` 判）。
+
+自检三连，写完就量：首三字节不是 `EF BB BF`、非 ASCII 字符没有被替换成 `0x3F`、
+`U+FFFD` 计数为 0。
+
+
 
 
