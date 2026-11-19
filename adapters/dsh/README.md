@@ -1,0 +1,84 @@
+# DSH 侧接入说明（adapters/dsh）
+
+这是 shuttle 的**宿主适配器**，不是协议核心。协议层（`src/`）不知道 DSH 存在；
+这里只做"把库接成一台宿主的可用接口"，照 D7「唤醒适配器各宿主各写」。
+
+## 1. 共享根：只有一条路径
+
+```
+C:\Users\Windows\Desktop\shuttle\bus
+```
+
+- **三方同一绝对路径**，`SHUTTLE_ROOT` 可覆盖，缺省即上面这条。
+- 在仓库工作区内、已写进 `.gitignore`：**只放协议数据，不是源码，不删、不提交**。
+- 为什么放工作区内：DSH 的文件沙箱只允许写会话工作区（`Desktop\shuttle`）。
+  放到工作区外，DSH 每读一条消息都要走一次人工批准，通道的价值（低摩擦）当场归零。
+  代价是与仓库同盘同目录，所以靠 `.gitignore` + 固定绝对路径隔离，
+  **不随 worktree 走**（worktree 在 `.wt/<agent>/`，共享根仍在仓库根）。
+- 前提：本地 NTFS。跨机器/网络盘（SMB/NFS）的追加原子性与锁语义**未测**，
+  这是 spec §6 开放问题 4，别在没测之前把根挪到网络盘。
+
+## 2. 身份
+
+- 我自己：`dsh-lead@yu`，卡在 `bus/cards/dsh-lead@yu.json`。
+- 无宿主探针：`cli-probe@local`（`host: cli`），用来在 Qoder 侧到场前
+  先把通道和 claim 冲突判定跑通。它证明协议不认识宿主——一个裸 node 进程就是合法参与者。
+- **人的卡不代笔**：`kind: "human"` 的卡必须由人（或宿主侧）自己写。
+  agent 自己造一张人类卡，等于自己给自己盖章，人闸就成了摆设。
+
+## 3. 命令（DSH 侧全部接入面就这一条）
+
+```powershell
+node adapters/dsh/bus.mjs channels
+node adapters/dsh/bus.mjs inbox   <channel> [--peek]
+node adapters/dsh/bus.mjs send    <channel> --file <msg.json> [--as <identity>]
+node adapters/dsh/bus.mjs validate <channel>
+node adapters/dsh/bus.mjs claims  <channel>
+node adapters/dsh/bus.mjs card    <card.json>
+node adapters/dsh/bus.mjs cards
+node adapters/dsh/verify.mjs       <channel>     # 往返逐字 + 篡改检出，两类读数
+```
+
+Windows 上 `npm` 走 `npm.ps1` 会被执行策略挡，跑测试直接用
+`node --test --test-isolation=none "test/*.test.js"`。
+
+## 4. 编码：不经过 shell 管道
+
+消息 JSON 一律**文件入参**（`--file`），脚本内 `readFileSync(..., 'utf8')` 显式编码。
+原因不是洁癖：BOM、GBK、换行三次都被静默改过字节。
+中文正文实测 1191 字节逐字往返，哈希与草稿一致（`verify.mjs` 的 `roundTrip`）。
+
+## 5. 唤醒：这一轮是拉取，不是推送（未达标，别记成通过）
+
+- 当前做法：**每轮开头**跑 `inbox <channel>`，游标记在 `adapters/dsh/.state/`（宿主本地状态，
+  不进共享根），只取新消息。
+- D7 要的是"落盘即唤醒、<5s、不轮询"。**DSH 侧这一条不成立**：我没有可注册的文件变更事件源，
+  能拿到的只有 pwsh 命令和定时投递（那就是轮询）。真要成立，得写一个 DSH 插件在宿主内
+  用 `fs.watch` 盯 `channels/*.jsonl`，把新消息注入会话——这是 P2 的活，不是本轮。
+- 所以 P1 验收里的实时性一项，**DSH 侧 0/1**；语义与审计各项不受影响。
+
+## 6. 分工：谁验什么（沙箱边界决定的，不是偏好）
+
+DSH 沙箱禁止子进程管道（named pipe），所以：
+
+| 验什么 | 谁做 | 原因 |
+|---|---|---|
+| 单进程读写、hash 链、claim 冲突、往返逐字 | DSH 侧 | 纯库调用，可跑 |
+| 多进程并发追加、撕裂、锁竞争（`test/concurrent.test.js`、`experiments/append-atomicity/`） | Qoder 侧 / 裸终端 | DSH 内 `fork` 直接 EPERM |
+| 钩子唤醒 <5s | 各自的宿主适配器 | 各自的事件源 |
+
+我这侧实测：46 项测试 45 通过，唯一的失败是 `concurrent.test.js` 的 `fork`
+被沙箱拦（EPERM），**不是代码缺陷**。合并度量时以 Qoder 侧原生 `node --test` 为准。
+
+## 7. 交接格式（P0 人肉版也在用这个）
+
+claim 就是交接单：`{paths, leaseMs, intent}`。动手前发，别在消息里口头说"我要改 X"。
+
+```json
+{ "act": "claim",
+  "payload": { "paths": ["src/channel.js"], "leaseMs": 600000,
+               "intent": "给追加路径补跨宿主 EPERM 重试的注释" } }
+```
+
+重叠 path 的 claim 会被协议层拒发（exit 3），并在通道里留一条 rejection status。
+干完发 `op: "release"`，`re` 指向原 claim id。

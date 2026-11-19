@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// DSH 侧适配器：把 shuttle 核心库接成 DSH（我）能直接调的一条命令。
+//
+// 三条设计约束，都是踩过的坑，不是风格：
+// 1) 消息 JSON 一律走文件入参（--file），不经 shell 管道。Windows 下管道会改字节：
+//    BOM、GBK、CRLF 三样都吃过。文件读写显式 utf8。
+// 2) 游标是宿主本地状态，放 adapters/dsh/.state/（已 gitignore），不进共享根——
+//    别人的读进度与我无关，共享根里只放协议真相。
+// 3) 协议层不做任何判断之外的加工：这里只做"读指针 + 调库"，不改消息内容。
+//
+// 用法：
+//   node adapters/dsh/bus.mjs channels
+//   node adapters/dsh/bus.mjs inbox <channel> [--peek]
+//   node adapters/dsh/bus.mjs send <channel> --file <msg.json> [--as <identity>]
+//   node adapters/dsh/bus.mjs validate <channel>
+//   node adapters/dsh/bus.mjs claims <channel>
+//   node adapters/dsh/bus.mjs card <card.json>
+//   node adapters/dsh/bus.mjs cards
+//
+// 环境变量：SHUTTLE_ROOT（共享根，缺省 <repo>/bus）、SHUTTLE_ME（身份，缺省 dsh-lead@yu）
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  ensureRoot, listChannels, send, readMessages, validate,
+  rebuildClaims, saveCard, loadCards, ClaimConflictError,
+} from '../../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = process.env.SHUTTLE_ROOT
+  ? path.resolve(process.env.SHUTTLE_ROOT)
+  : path.resolve(here, '..', '..', 'bus');
+const ME = process.env.SHUTTLE_ME || 'dsh-lead@yu';
+const STATE = path.join(here, '.state');
+
+const [cmd, ...rest] = process.argv.slice(2);
+
+function arg(name, fallback) {
+  const i = rest.indexOf('--' + name);
+  return i >= 0 ? rest[i + 1] : fallback;
+}
+const has = (name) => rest.includes('--' + name);
+function positional() {
+  const out = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i].startsWith('--')) { i++; continue; }
+    out.push(rest[i]);
+  }
+  return out;
+}
+function readJsonFile(p) {
+  if (!p) throw new Error('--file required');
+  return JSON.parse(fs.readFileSync(path.resolve(p), 'utf8'));
+}
+function out(o) {
+  process.stdout.write(JSON.stringify(o, null, 2) + '\n');
+}
+// 游标按 (身份, 通道) 分开：同一个通道上换身份读，读进度不该串
+const cursorFile = (ch) =>
+  path.join(STATE, 'cursor-' + ME.replace(/[^\w.-]/g, '_') + '--' + ch.replace(/[^\w.-]/g, '_') + '.json');
+function loadCursor(ch) {
+  const f = cursorFile(ch);
+  if (!fs.existsSync(f)) return 0;
+  return JSON.parse(fs.readFileSync(f, 'utf8')).lastSeq ?? 0;
+}
+function saveCursor(ch, lastSeq) {
+  fs.mkdirSync(STATE, { recursive: true });
+  fs.writeFileSync(cursorFile(ch), JSON.stringify({ channel: ch, lastSeq, updatedAt: Date.now() }, null, 2) + '\n', 'utf8');
+}
+
+try {
+  ensureRoot(ROOT);
+
+  if (cmd === 'channels') {
+    out({ root: ROOT, me: ME, channels: listChannels(ROOT) });
+  } else if (cmd === 'inbox') {
+    const ch = positional()[0];
+    if (!ch) throw new Error('inbox <channel> required');
+    const since = loadCursor(ch);
+    const msgs = readMessages(ROOT, ch, { fromSeq: since + 1 });
+    if (!has('peek')) saveCursor(ch, msgs.length ? msgs[msgs.length - 1].seq : since);
+    out({
+      root: ROOT, channel: ch, lastSeqBefore: since,
+      lastSeqAfter: has('peek') ? since : (msgs.length ? msgs[msgs.length - 1].seq : since),
+      count: msgs.length, messages: msgs,
+    });
+  } else if (cmd === 'send') {
+    const ch = positional()[0];
+    if (!ch) throw new Error('send <channel> required');
+    const input = readJsonFile(arg('file'));
+    const msg = send(ROOT, ch, { ...input, from: arg('as', input.from || ME) });
+    out(msg);
+  } else if (cmd === 'validate') {
+    const ch = positional()[0];
+    if (!ch) throw new Error('validate <channel> required');
+    const result = validate(ROOT, ch, { identities: loadCards(ROOT) });
+    out({ root: ROOT, channel: ch, ...result });
+    process.exit(result.ok ? 0 : 2);
+  } else if (cmd === 'claims') {
+    const ch = positional()[0];
+    if (!ch) throw new Error('claims <channel> required');
+    out({ root: ROOT, channel: ch, active: rebuildClaims(ROOT, ch) });
+  } else if (cmd === 'card') {
+    out(saveCard(ROOT, readJsonFile(positional()[0] || arg('file'))));
+  } else if (cmd === 'cards') {
+    out({ root: ROOT, cards: loadCards(ROOT) });
+  } else {
+    throw new Error(`unknown command: ${cmd}`);
+  }
+} catch (e) {
+  if (e instanceof ClaimConflictError) {
+    out({ error: 'claim-conflict', conflict: e.conflict });
+    process.exit(3);
+  }
+  out({ error: e.name || 'Error', message: e.message });
+  process.exit(2);
+}

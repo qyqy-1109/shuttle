@@ -1,0 +1,10 @@
+{
+  "name": "shuttle-protocol",
+  "version": "0.1.0",
+  "description": "Host-agnostic agent collaboration bus: verbatim artifacts, evidence accounting, audit-level human gates, append-only hash-chained audit.",
+  "type": "module",
+  "exports": "./src/index.js",
+  "bin": { "shuttle": "./bin/shuttle.mjs" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "engines": { "node": ">=20" }
+}

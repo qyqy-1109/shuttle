@@ -1,0 +1,141 @@
+{
+  "env": {
+    "ts": "2026-11-16T13:59:39.736Z",
+    "platform": "win32 10.0.19045",
+    "node": "v24.19.0",
+    "fs": "NTFS (C:, Get-Volume 实测)",
+    "method": "persistent fd opened with flag a, one fs.writeSync per line, no retry"
+  },
+  "results": [
+    {
+      "size": 128,
+      "workers": 8,
+      "linesPerWorker": 3000,
+      "expectedRows": 24000,
+      "actualRows": 24000,
+      "tornOrInvalid": 0,
+      "missingPerWorker": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dupOrForeign": 0,
+      "lineLenRange": [
+        86,
+        89
+      ],
+      "ms": 598,
+      "bytes": 2151120,
+      "pass": true
+    },
+    {
+      "size": 1024,
+      "workers": 8,
+      "linesPerWorker": 3000,
+      "expectedRows": 24000,
+      "actualRows": 24000,
+      "tornOrInvalid": 0,
+      "missingPerWorker": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dupOrForeign": 0,
+      "lineLenRange": [
+        982,
+        985
+      ],
+      "ms": 769,
+      "bytes": 23655120,
+      "pass": true
+    },
+    {
+      "size": 4096,
+      "workers": 8,
+      "linesPerWorker": 3000,
+      "expectedRows": 24000,
+      "actualRows": 24000,
+      "tornOrInvalid": 0,
+      "missingPerWorker": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dupOrForeign": 0,
+      "lineLenRange": [
+        4054,
+        4057
+      ],
+      "ms": 1062,
+      "bytes": 97383120,
+      "pass": true
+    },
+    {
+      "size": 8192,
+      "workers": 8,
+      "linesPerWorker": 3000,
+      "expectedRows": 24000,
+      "actualRows": 24000,
+      "tornOrInvalid": 0,
+      "missingPerWorker": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dupOrForeign": 0,
+      "lineLenRange": [
+        8150,
+        8153
+      ],
+      "ms": 1078,
+      "bytes": 195687120,
+      "pass": true
+    },
+    {
+      "size": 65536,
+      "workers": 8,
+      "linesPerWorker": 300,
+      "expectedRows": 2400,
+      "actualRows": 2400,
+      "tornOrInvalid": 0,
+      "missingPerWorker": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dupOrForeign": 0,
+      "lineLenRange": [
+        65494,
+        65496
+      ],
+      "ms": 400,
+      "bytes": 157191920,
+      "pass": true
+    }
+  ]
+}

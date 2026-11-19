@@ -1,0 +1,10 @@
+# 共享根（协议数据，不是源码）：绝对路径固定，不跟 worktree 走，不删
+bus/
+
+# D6 git 隔离：每个 agent 一个 worktree，挂在这里
+.wt/
+
+# 宿主本地状态（读游标等），不属于协议真相
+adapters/dsh/.state/
+
+node_modules/
