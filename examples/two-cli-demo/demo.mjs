@@ -19,7 +19,7 @@ import path from 'node:path';
 import {
   ensureRoot, send, readMessages, validate, saveCard, loadCards,
   ClaimConflictError,
-} from '../../src/index.js';
+} from 'shuttle-protocol';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-demo-'));
 const channel = 'demo';
@@ -46,35 +46,31 @@ try {
   });
   line(`    seq ${claim.seq}  paths ${claim.payload.paths.join(',')}`);
 
-  step(4, 'B 发 measure（带 repro）');
+  step(4, 'B 发 measure（带 repro —— 别人能重跑的命令）');
   const measure = send(root, channel, {
     from: B,
     act: 'measure',
     payload: {
-      text: '示例读数：仓库里 5 个源文件',
+      text: '示例读数：契约 3.8 的黄金向量哈希。repro 指向本目录的 golden.mjs，谁都能重跑对一遍。',
       artifacts: [],
     },
     evidence: [{
       kind: 'measure',
-      ref: 'src#file-count',
-      value: '5',
-      repro: { cmd: "node -e \"console.log(require('fs').readdirSync('src').length)\"", cwd: '<repo>', env: 'node >= 20' },
+      ref: 'contract#3.8-golden',
+      value: 'sha256:859e3c079c0c355e16814ab8dc18f3f6e9f1cee00b5a13d8ab3bb5750efbd78e',
+      repro: { cmd: 'node golden.mjs', cwd: process.cwd(), env: 'node >= 20' },
     }],
   });
-  line(`    seq ${measure.seq}  evidence ${measure.evidence.length} 条（无 repro 会降级为 opinion）`);
+  line(`    seq ${measure.seq}  evidence ${measure.evidence.length} 条（无 repro 的 measure 会被审计降级成 opinion）`);
+  line(`    repro: ${measure.evidence[0].repro.cmd}  @ ${measure.evidence[0].repro.cwd}`);
 
-  step(5, 'A 回 critique（带 repro）');
+  step(5, 'A 回 critique（引工件，不是引读数）');
   const critique = send(root, channel, {
     from: A,
     act: 'critique',
     re: measure.id,
-    payload: { text: '复现过，读数一致；但 src/ 里有 5 个文件不代表职责清晰', artifacts: [] },
-    evidence: [{
-      kind: 'measure',
-      ref: 'src#file-list',
-      value: 'canonical.js message.js channel.js claims.js lock.js',
-      repro: { cmd: 'ls src', cwd: '<repo>', env: 'any' },
-    }],
+    payload: { text: '重跑了一遍，哈希一致；但这条只证明规范化口径，不证明任何业务结论。', artifacts: [] },
+    evidence: [{ kind: 'artifact', ref: 'examples/two-cli-demo/golden.mjs' }],
   });
   line(`    seq ${critique.seq}  re → seq ${measure.seq}`);
 

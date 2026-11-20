@@ -1,25 +1,32 @@
 # 最小示例：两个无宿主的 CLI 参与者
 
 ```powershell
-node examples/two-cli-demo/demo.mjs
+cd examples/two-cli-demo
+npm install          # 只装一个依赖：shuttle-protocol（未发布期指向本仓库 file:../..）
+node demo.mjs
 ```
 
-跑完你会看到七步读数，最后临时共享根自删。它不需要装任何东西、不联网、不涉及任何真实数据。
+跑完你会看到七步读数，最后临时共享根自删。不联网、不涉及任何真实数据。
+
+**这一步的 `npm install` 不是形式**：示例从包名导入（`import … from 'shuttle-protocol'`），
+和对外文档里教的写法完全一致，所以它在干净目录里也能跑——这正是发布 gate 1 要的那一条。
 
 它演示的七步：
 
 1. 建临时共享根（`mkdtemp`，跑完删）
 2. 写两张卡 `cli-a@local` / `cli-b@local`
 3. A 对 `src/` 发 claim
-4. B 发 `measure`（带 `evidence.repro`）
-5. A 回 `critique`（带 repro，`re` 指向第 4 步）
-6. B 抢同一路径的 claim → **被协议层拒发**
+4. B 发 `measure`，`evidence.repro` 指向本目录的 `golden.mjs`（`node golden.mjs` 谁都能重跑一遍）
+5. A 回 `critique`，引用的是**工件**（`golden.mjs`）而不是读数
+6. B 抢同一路径的 claim → **被协议层拒发**，通道里自动留一条 status 作证据
 7. A 释放 → `validate` 全链 → 打印读数
 
-这七步对应契约里最容易被误解的四条：claim 是合并顺序仲裁不是锁、`measure` 没有 repro 会降级成 opinion、`re` 可以跨通道指向、追加只增不改。
+这七步对应契约里最容易被误解的四条：claim 是合并顺序仲裁不是锁、`measure` 没有 `repro` 会降级成 opinion、
+`re` 可以指向别的消息、追加只增不改。
 
-## 关于 `import '../../src/index.js'`
+`golden.mjs` 单独跑也能用：它输出契约 3.8 的黄金向量哈希，任何实现都应当是同一串。
 
-仓库内的示例直接引源码，这样改核心库能立刻看到效果。
-`npm i shuttle-protocol` 之后，把导入改成包名即可（`import { … } from 'shuttle-protocol'`）——
-发布 gate 里的"干净目录跑通"就是验这一步，不在仓库内验。
+## 未发布期 vs 发布后
+
+`package.json` 里写的是 `"shuttle-protocol": "file:../.."`。等 npm 发布之后，
+把这一行换成版本号（`"^0.1.0"`）即可，其余不用动。
