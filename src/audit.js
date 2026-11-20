@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { hashLine, GENESIS_HASH } from './canonical.js';
 import { channelPath } from './channel.js';
 
-export function validate(root, channel, { identities = {} } = {}) {
+export function validate(root, channel, { identities = {}, checkIdentity = false } = {}) {
   const file = channelPath(root, channel);
   if (!fs.existsSync(file)) return { ok: true, count: 0, brokenAt: null, marks: [] };
   const lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -35,6 +35,12 @@ export function validate(root, channel, { identities = {} } = {}) {
       if (identities[msg.from]?.kind !== 'human') {
         marks.push({ seq: msg.seq, id: msg.id, mark: 'invalid', reasons: ['non-human-approve'] });
       }
+    }
+    // 身份护栏（opt-in，checkIdentity: true）：契约 3.4 说卡片是身份声明，
+    // 那么"没有任何卡片的人"就该在审计里被看见。只能抓凭空冒出的 id；
+    // 冒用一张已存在的卡片（from 对得上）抓不到——那需要签名，属宿主适配器层的扩展。
+    if (checkIdentity && !identities[msg.from]) {
+      marks.push({ seq: msg.seq, id: msg.id, mark: 'unknown-identity', reasons: ['no-card'] });
     }
     prev = msg;
   }

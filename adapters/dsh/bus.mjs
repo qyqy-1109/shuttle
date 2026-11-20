@@ -94,7 +94,8 @@ try {
   } else if (cmd === 'validate') {
     const ch = positional()[0];
     if (!ch) throw new Error('validate <channel> required');
-    const result = validate(ROOT, ch, { identities: loadCards(ROOT) });
+    // checkIdentity: 没卡片的 from 在审计里标 unknown-identity（契约 3.4 的身份护栏）
+    const result = validate(ROOT, ch, { identities: loadCards(ROOT), checkIdentity: true });
     out({ root: ROOT, channel: ch, ...result });
     process.exit(result.ok ? 0 : 2);
   } else if (cmd === 'claims') {
