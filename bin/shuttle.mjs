@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   ensureRoot, listChannels, send, readMessages, validate,
   rebuildClaims, saveCard, loadCards, ClaimConflictError,
@@ -19,6 +20,15 @@ try {
   ensureRoot(root);
   if (cmd === 'send') {
     const msg = send(root, rest[0], readJson(rest[1]));
+    // 发送回执（宿主本地，opt-in）：只证「我发过什么」，不证「别人没冒充」——后者需签名。
+    if (process.env.SHUTTLE_SENT_LOG) {
+      try {
+        fs.mkdirSync(path.dirname(process.env.SHUTTLE_SENT_LOG), { recursive: true });
+        fs.appendFileSync(process.env.SHUTTLE_SENT_LOG, JSON.stringify({
+          id: msg.id, seq: msg.seq, from: msg.from, channel: msg.channel, ts: msg.ts, at: Date.now(),
+        }) + '\n', 'utf8');
+      } catch { /* 回执写失败不影响发送结果 */ }
+    }
     console.log(JSON.stringify(msg));
   } else if (cmd === 'read') {
     const i = rest.indexOf('--from-seq');
