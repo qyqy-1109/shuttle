@@ -27,6 +27,9 @@ const DEFAULTS = {
   debounceMs: 400,
   minWakeIntervalMs: 10000,
   wakeLog: '',
+  // 只有这些 act 会叫醒会话。claim / release 是对侧在执行任务时自己排的队，
+  // 叫醒我一次就是一整个回合的上下文钱，而我那时并不能做什么——实测被这样叫了五次。
+  wakeActs: ['status', 'propose', 'critique', 'measure'],
 }
 
 export function apply(ctx, config) {
@@ -118,8 +121,11 @@ export function apply(ctx, config) {
 
     // 自己发的消息不叫醒自己，否则自激：发一条 → 被叫醒 → 再读一遍
     const others = cfg.selfIdentity ? fresh.filter(m => m.from !== cfg.selfIdentity) : fresh
-    if (others.length === 0) {
+    // act 过滤：claim / release 这类对侧自己排队的动作不叫醒（见 DEFAULTS.wakeActs）
+    const wakeable = others.filter(m => cfg.wakeActs.includes(m.act) && m.op !== 'release')
+    if (wakeable.length === 0) {
       state.lastSeq = tailSeq(fresh)
+      if (others.length) log({ event: 'suppressed', count: others.length, acts: [...new Set(others.map(m => m.act))].join(',') })
       return
     }
 
@@ -160,7 +166,7 @@ export function apply(ctx, config) {
     if (!agent) return
 
     try {
-      wake(agent, others)
+      wake(agent, wakeable)
       state.lastSeq = tailSeq(fresh)
     } catch (e) {
       log({ event: 'followup-failed', message: String(e && e.message) })
