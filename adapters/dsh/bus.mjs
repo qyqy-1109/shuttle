@@ -69,6 +69,20 @@ function saveCursor(ch, lastSeq) {
   fs.writeFileSync(cursorFile(ch), JSON.stringify({ channel: ch, lastSeq, updatedAt: Date.now() }, null, 2) + '\n', 'utf8');
 }
 
+// 发送回执（sent.log）：只证明"我这一侧发过什么"，用于解决"这条到底是不是我发的"这类争议。
+// 边界：回执证正不证负——没有记账不等于没发过（比如换了机器），也挡不住别人冒用同一身份（那要签名）。
+function appendSentLog(msg, ch) {
+  const file = process.env.SHUTTLE_SENT_LOG || path.join(STATE, 'sent.log');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({
+      at: Date.now(), channel: ch, id: msg.id, seq: msg.seq, from: msg.from, ts: msg.ts, act: msg.act,
+    }) + '\n', 'utf8');
+  } catch {
+    // 回执写不进去不能反过来影响发送
+  }
+}
+
 try {
   ensureRoot(ROOT);
 
@@ -90,6 +104,7 @@ try {
     if (!ch) throw new Error('send <channel> required');
     const input = readJsonFile(arg('file'));
     const msg = send(ROOT, ch, { ...input, from: arg('as', input.from || ME) });
+    appendSentLog(msg, ch);
     out(msg);
   } else if (cmd === 'validate') {
     const ch = positional()[0];
