@@ -29,7 +29,8 @@ const DEFAULTS = {
   wakeLog: '',
   // 只有这些 act 会叫醒会话。claim / release 是对侧在执行任务时自己排的队，
   // 叫醒我一次就是一整个回合的上下文钱，而我那时并不能做什么——实测被这样叫了五次。
-  wakeActs: ['status', 'propose', 'critique', 'measure'],
+  // approve / reject 必须在里面：decision 通道上人批了而 agent 不知道，等于人闸半瘫。
+  wakeActs: ['status', 'propose', 'critique', 'measure', 'approve', 'reject'],
 }
 
 export function apply(ctx, config) {
