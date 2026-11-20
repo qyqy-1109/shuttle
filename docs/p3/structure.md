@@ -38,6 +38,10 @@ LICENSE
 
 导航原则：README 只放"是什么 + 三十行"，任何解释性内容都不许进 README；`concepts.md` 只解释五个词，讲机制的一律去 `spec/`。
 
+**起草阶段的落位**：三份对外文档现在写在 `docs/p3/` 里（`cli.md` / `dsh-plugin.md` / `limits.md`），
+发布时分别移动到上面树里的 `docs/adapters/cli.md`、`docs/adapters/dsh-plugin.md`、`docs/limits.md`。
+`structure.md`（本文件）是内部草案，不进发布包。
+
 ## 3. 公开契约（冻结候选）
 
 这一节发出去就是承诺。逐条给"规矩 / 理由 / 违背了会怎样"。标 **[冻]** 的发布后不再改，只能加。
