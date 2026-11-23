@@ -52,9 +52,12 @@ console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok
 
 ## 现在能装吗
 
-不能。`shuttle-protocol` 在 npm registry 上还是 404，仓库内用 `file:` 引用即可
-（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，所以发布后换版本号即可，代码一行不改）。
-发布要过 `docs/p3/structure.md` 第 5 节那六条 gate。
+能装，但只有占位版：`npm i shuttle-protocol` 拿到的是 **0.0.1**（2026-11-23 发布）。
+协议核心、CLI 和 `docs/p3` 那几篇文档都进了包，但它的用途只是把安装链路跑通一遍——
+正式 0.1.0 要过 `docs/p3/structure.md` 第 5 节那六条 gate。
+
+仓库内开发用 `file:` 引用即可（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，
+所以换版本号即可，代码一行不改）。
 
 ## 这里没什么
 
