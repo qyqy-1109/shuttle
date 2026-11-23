@@ -250,7 +250,7 @@
   </aside>
 </div>
 
-<button id="jump">↓ 有新消息</button>
+<button id="jump">↑ 有新消息</button>
 <div id="toasts"></div>
 <dialog id="dlg">
   <h4 id="dlg-title"></h4>
@@ -264,7 +264,7 @@
 <script>
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
-let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
+let actFilter = "*", q = "", pinnedTop = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
 let selSeq = null, railMode = null, pendingPulse = false, textExpanded = {};
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
@@ -357,7 +357,7 @@ function currentPending() {
 }
 function moveSel(delta) {
   const pend = currentPending();
-  if (!pend.length) return;
+  if (!pend.length) { toast("当前通道无待批提案 —— 有提案时会出现在这里", "err"); return; }
   selPending = selPending < 0 ? (delta > 0 ? 0 : pend.length - 1) : (selPending + delta + pend.length) % pend.length;
   openRail("pending");
   toast("待批 " + (selPending + 1) + "/" + pend.length + " · a 批准 / r 驳回", "");
@@ -386,7 +386,7 @@ async function decide(channel, p, decision) {
 
 /* ── 通道与消息 ── */
 async function selectChannel(name) {
-  current = name; renderedKey = ""; atBottom = true; pendingNew = 0; selPending = -1;
+  current = name; renderedKey = ""; pinnedTop = true; pendingNew = 0; selPending = -1;
   if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
   $("jump").style.display = "none";
   renderChannels();
@@ -421,7 +421,8 @@ function visible(m) {
   if (q) { const s = (JSON.stringify(m) || "").toLowerCase(); if (!s.includes(q.toLowerCase())) return false; }
   return true;
 }
-const visibleMsgs = () => messages.filter(visible);
+// 视觉顺序：新在上（用户要求「从早到晚、自下而上」）。messages 数组永远保持升序（审计语义），只在渲染层反转。
+const visibleMsgs = () => messages.filter(visible).reverse();
 function dayLabel(ts) {
   const d = new Date(ts), t = new Date();
   const same = (a, b) => a.toDateString() === b.toDateString();
@@ -438,7 +439,7 @@ function updateRows() {
     renderedKey = key; renderedLen = 0; pendingNew = 0; lastRenderedMeta = null;
     box.replaceChildren();
     if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); updateTitle(); return; }
-    const shown = messages.filter(visible);
+    const shown = messages.filter(visible).reverse(); // 新在上
     if (!shown.length) {
       if (!messages.length) {
         const e = el("div", "empty");
@@ -459,24 +460,33 @@ function updateRows() {
     }
     renderedLen = messages.length;
     renderChips(); syncSel(); updateTitle();
-    requestAnimationFrame(() => { atBottom = true; box.scrollTop = box.scrollHeight; $("jump").style.display = "none"; });
+    requestAnimationFrame(() => { pinnedTop = true; box.scrollTop = 0; $("jump").style.display = "none"; });
     return;
   }
   const grew = messages.length > renderedLen;
-  const fresh = grew ? messages.slice(renderedLen).filter(visible) : [];
+  const freshAsc = grew ? messages.slice(renderedLen).filter(visible) : [];
+  const prevTopMsg = messages[renderedLen - 1] || null;
   renderedLen = messages.length;
   renderChips();
-  if (!fresh.length) { syncSel(); updateTitle(); return; }
+  if (!freshAsc.length) { syncSel(); updateTitle(); return; }
   if (box.querySelector(".empty")) box.replaceChildren();
-  let lastDay = lastRenderedMeta ? dayLabel(lastRenderedMeta.ts) : "";
-  for (const m of fresh) {
+  // 新在上：新消息倒序插到顶部；跨天补日期分隔；边界归组跟随
+  const nodes = [];
+  let lastDay = prevTopMsg ? dayLabel(prevTopMsg.ts) : null;
+  let prevMeta = null;
+  for (const m of freshAsc.slice().reverse()) {
     const dl = dayLabel(m.ts);
-    if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; lastRenderedMeta = null; }
-    box.append(renderRow(m, true, sameRun(lastRenderedMeta, m)));
-    lastRenderedMeta = m;
+    if (dl !== lastDay) { nodes.push(el("div", "daydiv", dl)); lastDay = dl; }
+    nodes.push(renderRow(m, true, sameRun(prevMeta, m)));
+    prevMeta = m;
   }
-  if (atBottom) { box.scrollTop = box.scrollHeight; }
-  else { pendingNew += fresh.length; const j = $("jump"); j.textContent = "↓ " + pendingNew + " 条新消息"; j.style.display = "block"; }
+  box.prepend(...nodes);
+  const boundary = nodes[nodes.length - 1].nextElementSibling;
+  if (boundary && boundary.classList && boundary.classList.contains("row") && prevTopMsg) {
+    boundary.classList.toggle("grouped", sameRun(freshAsc[0], prevTopMsg));
+  }
+  if (pinnedTop) { box.scrollTop = 0; }
+  else { pendingNew += freshAsc.length; const j = $("jump"); j.textContent = "↑ " + pendingNew + " 条新消息"; j.style.display = "block"; }
   syncSel(); updateTitle();
 }
 
@@ -642,12 +652,12 @@ function renderClaimsPane(box) {
 /* ── 交互绑定 ── */
 $("rows").addEventListener("scroll", () => {
   const b = $("rows");
-  atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
-  if (atBottom) { pendingNew = 0; $("jump").style.display = "none"; updateTitle(); }
+  pinnedTop = b.scrollTop < 48;
+  if (pinnedTop) { pendingNew = 0; $("jump").style.display = "none"; updateTitle(); }
 });
 $("jump").onclick = () => {
-  pendingNew = 0; atBottom = true;
-  const b = $("rows"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle();
+  pendingNew = 0; pinnedTop = true;
+  const b = $("rows"); b.scrollTop = 0; $("jump").style.display = "none"; updateTitle();
 };
 $("btn-pending").onclick = () => openRail("pending");
 $("btn-claims").onclick = () => openRail("claims");
@@ -670,16 +680,16 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const chs = S ? S.channels : [];
   const idx = chs.findIndex(c => c.name === current);
-  if (e.key === "j") { moveRow(1); }
-  else if (e.key === "k") { moveRow(-1); }
-  else if (e.key === "J") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
-  else if (e.key === "K") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
-  else if (e.key === "/") { e.preventDefault(); $("q").focus(); }
-  else if (e.key === "g") { pendingNew = 0; atBottom = true; const b = $("rows"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle(); }
-  else if (e.key === "[") { moveSel(-1); }
-  else if (e.key === "]") { moveSel(1); }
+  // 用 e.code 而非 e.key：CapsLock 打开时 e.key 全是大写，会把 j 变成切频道、a/r 失效（DSH seq 204 指出）
+  const code = e.code;
+  if (code === "KeyJ") { if (e.shiftKey) { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); } else moveRow(1); }
+  else if (code === "KeyK") { if (e.shiftKey) { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); } else moveRow(-1); }
+  else if (code === "Slash") { e.preventDefault(); $("q").focus(); }
+  else if (code === "KeyG") { pendingNew = 0; pinnedTop = true; const b = $("rows"); b.scrollTop = 0; $("jump").style.display = "none"; updateTitle(); }
+  else if (code === "BracketLeft") { moveSel(-1); }
+  else if (code === "BracketRight") { moveSel(1); }
+  else if (code === "KeyA" || code === "KeyR") { actOnPending(code === "KeyA" ? "approve" : "reject"); }
   else if (e.key === "Enter") { if (selSeq !== null) openRail("detail"); }
-  else if (e.key === "a" || e.key === "r") { actOnPending(e.key === "a" ? "approve" : "reject"); }
   else if (e.key === "Escape") {
     if (q) { q = ""; $("q").value = ""; updateRows(); }
     else if (railMode) closeRail();
