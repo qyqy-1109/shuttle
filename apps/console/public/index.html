@@ -6,24 +6,45 @@
 <title>shuttle console</title>
 <style>
   :root {
+    /* 三档底面：bg 最远 / panel 表面 / panel2 抬起面 */
     --bg: #0a0d12; --panel: #0f141b; --panel2: #131a23; --hover: #18212c;
     --border: #1d2633; --border2: #273242;
-    --text: #d8e0ea; --muted: #77828f; --dim: #4a5563;
+    /* 三档文字。三级（--dim）原来在 panel2 上只有 2.31，等于把时间戳/序号/摘要
+       全扔进看不见那一档；现在的三档在三种底面上都 ≥ 4.5（WCAG AA 正文）。
+       改配色前先跑 node apps/console/tools/contrast-check.mjs，它读的就是这里。 */
+    --text: #d8e0ea; --muted: #8b97a5; --dim: #7c8899;
     --green: #3fb950; --red: #f85149; --blue: #539bf5; --purple: #b083f0;
     --amber: #d29922; --cyan: #39c5cf;
-    --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
-    --ui: -apple-system, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    /* 字号与间距只从这两组里取，别在别处写裸数字 */
+    --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-lg: 15px;
+    --lh: 1.6; --lh-prose: 1.75;
+    --sp1: 4px; --sp2: 8px; --sp3: 12px; --sp4: 16px; --sp5: 24px;
+    --r1: 6px; --r2: 10px; --r3: 14px;
+    --left-w: 264px; --right-w: 330px;
+    --ring: 0 0 0 2px rgba(83,155,245,.55);
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.6 var(--ui); }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: var(--fs-md)/var(--lh) var(--ui); -webkit-font-smoothing: antialiased; }
   button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--r1); }
+  ::selection { background: rgba(83,155,245,.3); }
+  /* 数字对齐：序号、时间、计数、租约倒计时都该等宽，不然每来一条就抖一下 */
+  .m-seq, .m-ts, .pill, .channel .nm, .claim .left, .bar + .left { font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+                             transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: #232d3b; border-radius: 6px; border: 2px solid var(--bg); }
-  ::-webkit-scrollbar-thumb:hover { background: #2e3a4c; }
+  ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 6px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-thumb:hover { background: #33415a; }
   ::-webkit-scrollbar-track { background: transparent; }
 
-  #app { display: grid; grid-template-columns: 264px minmax(0,1fr) 330px; grid-template-rows: 52px minmax(0,1fr); height: 100vh; }
+  #app { display: grid; grid-template-columns: var(--left-w) minmax(0,1fr) var(--right-w);
+         grid-template-rows: 52px minmax(0,1fr); height: 100vh; }
 
   header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px;
            border-bottom: 1px solid var(--border); background: linear-gradient(180deg, #10161f, #0f141b); }
@@ -84,8 +105,8 @@
   .search input::placeholder { color: var(--dim); }
 
   #stream { flex: 1; overflow: auto; padding: 14px 16px 40px; }
-  .msg { border: 1px solid var(--border); border-left: 3px solid var(--dim); border-radius: 10px;
-         background: var(--panel); padding: 10px 14px; margin-bottom: 10px;
+  .msg { border: 1px solid var(--border); border-left: 3px solid var(--dim); border-radius: var(--r2);
+         background: var(--panel); padding: 9px 12px; margin-bottom: 8px;
          transition: border-color .12s, background .12s; }
   .msg:hover { background: var(--panel2); }
   .msg.new { animation: slidein .35s ease; }
@@ -95,7 +116,8 @@
   .m-act { font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
   .m-seq { font-family: var(--mono); font-size: 11px; color: var(--dim); }
   .m-ts { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
-  .m-text { margin-top: 7px; white-space: pre-wrap; word-break: break-word; }
+  /* 中文长段要松一档：1.6 是控件的行高，读一段字会挤 */
+  .m-text { margin-top: 7px; white-space: pre-wrap; word-break: break-word; line-height: var(--lh-prose); }
   .m-sub { margin-top: 6px; font-size: 12px; color: var(--muted); }
   .m-sub code { font-family: var(--mono); font-size: 11px; background: var(--panel2); padding: 0 5px;
                 border-radius: 4px; border: 1px solid var(--border); }
@@ -113,7 +135,7 @@
   .empty { text-align: center; color: var(--dim); padding: 60px 20px; }
   .empty .big { font-size: 26px; margin-bottom: 8px; }
 
-  #jump { position: fixed; right: 360px; bottom: 22px; border-radius: 999px; padding: 6px 14px; display: none;
+  #jump { position: fixed; right: calc(var(--right-w) + 18px); bottom: 22px; border-radius: 999px; padding: 6px 14px; display: none;
           background: var(--blue); color: #06121f; border: none; font-weight: 650;
           box-shadow: 0 4px 16px rgba(83,155,245,.35); z-index: 20; }
 
@@ -151,6 +173,10 @@
            animation: slidein .3s ease; transition: opacity .3s; }
   .toast.ok { border-left-color: var(--green); }
   .toast.err { border-left-color: var(--red); }
+
+  /* 窄屏先窄两栏，不藏东西：人闸那一栏是最不能藏的 */
+  @media (max-width: 1240px) { :root { --left-w: 216px; --right-w: 288px; } }
+  @media (max-width: 1080px) { :root { --left-w: 184px; --right-w: 260px; } .search input { width: 110px; } }
 </style>
 </head>
 <body>
