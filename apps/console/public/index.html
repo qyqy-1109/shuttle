@@ -83,7 +83,7 @@
   .search input { background: none; border: none; outline: none; color: var(--text); font: 12px var(--ui); width: 180px; }
   .search input::placeholder { color: var(--dim); }
 
-  #stream { flex: 1; overflow: auto; padding: 14px 16px 40px; scroll-behavior: smooth; }
+  #stream { flex: 1; overflow: auto; padding: 14px 16px 40px; }
   .msg { border: 1px solid var(--border); border-left: 3px solid var(--dim); border-radius: 10px;
          background: var(--panel); padding: 10px 14px; margin-bottom: 10px;
          transition: border-color .12s, background .12s; }
@@ -202,7 +202,7 @@
 <script>
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
-let actFilter = "*", q = "", prevMax = 0, atBottom = true;
+let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
 const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
@@ -309,7 +309,8 @@ async function decide(channel, p, decision) {
 }
 
 async function selectChannel(name) {
-  current = name; prevMax = 0; atBottom = true;
+  current = name; renderedKey = ""; atBottom = true; pendingNew = 0;
+  $("jump").style.display = "none";
   renderChannels();
   await loadMessages();
   await loadClaims();
@@ -339,13 +340,12 @@ function renderClaims() {
 
 async function loadMessages() {
   if (!current) return;
-  const box = $("stream");
-  const keepScroll = box.scrollTop;
   const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current))).json();
   messages = data.messages;
-  renderStream();
-  if (!atBottom) box.scrollTop = keepScroll;
+  updateStream();
 }
+
+function viewKey() { return current + "|" + actFilter + "|" + q; }
 
 function visible(m) {
   if (actFilter !== "*" && m.act !== actFilter) return false;
@@ -353,16 +353,35 @@ function visible(m) {
   return true;
 }
 
-function renderStream() {
-  const box = $("stream"); box.replaceChildren();
-  if (!current) { box.append(emptyBox("← 选一个通道开始")); return; }
-  const shown = messages.filter(visible);
-  if (!shown.length) { box.append(emptyBox(messages.length ? "没有匹配的消息" : "空通道")); renderChips(); return; }
-  const maxSeq = Math.max.apply(null, messages.map(m => m.seq));
-  for (const m of shown) box.append(renderMsg(m, m.seq > prevMax && prevMax > 0 && shown === messages));
-  prevMax = maxSeq;
-  if (atBottom) box.scrollTop = box.scrollHeight;
+// 增量渲染：切通道/改筛选/搜索才全量重建；其余只追加新消息——不丢滚动、不丢 details 展开、不闪屏。
+// （全量 replaceChildren 会把滚动位置钳到顶再滚回，中间的"不在底部"态就是"有新消息"胶囊挂住的根因。）
+function updateStream() {
+  const box = $("stream");
+  const key = viewKey();
+  if (key !== renderedKey) {
+    renderedKey = key; renderedLen = 0; pendingNew = 0;
+    box.replaceChildren();
+    if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); return; }
+    const shown = messages.filter(visible);
+    if (!shown.length) box.append(emptyBox(messages.length ? "没有匹配的消息" : "空通道"));
+    for (const m of shown) box.append(renderMsg(m, false));
+    renderedLen = messages.length;
+    renderChips();
+    requestAnimationFrame(() => { atBottom = true; box.scrollTop = box.scrollHeight; $("jump").style.display = "none"; });
+    return;
+  }
+  const grew = messages.length > renderedLen;
+  const fresh = grew ? messages.slice(renderedLen).filter(visible) : [];
+  renderedLen = messages.length;
   renderChips();
+  if (!fresh.length) return;
+  if (box.querySelector(".empty")) box.replaceChildren();
+  for (const m of fresh) box.append(renderMsg(m, true));
+  if (atBottom) { box.scrollTop = box.scrollHeight; }
+  else {
+    pendingNew += fresh.length;
+    const j = $("jump"); j.textContent = "↓ " + pendingNew + " 条新消息"; j.style.display = "block";
+  }
 }
 
 function emptyBox(t) { const e = el("div", "empty"); e.append(el("div", "big", "◦"), el("div", "", t)); return e; }
@@ -372,7 +391,7 @@ function renderChips() {
   const box = $("chips"); box.replaceChildren();
   for (const a of acts) {
     const b = el("button", "chip" + (actFilter === a ? " on" : ""), a);
-    b.onclick = () => { actFilter = actFilter === a ? "*" : a; renderStream(); };
+    b.onclick = () => { actFilter = actFilter === a ? "*" : a; updateStream(); };
     box.append(b);
   }
   $("chip-all").classList.toggle("on", actFilter === "*");
@@ -390,7 +409,7 @@ function renderMsg(m, isNew) {
   act.style.border = "1px solid " + baseCol + "66";
   head.append(from, act, el("span", "m-seq", "#" + m.seq));
   for (const mk of marksBySeq[m.seq] || []) head.append(el("span", "badge " + mk.mark, mk.mark));
-  const ts = el("span", "m-ts", rel(m.ts)); ts.title = full(m.ts);
+  const ts = el("span", "m-ts", rel(m.ts)); ts.title = full(m.ts); ts.dataset.ts = m.ts;
   head.append(ts);
   card.append(head);
   if (m.payload && m.payload.text) card.append(el("div", "m-text", m.payload.text));
@@ -418,17 +437,17 @@ function renderMsg(m, isNew) {
 
 $("stream").addEventListener("scroll", () => {
   const b = $("stream");
-  atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
-  $("jump").style.display = atBottom ? "none" : "block";
+  atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
+  if (atBottom) { pendingNew = 0; $("jump").style.display = "none"; }
 });
-$("jump").onclick = () => { atBottom = true; $("stream").scrollTop = $("stream").scrollHeight; $("jump").style.display = "none"; };
+$("jump").onclick = () => { pendingNew = 0; atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; };
 
 let qt = null;
 $("q").addEventListener("input", (e) => {
   clearTimeout(qt);
-  qt = setTimeout(() => { q = e.target.value.trim(); renderStream(); }, 120);
+  qt = setTimeout(() => { q = e.target.value.trim(); updateStream(); }, 120);
 });
-$("chip-all").onclick = () => { actFilter = "*"; renderStream(); };
+$("chip-all").onclick = () => { actFilter = "*"; updateStream(); };
 
 function connect() {
   const es = new EventSource("/api/events");
@@ -446,8 +465,10 @@ function connect() {
   es.onerror = () => { $("live").classList.remove("on"); $("live-t").textContent = "重连中…"; };
 }
 
-setInterval(() => { if (messages.length) renderStream(); }, 30000);
-setInterval(() => { if (claims.length) renderClaims(); }, 10000);
+setInterval(() => {
+  for (const t of document.querySelectorAll(".m-ts[data-ts]")) t.textContent = rel(Number(t.dataset.ts));
+  if (claims.length) renderClaims();
+}, 30000);
 
 getState().then(() => {
   const first = S.channels.find(c => c.ok) || S.channels[0];
