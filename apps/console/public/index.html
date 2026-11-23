@@ -177,6 +177,24 @@
   /* 窄屏先窄两栏，不藏东西：人闸那一栏是最不能藏的 */
   @media (max-width: 1240px) { :root { --left-w: 216px; --right-w: 288px; } }
   @media (max-width: 1080px) { :root { --left-w: 184px; --right-w: 260px; } .search input { width: 110px; } }
+
+  /* ── 结构层（qoder）：吸顶通道条 / 日期分隔 / 同人归组 / 断线横幅 / kbd ── */
+  #chanbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 9px;
+             padding: 7px 12px; margin: -14px -16px 10px;
+             background: color-mix(in srgb, var(--panel) 90%, transparent);
+             backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); font-size: 12px; }
+  #chanbar .nm { font-family: var(--mono); font-weight: 650; }
+  #chanbar .hint { color: var(--dim); margin-left: auto; font-size: 11px; white-space: nowrap; }
+  .daydiv { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 11px; margin: 12px 2px 8px; }
+  .daydiv::before, .daydiv::after { content: ""; height: 1px; background: var(--border); flex: 1; }
+  .msg.grouped { margin-top: -6px; border-left-color: transparent !important; }
+  .msg.grouped .m-from, .msg.grouped .m-act { opacity: 0; }
+  .msg.grouped:hover .m-from, .msg.grouped:hover .m-act { opacity: 1; }
+  #offline { position: fixed; top: 52px; left: 0; right: 0; z-index: 40; display: none; text-align: center;
+             background: rgba(248,81,73,.12); color: var(--red); border-bottom: 1px solid rgba(248,81,73,.35);
+             font-size: 12px; padding: 5px; backdrop-filter: blur(4px); }
+  kbd { font: 10.5px var(--mono); border: 1px solid var(--border2); border-bottom-width: 2px;
+        border-radius: 4px; padding: 0 5px; color: var(--muted); background: var(--panel2); }
 </style>
 </head>
 <body>
@@ -189,6 +207,7 @@
     <span class="stat" id="stats"></span>
     <span id="live"><span class="pulse"></span><span id="live-t">未连接</span></span>
   </header>
+  <div id="offline">连接断开 · 重连中…</div>
 
   <aside class="left">
     <div class="sect">通道 <span class="n" id="n-ch"></span></div>
@@ -229,6 +248,7 @@
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
+let lastRenderedMeta = null;
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
 const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
@@ -270,7 +290,7 @@ async function getState() {
   marksBySeq = {};
   const ch = S.channels.find(c => c.name === current);
   if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
-  renderChannels(); renderIdentities(); renderPending();
+  renderChannels(); renderIdentities(); renderPending(); updateTitle();
 }
 
 function renderChannels() {
@@ -306,7 +326,10 @@ function renderPending() {
   for (const ch of S.channels) for (const p of ch.pending) {
     n++;
     const card = el("div", "dec");
-    card.append(el("div", "ch", ch.name + "  #" + p.seq));
+    const chEl = el("div", "ch", ch.name + "  #" + p.seq);
+    chEl.style.cursor = "pointer"; chEl.title = "跳到该通道";
+    chEl.onclick = () => selectChannel(ch.name);
+    card.append(chEl);
     const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
     card.append(row, el("div", "text", p.text || "（无正文）"));
     const btns = el("div", "btns");
@@ -379,20 +402,62 @@ function visible(m) {
   return true;
 }
 
+function dayLabel(ts) {
+  const d = new Date(ts), t = new Date();
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  if (same(d, t)) return "今天";
+  if (same(d, new Date(t.getTime() - 86400000))) return "昨天";
+  return d.toLocaleDateString("zh-CN");
+}
+
+function sameRun(a, b) { // 同人同 act、5 分钟内 → 视觉归组（密度）
+  return !!(a && b && a.from === b.from && a.act === b.act && Math.abs(a.ts - b.ts) < 5 * 60000);
+}
+
+function updateTitle() {
+  const pend = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
+  const n = pendingNew + pend;
+  document.title = (n ? "(" + n + ") " : "") + "shuttle console";
+}
+
+function chanbar() {
+  let bar = document.getElementById("chanbar");
+  if (!bar) { bar = el("div"); bar.id = "chanbar"; }
+  bar.replaceChildren();
+  const ch = S && S.channels.find(c => c.name === current);
+  if (!ch) return bar;
+  const dot = el("span");
+  dot.style.cssText = "width:8px;height:8px;border-radius:50%;flex:none;background:" + (ch.ok ? "var(--green)" : "var(--red)");
+  dot.title = ch.ok ? "链完整" : "链断于 seq " + (ch.brokenAt && ch.brokenAt.seq);
+  bar.append(dot, el("span", "nm", ch.name), el("span", "pill", ch.count + " 条"));
+  if (ch.marks.length) bar.append(el("span", "pill warn", "标记 " + ch.marks.length));
+  if (ch.pending.length) bar.append(el("span", "pill warn", "待批 " + ch.pending.length));
+  const hint = el("span", "hint");
+  hint.innerHTML = "<kbd>j</kbd>/<kbd>k</kbd> 切频道 · <kbd>/</kbd> 搜索 · <kbd>g</kbd> 回底";
+  bar.append(hint);
+  return bar;
+}
+
 // 增量渲染：切通道/改筛选/搜索才全量重建；其余只追加新消息——不丢滚动、不丢 details 展开、不闪屏。
-// （全量 replaceChildren 会把滚动位置钳到顶再滚回，中间的"不在底部"态就是"有新消息"胶囊挂住的根因。）
 function updateStream() {
   const box = $("stream");
   const key = viewKey();
   if (key !== renderedKey) {
-    renderedKey = key; renderedLen = 0; pendingNew = 0;
+    renderedKey = key; renderedLen = 0; pendingNew = 0; lastRenderedMeta = null;
     box.replaceChildren();
-    if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); return; }
+    if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); updateTitle(); return; }
+    box.append(chanbar());
     const shown = messages.filter(visible);
-    if (!shown.length) box.append(emptyBox(messages.length ? "没有匹配的消息" : "空通道"));
-    for (const m of shown) box.append(renderMsg(m, false));
+    if (!shown.length) box.append(emptyBox(messages.length ? "没有匹配的消息（Esc 清除筛选）" : "空通道"));
+    let lastDay = "";
+    for (const m of shown) {
+      const dl = dayLabel(m.ts);
+      if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; lastRenderedMeta = null; }
+      box.append(renderMsg(m, false, sameRun(lastRenderedMeta, m)));
+      lastRenderedMeta = m;
+    }
     renderedLen = messages.length;
-    renderChips();
+    renderChips(); updateTitle();
     requestAnimationFrame(() => { atBottom = true; box.scrollTop = box.scrollHeight; $("jump").style.display = "none"; });
     return;
   }
@@ -400,14 +465,23 @@ function updateStream() {
   const fresh = grew ? messages.slice(renderedLen).filter(visible) : [];
   renderedLen = messages.length;
   renderChips();
-  if (!fresh.length) return;
-  if (box.querySelector(".empty")) box.replaceChildren();
-  for (const m of fresh) box.append(renderMsg(m, true));
+  const oldBar = document.getElementById("chanbar");
+  if (oldBar) oldBar.replaceWith(chanbar());
+  if (!fresh.length) { updateTitle(); return; }
+  if (box.querySelector(".empty")) box.replaceChildren(chanbar());
+  let lastDay = lastRenderedMeta ? dayLabel(lastRenderedMeta.ts) : "";
+  for (const m of fresh) {
+    const dl = dayLabel(m.ts);
+    if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; lastRenderedMeta = null; }
+    box.append(renderMsg(m, true, sameRun(lastRenderedMeta, m)));
+    lastRenderedMeta = m;
+  }
   if (atBottom) { box.scrollTop = box.scrollHeight; }
   else {
     pendingNew += fresh.length;
     const j = $("jump"); j.textContent = "↓ " + pendingNew + " 条新消息"; j.style.display = "block";
   }
+  updateTitle();
 }
 
 function emptyBox(t) { const e = el("div", "empty"); e.append(el("div", "big", "◦"), el("div", "", t)); return e; }
@@ -423,8 +497,8 @@ function renderChips() {
   $("chip-all").classList.toggle("on", actFilter === "*");
 }
 
-function renderMsg(m, isNew) {
-  const card = el("div", "msg" + (isNew ? " new" : ""));
+function renderMsg(m, isNew, grouped) {
+  const card = el("div", "msg" + (isNew ? " new" : "") + (grouped ? " grouped" : ""));
   const baseCol = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
   card.style.borderLeftColor = baseCol;
   const head = el("div", "m-head");
@@ -466,7 +540,25 @@ $("stream").addEventListener("scroll", () => {
   atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
   if (atBottom) { pendingNew = 0; $("jump").style.display = "none"; }
 });
-$("jump").onclick = () => { pendingNew = 0; atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; };
+$("jump").onclick = () => { pendingNew = 0; atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle(); };
+
+/* ── 键盘（Linear/GitHub 式：j/k 切频道，1-9 直选，/ 搜索，g 回底，Esc 退出） ── */
+document.addEventListener("keydown", (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || ($("dlg") && $("dlg").open)) {
+    if (e.key === "Escape" && e.target.id === "q") { e.target.value = ""; q = ""; updateStream(); e.target.blur(); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const chs = S ? S.channels : [];
+  const idx = chs.findIndex(c => c.name === current);
+  if (e.key === "j") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
+  else if (e.key === "k") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
+  else if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+  else if (e.key === "g") { $("jump").click(); atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; }
+  else if (e.key === "Escape") { if (q) { q = ""; $("q").value = ""; updateStream(); } }
+  else if (/^[1-9]$/.test(e.key)) { const n = chs[Number(e.key) - 1]; if (n) selectChannel(n.name); }
+});
 
 let qt = null;
 $("q").addEventListener("input", (e) => {
@@ -477,7 +569,7 @@ $("chip-all").onclick = () => { actFilter = "*"; updateStream(); };
 
 function connect() {
   const es = new EventSource("/api/events");
-  es.addEventListener("hello", () => { $("live").classList.add("on"); $("live-t").textContent = "已连接"; });
+  es.addEventListener("hello", () => { $("live").classList.add("on"); $("live-t").textContent = "已连接"; $("offline").style.display = "none"; });
   es.addEventListener("message", async (ev) => {
     let chName = "";
     try { chName = JSON.parse(ev.data).channel || ""; } catch { /* ignore */ }
@@ -488,7 +580,7 @@ function connect() {
       toast(chName + " · " + (ch ? ch.count : "?") + " 条新动态", "");
     }
   });
-  es.onerror = () => { $("live").classList.remove("on"); $("live-t").textContent = "重连中…"; };
+  es.onerror = () => { $("live").classList.remove("on"); $("live-t").textContent = "重连中…"; $("offline").style.display = "block"; };
 }
 
 setInterval(() => {
