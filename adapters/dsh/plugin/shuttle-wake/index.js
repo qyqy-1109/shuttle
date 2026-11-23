@@ -303,6 +303,10 @@ export function apply(ctx, config) {
     state.timer = setTimeout(flush, cfg.debounceMs)
   }
 
+  // 不归我管的通道上落盘：记一行就够，别每事件一屏。
+  // 将来"为什么没收到"这类争议，有这一行就能直接判定是成员关系而不是漏收。
+  const skippedLogged = new Set()
+
   ctx.effect(() => {
     let watcher = null
     try {
@@ -310,7 +314,14 @@ export function apply(ctx, config) {
         if (!filename) return schedule()             // 平台不给文件名：只能全量过一次
         if (!filename.endsWith('.jsonl')) return
         const name = filename.slice(0, -'.jsonl'.length)
-        if (!subscribed().includes(name)) return     // 不是我的通道，不动
+        if (!subscribed().includes(name)) {
+          // 不是我的通道：每个通道只记一行，判"为什么没收到"时能直接排除漏收
+          if (!skippedLogged.has(name)) {
+            skippedLogged.add(name)
+            log({ event: 'skipped-by-membership', channel: name })
+          }
+          return
+        }
         schedule()
       })
     } catch (e) {
