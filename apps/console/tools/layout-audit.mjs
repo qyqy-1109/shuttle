@@ -35,22 +35,30 @@ const clampGate = /300\s*&&\s*!textExpanded/.test(html);
 add('c', '索引行截断、详情逐字（原文不被藏）', (rowUsesOneLine && detailUsesRaw && copyUsesRaw && clampGate) ? 'PASS' : 'FAIL',
   `行内截断=${rowUsesOneLine} 详情吃原文=${detailUsesRaw} 复制原文=${copyUsesRaw} 折叠门槛=${clampGate}`);
 
-// (d) 键位：j/k 行、Shift+J/K 频道（实现走 e.key 大写，不用 shiftKey）、Enter 详情、Esc、[ ] 待批、a/r
+// (d) 键位：实现走 e.code（不是 e.key）——CapsLock 打开时 e.key 全大写，会让 j/k 与 a/r 失效
+const usesCode = /const code = e\.code/.test(html);
 const keys = {
-  'j/k 行': /key === "j"/.test(html) && /key === "k"/.test(html),
-  'Shift+J/K 频道': /key === "J"/.test(html) && /key === "K"/.test(html),
-  'Enter 详情': /key === "Enter"/.test(html),
-  'Esc': /key === "Escape"/.test(html),
-  '[ ] 待批': /key === "\["/.test(html) && /key === "\]"/.test(html),
-  'a/r 待批': /key === "a"/.test(html) && /key === "r"/.test(html),
+  'j/k 行': /code === "KeyJ"/.test(html) && /code === "KeyK"/.test(html),
+  'Shift+J/K 频道': /shiftKey/.test(html) && /code === "KeyJ"/.test(html),
+  'Enter 详情': /code === "Enter"/.test(html) || /"Enter"/.test(html),
+  'Esc': /code === "Escape"/.test(html) || /"Escape"/.test(html),
+  '[ ] 待批': /code === "BracketLeft"/.test(html) && /code === "BracketRight"/.test(html),
+  'a/r 待批': /code === "KeyA"/.test(html) && /code === "KeyR"/.test(html),
 };
 const keyMiss = Object.entries(keys).filter(([, v]) => !v).map(([k]) => k);
-add('d', '键位齐全（j/k 行 · shift+J/K 频道 · Enter · Esc · [ ] · a/r）', keyMiss.length ? 'FAIL' : 'PASS',
-  keyMiss.length ? `缺 ${keyMiss.join(',')}` : '六个都命中');
+add('d', '键位齐全且 CapsLock 安全（e.code：j/k · ⇧J/K · Enter · Esc · [ ] · a/r）', (keyMiss.length || !usesCode) ? 'FAIL' : 'PASS',
+  keyMiss.length ? `缺 ${keyMiss.join(',')}` : (usesCode ? '六个都命中，且走 e.code' : '六个命中但走 e.key（CapsLock 会坏）'));
 
-// (e) 帧率 / 滚动布局耗时——必须开浏览器
+// (e) 帧率 / 滚动布局耗时——必须有浏览器读数
 add('e', '滚动布局耗时 ≤8ms（帧预算一半）', 'MANUAL',
-  '需要在浏览器里量：DevTools Performance 录一段滚动，看 Layout/Recalculate 单次耗时；或 console 里 performance.now() 包 60 次 scrollTop 赋值');
+  '本工具量不了，需要宿主侧读数。宿主已报：676dac5 版 100 次滚动翻转（每轮强制 getBoundingClientRect 回流）均值 0.22ms = 8ms 预算的 3%（未抽验，标为对方读数）');
+
+// (h) 顺序：最新在上（用户 2026-11-23 要求），增量前插、g 回顶
+const newestFirst = /filter\(visible\)\.reverse\(\)/.test(html);
+const prependIncremental = /box\.prepend\(/.test(html);
+const gGoesTop = /KeyG[\s\S]{0,120}scrollTop = 0/.test(html);
+add('h', '顺序最新在上 + 增量前插 + g 回顶', (newestFirst && prependIncremental && gGoesTop) ? 'PASS' : 'FAIL',
+  `最新在上=${newestFirst} 前插=${prependIncremental} g回顶=${gGoesTop}`);
 
 // (f) 待批徽标常驻顶栏（不是 hover 才见）
 const headerEnd = html.indexOf('</header>');
