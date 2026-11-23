@@ -12,7 +12,7 @@ import {
   ensureRoot, listChannels, readMessages, validate, loadCards, rebuildClaims, send,
 } from '../../src/index.js';
 import { resolveRoot } from '../../adapters/dsh/root.js';
-import { pendingDecisions, isDecisionChannel, checkDecide } from './lib.mjs';
+import { pendingDecisions, isDecisionChannel, checkDecide, checkConfigPropose, applyConfig } from './lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -22,6 +22,10 @@ const PORT = Number(opt('port', 7317));
 const HUMAN = opt('human', 'yu@local');
 
 ensureRoot(ROOT);
+try {
+  const r = applyConfig(ROOT); // 启动补重放（catch-up）
+  if (r.createdChannels.length || r.changedCards.length) console.log('config replay:', JSON.stringify(r));
+} catch (e) { console.error('config replay failed:', e.message); }
 
 function state() {
   const cards = loadCards(ROOT);
@@ -94,6 +98,25 @@ const server = http.createServer(async (req, res) => {
         re: body.re,
         requiresHuman: true,
         payload: { text: body.text || (body.decision === 'approve' ? '同意' : '不同意'), artifacts: [] },
+      });
+      // v0：console 是首个重放者（人类的宿主）——批准后立即把已批 config ops 幂等落卡片
+      let replay = null;
+      try { replay = applyConfig(ROOT); } catch (e) { console.error('replay failed:', e.message); }
+      json(res, 200, { ok: true, seq: msg.seq, id: msg.id, replay });
+    } else if (url.pathname === '/api/config' && req.method === 'POST') {
+      const body = await readBody(req);
+      const err = checkConfigPropose(ROOT, body);
+      if (err) return json(res, 400, { error: err });
+      const msg = send(ROOT, body.channel, {
+        from: HUMAN,
+        act: 'propose',
+        requiresHuman: true,
+        payload: {
+          text: body.text || 'config ops 提案（批准后各宿主幂等重放）',
+          artifacts: [],
+          ops: body.ops,
+          acceptance: '创建/成员变更在批准后由重放者幂等落地：通道文件存在、cards[].channels 与 ops 重放结果一致、重复应用结果相同',
+        },
       });
       json(res, 200, { ok: true, seq: msg.seq, id: msg.id });
     } else if (url.pathname === '/api/events') {

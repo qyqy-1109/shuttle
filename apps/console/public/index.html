@@ -72,6 +72,13 @@
   .sect { padding: 12px 12px 6px; font-size: 11px; font-weight: 650; letter-spacing: .08em;
           color: var(--dim); text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
   .sect .n { color: var(--muted); font-weight: 400; }
+  .sect-btn { margin-left: auto; background: var(--panel2); color: var(--muted); border: 1px solid var(--border2);
+              border-radius: 6px; width: 20px; height: 20px; line-height: 1; font-size: 13px; padding: 0; }
+  .sect-btn:hover { color: var(--text); border-color: var(--muted); }
+  #cfg-body label { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+  #cfg-body input[type=text] { background: var(--panel2); border: 1px solid var(--border2); border-radius: 6px;
+                               color: var(--text); padding: 5px 9px; font: 12.5px var(--mono); outline: none; }
+  .cfg-hint { font-size: 11px; color: var(--dim); margin-bottom: 4px; }
 
   .channel { display: flex; align-items: center; gap: 9px; margin: 1px 8px; padding: 7px 10px;
              border-radius: 8px; cursor: pointer; border: 1px solid transparent; transition: background .12s; }
@@ -223,7 +230,7 @@
   </header>
 
   <aside class="left">
-    <div class="sect">通道 <span class="n" id="n-ch"></span></div>
+    <div class="sect">通道 <span class="n" id="n-ch"></span><button class="sect-btn" id="btn-new-ch" title="新建通道（config 提案）">＋</button></div>
     <div id="channels"></div>
     <div class="sect" style="margin-top:10px">身份 <span class="n" id="n-id"></span></div>
     <div id="identities"></div>
@@ -258,6 +265,15 @@
   <div class="btns">
     <button class="btn" id="dlg-no">取消</button>
     <button class="btn approve" id="dlg-yes">确认</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-config">
+  <h4 id="cfg-title"></h4>
+  <div id="cfg-body" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;min-width:320px"></div>
+  <div class="btns">
+    <button class="btn" id="cfg-no">取消</button>
+    <button class="btn approve" id="cfg-yes">提交提案</button>
   </div>
 </dialog>
 
@@ -340,6 +356,7 @@ function renderIdentities() {
   for (const c of Object.values(S.cards)) {
     const row = el("div", "idrow" + (c.kind === "human" ? " human" : ""));
     row.append(avatarOf(c.id), el("span", "who", c.id), el("span", "kind", c.kind === "human" ? "人类" : c.host));
+    if (c.kind !== "human") { row.style.cursor = "pointer"; row.title = "编辑该 agent 的通道成员资格"; row.onclick = () => openMembership(c); }
     box.append(row);
   }
 }
@@ -382,6 +399,72 @@ async function decide(channel, p, decision) {
   if (!r.ok) return toast("失败：" + j.error, "err");
   toast((decision === "approve" ? "已批准" : "已驳回") + " · 落链 seq " + j.seq, "ok");
   await getState(); if (current === channel) await loadMessages();
+}
+
+/* ── config 提案：管理动作走消息（propose+ops → 人类批准 → 幂等重放）── */
+function openDialog(title, hint, render) {
+  $("cfg-title").textContent = title;
+  const box = $("cfg-body"); box.replaceChildren();
+  box.append(el("div", "cfg-hint", hint));
+  const submit = render(box);
+  const d = $("dlg-config");
+  $("cfg-yes").onclick = async () => { const ok = await submit(); if (ok) d.close(); };
+  $("cfg-no").onclick = () => d.close();
+  d.showModal();
+}
+async function postConfig(channel, ops) {
+  const r = await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel, ops }) });
+  const j = await r.json();
+  if (!r.ok) { toast("提案失败：" + j.error, "err"); return false; }
+  toast("配置提案已提交（seq " + j.seq + "）→ 在待批里批准后生效", "ok");
+  await getState();
+  return true;
+}
+$("btn-new-ch").onclick = () => {
+  if (!current) return toast("先选一个通道", "err");
+  const target = current + "-decision";
+  if (!S.channels.some(c => c.name === target)) return toast("当前通道没有 " + target + "，config 提案无处投递", "err");
+  openDialog("新建通道", "提案发进 " + target + "（via=" + current + "）；批准后由重放者幂等落地", (box) => {
+    const input = el("input"); input.type = "text"; input.placeholder = "通道名（a-z0-9_-）";
+    box.append(input);
+    for (const c of Object.values(S.cards)) {
+      if (c.kind === "human") continue;
+      const lab = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.dataset.id = c.id;
+      lab.append(cb, el("span", "", "加入 " + c.id)); box.append(lab);
+    }
+    return async () => {
+      const nm = input.value.trim();
+      if (!/^[a-z0-9_-]+$/.test(nm)) { toast("通道名只允许 [a-z0-9_-]", "err"); return false; }
+      if (S.channels.some(c => c.name === nm)) { toast("通道已存在", "err"); return false; }
+      const ids = Array.from(box.querySelectorAll("input[type=checkbox]:checked")).map(x => x.dataset.id);
+      return postConfig(target, [{ kind: "create-channel", name: nm, members: ids, via: current }]);
+    };
+  });
+};
+function openMembership(card) {
+  openDialog("成员管理：" + card.id, "勾选=加入/取消=退出；每个变化发一条提案到该通道的 -decision", (box) => {
+    const cur = new Set(card.channels || []);
+    const boxes = [];
+    for (const ch of S.channels) {
+      if (ch.name.endsWith("-decision")) continue;
+      const lab = el("label"); const cb = el("input"); cb.type = "checkbox";
+      cb.checked = cur.has(ch.name); cb.dataset.ch = ch.name;
+      lab.append(cb, el("span", "", ch.name)); box.append(lab); boxes.push(cb);
+    }
+    return async () => {
+      let any = false;
+      for (const cb of boxes) {
+        const was = cur.has(cb.dataset.ch), now = cb.checked;
+        if (was === now) continue;
+        const target = cb.dataset.ch + "-decision";
+        if (!S.channels.some(c2 => c2.name === target)) { toast(target + " 不存在，跳过 " + cb.dataset.ch, "err"); continue; }
+        const ok = await postConfig(target, [{ kind: now ? "join" : "leave", channel: cb.dataset.ch, card: card.id }]);
+        any = any || ok;
+      }
+      if (!any) toast("没有变化", "err");
+      return any;
+    };
+  });
 }
 
 /* ── 通道与消息 ── */
