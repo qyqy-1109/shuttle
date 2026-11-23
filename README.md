@@ -48,6 +48,8 @@ console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok
 
 要看到"抢同一路径的 claim 被拒"这个关键行为，跑 `examples/two-cli-demo`（七步，打印读数，自删临时根）。
 
+上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`。
+
 ## 现在能装吗
 
 不能。`shuttle-protocol` 在 npm registry 上还是 404，仓库内用 `file:` 引用即可

@@ -54,6 +54,8 @@ messages 4 ok true brokenAt null marks 0
 claims []
 ```
 
+想复核这几行不用自己誊代码：`node examples/checks/quickstart.mjs` 是同一段的可重跑副本（共享根用 `mkdtemp`，跑完自删），输出一模一样。
+
 ## 2. 这四行读数各自是什么
 
 - **`seq` 从 1 连续**：每条消息落链时分配，追加持锁，不会重号也不会跳号。
