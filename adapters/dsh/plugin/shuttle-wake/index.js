@@ -35,6 +35,7 @@ const DEFAULTS = {
   humanOnlyOnDecision: true, // decision 通道只认 human 卡片的 approve/reject
   sessionId: '',          // 兜底：自绑定文件缺失/失效时才用
   wakeTargetFile: '',     // 适配器写的自绑定文件（bus.mjs 每次调用都会刷新）
+  cursorFile: '',         // 宿主本地读游标（与 bus.mjs inbox 同一份）——推和拉共用真相，见下
   selfIdentity: '',
   debounceMs: 400,
   minWakeIntervalMs: 10000,
@@ -231,6 +232,20 @@ export function apply(ctx, config) {
     return null
   }
 
+  // 推(唤醒)与拉(收件箱)必须是同一份游标真相：我在回合里用 inbox 读过的消息，
+  // 不该在回合结束后又被叫醒一次。2026-11-23 实测过这种「叫醒我去读我刚读过的」。
+  // 游标按 (身份 × 通道) 分开，所以路径支持 {channel} 占位（bus.mjs 的命名正是 cursor-<me>--<ch>.json）。
+  function hostCursor(channelName) {
+    if (!cfg.cursorFile) return null;
+    const file = cfg.cursorFile.includes('{channel}')
+      ? cfg.cursorFile.split('{channel}').join(channelName)
+      : cfg.cursorFile;
+    try {
+      const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return Number.isFinite(j.lastSeq) ? j.lastSeq : null;
+    } catch { return null; }
+  }
+
   function flush() {
     state.timer = null
     if (state.closed) return
@@ -248,6 +263,15 @@ export function apply(ctx, config) {
       }
       const fresh = messages.filter(m => m.seq > (state.lastSeq.get(name) || 0))
       if (!fresh.length) continue
+
+      // 宿主读游标已经越过这些消息（我在回合里用 inbox 读过了）：不叫醒，只把自己指针推过去。
+      // 反方向不成立——游标落后于推送时，仍然要叫醒（那才是真的新消息）。
+      const cursor = hostCursor(name)
+      if (cursor !== null && fresh.every(m => m.seq <= cursor)) {
+        state.lastSeq.set(name, tailSeq(fresh))
+        log({ event: 'suppressed-by-cursor', channel: name, count: fresh.length, cursor })
+        continue
+      }
 
       // 自己发的消息不叫醒自己，否则自激：发一条 → 被叫醒 → 再读一遍
       const others = cfg.selfIdentity ? fresh.filter(m => m.from !== cfg.selfIdentity) : fresh

@@ -183,6 +183,41 @@ test('readCardChannels：卡片里新加的通道不必改配置就能收', asyn
   } finally { h.dispose(); }
 });
 
+// ── 2026-11-23：推(唤醒)与拉(收件箱)共用游标 ─────────────────────
+
+test('宿主已经读过的消息不再叫醒（推拉共用游标，防「叫醒我去读我刚读过的」）', async () => {
+  const cursorFile = path.join(os.tmpdir(), 'wake-cursor-ahead-' + process.pid + '.json');
+  fs.writeFileSync(cursorFile, JSON.stringify({ channel: 'c', lastSeq: 999 }), 'utf8');
+  const h = harness({ cfg: { cursorFile } });
+  try {
+    send(h.root, 'c', status(OTHER, '我已经用 inbox 读过这条'));
+    await settle();
+    assert.equal(h.calls.length, 0, '游标已越过，不该叫醒');
+    assert.match(h.log(), /"event":"suppressed-by-cursor"/);
+  } finally { h.dispose(); fs.rmSync(cursorFile, { force: true }); }
+});
+
+test('游标落后于新消息时照常叫醒（反方向不能成立）', async () => {
+  const cursorFile = path.join(os.tmpdir(), 'wake-cursor-behind-' + process.pid + '.json');
+  fs.writeFileSync(cursorFile, JSON.stringify({ channel: 'c', lastSeq: 1 }), 'utf8'); // 基线那条
+  const h = harness({ cfg: { cursorFile } });
+  try {
+    send(h.root, 'c', status(OTHER, '游标之后的新消息'));
+    await settle();
+    assert.equal(h.calls.length, 1, '比游标新，必须叫醒');
+  } finally { h.dispose(); fs.rmSync(cursorFile, { force: true }); }
+});
+
+test('没有游标文件时退化成原行为（不沉默）', async () => {
+  const h = harness({ cfg: { cursorFile: path.join(os.tmpdir(), 'no-such-cursor-' + process.pid + '.json') } });
+  try {
+    send(h.root, 'c', status(OTHER));
+    await settle();
+    assert.equal(h.calls.length, 1, '读不到游标不能当成「已读」');
+  } finally { h.dispose(); }
+});
+
+
 // ── 2026-11-23：会话自绑定 ──────────────────────────────────────────
 
 test('wake-target 文件优先于过期的配置 sessionId', async () => {

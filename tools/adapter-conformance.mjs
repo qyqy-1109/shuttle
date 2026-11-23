@@ -53,20 +53,19 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
 }
 
 // ── 4. 推与拉共用同一份游标真相 ────────────────────────────────
-// 这一条是 2026-11-23 实测出来的：我在回合里用 inbox 读了 183，插件的唤醒还在队列里，
+// 2026-11-23 实测出来的：我在回合里用 inbox 读了 183，插件的唤醒还在队列里，
 // 回合结束后又为 183 叫醒一次——「叫醒我读我自己刚读过的东西」。
 {
-  const sources = {
-    'dsh/push': read('adapters/dsh/plugin/shuttle-wake/index.js') || '',
-    'dsh/pull': read('adapters/dsh/bus.mjs') || '',
-    'qoder/push': read('adapters/qoder/hook.mjs') || '',
-    'qoder/watch': read('adapters/qoder/watch.mjs') || '',
+  const src = {
+    dshPush: read('adapters/dsh/plugin/shuttle-wake/index.js') || '',
+    dshPull: read('adapters/dsh/bus.mjs') || '',
+    qoderPush: read('adapters/qoder/hook.mjs') || '',
+    qoderWatch: read('adapters/qoder/watch.mjs') || '',
   };
-  const uses = (k, f) => (sources[k] || '').includes(f);
-  const dshShared = uses('dsh/push', 'wake-target') && uses('dsh/push', 'cursor-');
-  const qoderShared = uses('qoder/push', 'cursor-') && uses('qoder/watch', 'cursor-');
-  add(4, '推(唤醒)与拉(收件箱)共用同一份游标', (dshShared && qoderShared) ? 'PASS' : 'FAIL',
-    `dsh: push 读 cursor-*=${uses('dsh/push', 'cursor-')} / qoder: watch 也读 cursor-*=${uses('qoder/watch', 'cursor-')}；现状是推拉各一套 → 会「为已读过的消息再叫醒一次」`);
+  const dsh = src.dshPush.includes('cursorFile') && src.dshPull.includes('cursor-');
+  const qoder = src.qoderPush.includes('SHUTTLE_CURSOR_DIR') && src.qoderWatch.includes('SHUTTLE_CURSOR_DIR');
+  add(4, '推(唤醒)与拉(收件箱)共用同一份游标', (dsh && qoder) ? 'PASS' : 'FAIL',
+    `dsh: 插件读 cursorFile=${src.dshPush.includes('cursorFile')} / bus.mjs 写 cursor-*=${src.dshPull.includes('cursor-')}；qoder: hook 与 watch 共用 SHUTTLE_CURSOR_DIR=${qoder}`);
 }
 
 // ── 5. 唤醒目标自绑定（会话 id 会变）────────────────────────────
@@ -90,31 +89,35 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
 // ── 7. act 白名单必须含 approve/reject ─────────────────────────
 {
   const plugin = read('adapters/dsh/plugin/shuttle-wake/index.js') || '';
-  const gate = /wakeActs:\s*\[([^\]]+)\]/.exec(plugin);
-  const list = gate ? gate[1] : '';
-  add(7, '唤醒 act 白名单含 approve/reject（deny-by-default 的坑）', (list.includes("'approve'") && list.includes("'reject'")) ? 'PASS' : 'FAIL',
-    `wakeActs=[${list.trim()}]`);
+  const hook = read('adapters/qoder/hook.mjs') || '';
+  const pick = (s) => { const m = /(?:wakeActs|WAKE_ACTS)\s*[:=]\s*\[([^\]]+)\]/.exec(s); return m ? m[1] : ''; };
+  const dshOk = pick(plugin).includes("'approve'") && pick(plugin).includes("'reject'");
+  const qoderOk = pick(hook).includes("'approve'") && pick(hook).includes("'reject'");
+  add(7, '唤醒 act 白名单含 approve/reject（deny-by-default 的坑）', (dshOk && qoderOk) ? 'PASS' : 'FAIL',
+    `dsh=[${pick(plugin).trim()}]  qoder=[${pick(hook).trim()}]`);
 }
 
 // ── 8. 人闸只认真人 ───────────────────────────────────────────
 {
   const plugin = read('adapters/dsh/plugin/shuttle-wake/index.js') || '';
-  const decisionAudit = (() => {
-    try {
-      const out = JSON.parse(fs.readFileSync(path.join(ROOT, 'bus/channels/shuttle-p1-decision.jsonl'), 'utf8').trim().split('\n')[0]);
-      return out ? '可读' : '空';
-    } catch { return '读不到决策通道'; }
-  })();
-  add(8, 'decision 通道只认 human 卡片的 approve/reject', (has(plugin, 'humanOnlyOnDecision') && has(plugin, 'non-human-gate-suppressed')) ? 'PASS' : 'FAIL',
-    `插件侧=${has(plugin, 'humanOnlyOnDecision')}，抑制事件=${has(plugin, 'non-human-gate-suppressed')}；审计侧核对：node adapters/dsh/bus.mjs validate shuttle-p1-decision（${decisionAudit}）`);
+  const hook = read('adapters/qoder/hook.mjs') || '';
+  const dshOk = plugin.includes('humanOnlyOnDecision') && plugin.includes('non-human-gate-suppressed');
+  const qoderOk = hook.includes('isHumanApprove') && hook.includes('nonHumanGate');
+  add(8, 'decision 通道只认 human 卡片的 approve/reject', (dshOk && qoderOk) ? 'PASS' : 'FAIL',
+    `dsh=${dshOk}（humanOnlyOnDecision + 抑制事件） qoder=${qoderOk}（isHumanApprove + nonHumanGate）；审计侧另可核：node adapters/dsh/bus.mjs validate shuttle-p1-decision`);
 }
 
 // ── 9. 失败必须留诊断，不许静默 ────────────────────────────────
 {
   const plugin = read('adapters/dsh/plugin/shuttle-wake/index.js') || '';
-  const need = ['no-live-agent', 'suppressed', 'watch-failed', 'followup-failed', 'torn-line', 'skipped-by-membership', 'card-read-failed'];
-  const miss = need.filter(n => !plugin.includes(n));
-  add(9, '失败可见：唤醒器诊断事件齐全', miss.length ? 'FAIL' : 'PASS', miss.length ? `缺 ${miss.join(',')}` : `七个事件齐（${need.length}）`);
+  const hook = read('adapters/qoder/hook.mjs') || '';
+  const watch = read('adapters/qoder/watch.mjs') || '';
+  const dshNeed = ['no-live-agent', 'suppressed', 'watch-failed', 'followup-failed', 'torn-line', 'skipped-by-membership', 'card-read-failed', 'suppressed-by-cursor'];
+  const dshMiss = dshNeed.filter(n => !plugin.includes(n));
+  const qoderOk = hook.includes("mode: 'suppressed'") || hook.includes('mode: \'suppressed\'') || (hook.includes('suppressed') && hook.includes('log('));
+  const qoderWatchOk = watch.includes('log(');
+  add(9, '失败可见：诊断事件齐全（各适配器都要，不只 DSH）', (!dshMiss.length && qoderOk && qoderWatchOk) ? 'PASS' : 'FAIL',
+    dshMiss.length ? `dsh 缺 ${dshMiss.join(',')}` : `dsh 8 个事件齐；qoder 抑制日志=${qoderOk} watch 日志=${qoderWatchOk}`);
 }
 
 // ── 10. 装载态可观测（armed / 心跳）────────────────────────────
@@ -144,13 +147,20 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
     return `n=${s.length} p50=${q(0.5)}ms p95=${q(0.95)}ms max=${s.at(-1)}ms`;
   };
   const realtime = buckets['实时(gap=false)'];
-  add(11, '唤醒延迟按 (路径 × 来源) 分桶报 p50/p95', realtime.length >= 30 ? 'PASS' : 'MANUAL',
-    `实时桶：${stat(realtime)}；补投桶：${stat(buckets['补投(gap=true)'])}；老记录（无 gap 字段，不可分桶）：${buckets['未标注(老记录)'].length} 条`);
+  add(11, '唤醒延迟：按触发路径分桶 + 忙闲自报（拿不到就不报数）', realtime.length >= 30 ? 'PASS' : 'MANUAL',
+    `实时桶：${stat(realtime)}；补投桶：${stat(buckets['补投(gap=true)'])}；老记录（无 gap 字段）：${buckets['未标注(老记录)'].length} 条。注：gap 不是维度，真正决定延迟的是「落盘时目标会话在不在跑回合」，而忙闲只有宿主能自报——拿不到就标 N/A，不假装。`);
 }
 
 // ── 12. 表元信息绑宿主版本：版本变了没重跑，结论自动失效 ───────
-add(12, '一致性表绑定宿主版本号', 'SKIP',
-  `当前 node=${process.version}；DSH=${process.env.DSH_INSTALL_DIR ? '有安装路径' : '未知版本'}；Qoder 版本拿不到（需宿主自报或读安装清单）→ 需人工补，否则「宿主升级后行为变了」这类结论会被当成回归`);
+{
+  const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+  const qoderStatus = readJson(path.join(os.homedir(), '.qoder-cn', '.qoder-app-status.json'));
+  const qoderVer = qoderStatus && qoderStatus.version ? qoderStatus.version : null;
+  const dshPkg = process.env.DSH_INSTALL_DIR ? readJson(path.join(process.env.DSH_INSTALL_DIR, 'package.json')) : null;
+  const dshVer = dshPkg && dshPkg.version ? dshPkg.version : null;
+  add(12, '一致性表绑定宿主版本号（宿主升级即失效）', (qoderVer && dshVer) ? 'PASS' : 'SKIP',
+    `node=${process.version}；Qoder=${qoderVer || '读不到'}（.qoder-cn/.qoder-app-status.json）；DSH 无程序化来源——exe 产品版本 0.2.2.0 需人工登记（${process.env.DSH_INSTALL_DIR ? 'DSH_INSTALL_DIR 下无 package.json' : '无 DSH_INSTALL_DIR'}）。任一宿主版本变了，本表结论自动失效，必须重跑`);
+}
 
 // ── 输出 ────────────────────────────────────────────────────
 const pad = (s, n) => { const w = [...String(s)].reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 2 : 1), 0); return String(s) + ' '.repeat(Math.max(0, n - w)); };
