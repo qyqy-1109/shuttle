@@ -105,6 +105,7 @@
             border: 1px solid var(--border2); border-radius: 8px; padding: 3px 9px; color: var(--dim); }
   .search input { background: none; border: none; outline: none; color: var(--text); font: 11.5px var(--ui); width: 170px; }
   .search input::placeholder { color: var(--dim); }
+  .khint { color: var(--dim); font-size: 10.5px; white-space: nowrap; }
 
   /* ── 索引行（每消息一行，30px）── */
   #rows { flex: 1; overflow: auto; }
@@ -233,6 +234,7 @@
       <button class="chip on" data-act="*" id="chip-all">全部</button>
       <div id="chips" style="display:flex;gap:5px;flex-wrap:wrap"></div>
       <label class="search">⌕ <input id="q" placeholder="搜正文 / 身份…"></label>
+      <span class="khint"><kbd>j</kbd>/<kbd>k</kbd> 行 · <kbd>⇧J</kbd>/<kbd>K</kbd> 频道 · <kbd>[</kbd><kbd>]</kbd> 待批 · <kbd>/</kbd> 搜</span>
     </div>
     <div id="rows" tabindex="0"></div>
   </main>
@@ -306,6 +308,8 @@ async function getState() {
     $("btn-pending").classList.add("pulse");
     setTimeout(() => $("btn-pending").classList.remove("pulse"), 4000);
   }
+  // 0 → 正：右栏自动停在待批队列（人闸不许看不见）；用户手动关掉后不反复强开
+  if (pend > 0 && prevPending === 0 && railMode === null) openRail("pending");
   marksBySeq = {};
   const ch = S.channels.find(c => c.name === current);
   if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
@@ -502,16 +506,21 @@ function renderRow(m, isNew, grouped) {
   const text = el("span", "r-text", oneLine(m.payload && m.payload.text, 300) || "（无正文）");
   const ts = el("span", "r-ts", rel(m.ts)); ts.title = full(m.ts); ts.dataset.ts = m.ts;
   r.append(el("span", "r-seq", "#" + m.seq), av, el("span", "r-from", m.from), act, badges, text, ts);
-  r.onclick = () => selectRow(m.seq);
+  r.onclick = () => selectRow(m.seq, true);
   return r;
 }
 
-function selectRow(seq) {
+function selectRow(seq, explicit) {
   selSeq = seq;
   for (const r of $("rows").querySelectorAll(".row.sel")) r.classList.remove("sel");
   const r = $("rows").querySelector('.row[data-seq="' + seq + '"]');
   if (r) r.classList.add("sel");
-  openRail("detail");
+  // 人闸可见性（DSH seq 200）：待批 > 0 时，j/k 选中不得把右栏从待批队列挤到详情；
+  // 只有显式点击行才切详情，点徽标切回队列。
+  const pend = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
+  if (explicit) openRail("detail");
+  else if (railMode === "detail") renderPane();
+  else if (railMode === null && pend === 0) openRail("detail");
 }
 function syncSel() {
   if (selSeq === null) return;
@@ -522,7 +531,7 @@ function moveRow(delta) {
   const vis = visibleMsgs(); if (!vis.length) return;
   let idx = vis.findIndex(m => m.seq === selSeq);
   idx = idx < 0 ? (delta > 0 ? 0 : vis.length - 1) : (idx + delta + vis.length) % vis.length;
-  selectRow(vis[idx].seq);
+  selectRow(vis[idx].seq, false);
   const r = $("rows").querySelector('.row[data-seq="' + vis[idx].seq + '"]');
   if (r) r.scrollIntoView({ block: "nearest" });
 }
