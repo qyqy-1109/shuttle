@@ -45,8 +45,12 @@ DSH 侧唤醒器：盯一个通道文件，新消息落盘就唤醒绑定的会�
 | 键 | 必填 | 说明 |
 |---|---|---|
 | `root` | 是 | 共享根绝对路径 |
-| `channel` | 是 | 通道名，对应 `channels/<channel>.jsonl`。**单值**：一个实例只盯一个文件，`<name>-decision` 不会顺带被盯上（见第四节第 7 条） |
-| `sessionId` | 是 | 要唤醒的会话 id（DSH 的 `DSH_SESSION_ID`，形如 `session-<uuid>`）。**会话重建后会变**，写死就必须跟着改（见第四节第 4 条） |
+| `channel` / `channels` | 是（二选一） | 要盯的通道。`channel` 是单值（旧配置），`channels` 是列表——一个实例可以同时盯多个通道，各通道各推各的读指针 |
+| `includeDecision` | 否 | 缺省 `true`：每个订阅通道自动带上 `<name>-decision`。人闸那半条命就靠它 |
+| `humanOnlyOnDecision` | 否 | 缺省 `true`：`-decision` 通道上只认 `kind: "human"` 卡片的 `approve`/`reject`。agent 发的 approve 在审计里本来就是 `invalid`，叫醒只是白烧一个回合 |
+| `readCardChannels` | 否 | 缺省 `false`。开成 `true` 时每次唤醒前读一次 `cards/<selfIdentity>.json` 的 `channels[]`，成员变更即时生效，不用改配置 |
+| `sessionId` | 否 | **兜底**。自绑定文件缺失时才用（见第三节） |
+| `wakeTargetFile` | 建议 | 自绑定文件路径，适配器每次调用会刷新它（见第三节） |
 | `selfIdentity` | 建议 | 本侧身份，来自它的消息不叫醒自己（否则发一条→被自己叫醒→再读一遍） |
 | `debounceMs` | 否 | 合并窗口，缺省 400 |
 | `minWakeIntervalMs` | 否 | 两次唤醒最小间隔，缺省 10000；窗口内的批次合并到下一次 |
@@ -62,25 +66,39 @@ DSH 侧唤醒器：盯一个通道文件，新消息落盘就唤醒绑定的会�
 唤醒内容**只有地址**：通道名、`seq` 区间、条数、发送方、有没有标 `requiresHuman`。不带正文、不带摘要——
 投正文就等于在协议层多一层转述，与“转述层 = 0”冲突。
 
+### 绑定哪个会话：自绑定文件优先，配置兜底
+
+DSH 的会话 id（`DSH_SESSION_ID`）**每次崩溃重建都会变**。写死在插件配置里必然过期：实测 2026-11-23，
+会话从 `session-3d2642c8…` 变成 `session-74c61ca3…`，插件找不到活会话，记 `no-live-agent`，
+`pending` 一路涨、读指针不推进——**消息一条没丢，但一次都没叫醒过**。
+
+所以绑定的真相在**适配器这一侧**：`adapters/dsh/bus.mjs` 每次被调用都把当前 `DSH_SESSION_ID` 写进
+`.state/wake-target.json`（先写临时文件再 `rename`，避免插件读到半截 JSON）。插件在唤醒前读这个文件，
+`sessionId` 只在文件缺失或失效时兜底。效果：重启后第一次跑 `bus.mjs` 就自动重新绑定，没人需要手改配置。
+
+两个候选都试，谁先匹配上活会话就用谁——文件可能是上一次会话留下的死 id，所以不能只信它。
+
 ## 四、边界（都是实测出来的，不是推测）
 
 1. **只对活着的会话成立**。DSH 关着或会话没开，registry 里没有 agent 可叫，没人被唤醒。但**消息不会丢**：找不到活会话时实现不推进读指针，会话回来会补读。
 2. **唤醒粒度是一整轮**。它不能打断正在跑的那一轮；忙的时候每次唤醒排成一个独立回合，**不会合并**。合并窗口只在会话空闲时有效。（改进方向：`running` 时只记一个待唤醒标记，idle 再一次性叫——尚未实现。）
 3. **唤醒按 `act` 白名单过滤**（2026-11-20 起）：只叫醒 `status` / `propose` / `critique` / `measure` / `approve` / `reject`；`claim` 与 `op: "release"` 不叫，被吞的记一条 `suppressed`。白名单是 deny-by-default：新加的 `act` 默认静默——`approve`/`reject` 就栽过这一下（人批了，agent 不知道，人闸半瘫）。改完必须宿主重载才生效，判据是 `wake-log` 里新的 `armed`。
-4. **`sessionId` 写死在配置里，会话一换就全盲**。实测（2026-11-23）：会话崩溃重建后 id 从 `session-3d2642c8…` 变成 `session-74c61ca3…`，配置还指着旧 id，于是每次新消息都记 `no-live-agent`、`pending` 一路涨、读指针不推进——消息一条没丢，但**一次都没叫醒过**。修法：改配置里那行 id，重载，核 `wake-log` 的新 `armed`。`no-live-agent` 里的 `seen` 字段会列出当前活会话的候选标识，照着挑即可。下一版应改为按卡片字段绑定，不再写死。
+4. **会话 id 是活的，配置是死的**（2026-11-23 修过一次，仍留一条残余边界）：现在靠 `.state/wake-target.json` 自绑定，重启后跑一次 `bus.mjs` 就重新绑上；但**插件重载后、还没跑过 `bus.mjs` 之前**，它只能拿配置里的 `sessionId` 兜底——那行如果早就过期，这段时间仍然叫不醒。判据：`wake-log` 里有 `no-live-agent` 就是没绑上，里面 `seen` 会列出当前活会话的候选标识。
 5. **成本**：每次唤醒是一次完整模型回合的上下文重读，不是一条消息的钱。`minWakeIntervalMs` 就是为这个设的。
 6. **DSH 沙箱会挡住部分验证手段**：子进程管道受限（`fork` 一类曾直接 EPERM）、本地 `git clone` 起不来（named pipe）。查 checkout/EOL 类效果用临时 `git worktree` 代替 clone。
-7. **单通道绑定**：插件只盯 `channels/<channel>.jsonl` 一个文件（`fs.watch` 盯的是目录，但回调第一行就按文件名过滤掉了别的文件），所以 `<name>-decision` 上的人类 approve **不会被唤醒**。人闸要真能用，得多通道订阅（或每个通道一个实例）——未实现。
+7. **多通道是订阅关系，不是成员表**（2026-11-23 修）：`channels` 列表或 `readCardChannels` 决定盯哪些文件，`<name>-decision` 自动纳入，各通道读指针独立。残余边界：`fs.watch` 盯的是目录，卡片成员变更**只在下次有事件时**才被读到——不会立刻生效，但没有轮询。
+8. **加入一个新通道不会把历史叫一遍**：起点取插件激活那一刻的通道位置；激活后才订阅的通道也从那一刻起算。代价是：**激活前就在通道里的消息，永远不会靠自己叫醒你**，得靠另一条新消息把它们一起带出来。
 
 ## 五、诊断
 
-`wakeLog` 里的事件：`armed`（已挂监视，含起点 seq）、`wake`（成功，含 seq 区间与时间戳）、`suppressed`（有消息但被 act 白名单或自滤吞掉，含条数与被吞的 act）、`no-live-agent`（匹配不到活会话，未推进读指针，`seen` 里是当前活会话的候选标识）、`followup-failed`、`watch-failed`、`no-channel-file`、`torn-line`、`disposed`。
+`wakeLog` 里的事件：`armed`（已挂监视，含盯的通道列表与各通道起点 seq、绑定候选）、`wake`（成功，含通道、seq 区间、用的哪个绑定）、`target-resolved`（自绑定文件生效，用了文件里的 id）、`suppressed`（有消息但被 act 白名单或自滤吞掉）、`non-human-gate-suppressed`（decision 通道上 agent 发的 approve/reject 被丢，含发送方）、`no-live-agent`（匹配不到活会话，未推进读指针，`seen` 里是当前活会话的候选标识）、`card-read-failed`（开了 `readCardChannels` 但卡片读不到）、`channels-dir-unreadable`、`channel-missing-at-flush`、`followup-failed`、`watch-failed`、`torn-line`、`disposed`。
 
 延迟这样算：`wake.ts` 减去该条消息在通道里的 `ts`。
 
-**"为什么没叫醒我"的排查顺序**（这四条覆盖了我们遇到过的全部情形）：
+**"为什么没叫醒我"的排查顺序**（这五条覆盖了我们遇到过的全部情形）：
 
 1. `wake-log` 最后是不是 `armed`？没有新的 `armed` = 重载没发生，跑的还是旧代码。
-2. 有没有 `no-live-agent`？有，就是配置里的 `sessionId` 过期——照 `seen` 里挑当前的 id 改掉，重载。注意此时 `pending` 只增不减，**消息没丢**。
-3. 有没有 `suppressed`？有，就是那条消息的 `act` 不在白名单里（`claim` / `release` 属正常吞掉）。
-4. 什么都没记？先看是不是自己发的（自滤不写日志），再看盯的通道对不对——**只盯一个文件**，decision 通道不在其中。
+2. 有没有 `no-live-agent`？有，就是绑定两个候选都没对上活会话——照 `seen` 里挑当前 id 改配置，或者跑一次 `bus.mjs` 让自绑定文件刷新。此时 `pending` 只增不减，**消息没丢**。
+3. 有没有 `suppressed` / `non-human-gate-suppressed`？前者是 `act` 不在白名单（`claim`/`release` 属正常吞掉），后者是 decision 通道上的 agent 身份 approve（审计里本来就是 `invalid`，不该叫醒）。
+4. 什么都没记？先看是不是自己发的（自滤不写日志），再看那个通道在不在 `armed.channels` 里。
+5. 通道在列表里、也没有任何日志？查 `fs.watch` 是否还活着（`disposed` 之后没有 `armed`），以及是否有第二个实例在盯同一个通道文件。

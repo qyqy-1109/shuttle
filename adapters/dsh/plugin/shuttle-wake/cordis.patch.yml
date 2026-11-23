@@ -1,11 +1,19 @@
-# shuttle 文件总线的 DSH 侧唤醒器：盯 channels/<channel>.jsonl，落盘即唤醒绑定的会话。
+# shuttle 文件总线的 DSH 侧唤醒器：盯 channels/ 下订阅的通道，落盘即唤醒绑定的会话。
 # 只投地址不投内容（叫醒它自己去读原文），否则转述层不为 0。
+#
+# 2026-11-23 两处修法都体现在这份配置里：
+#   channels 是列表（多通道；<name>-decision 自动纳入，人闸 approve 才叫得醒）；
+#   sessionId 只是兜底，真正的绑定由适配器写的 wake-target.json 决定（会话 id 每次重建都会变）。
 - insert:
     - id: shuttle-wake
       name: '@local/shuttle-wake'
       config:
         root: 'C:/Users/Windows/Desktop/shuttle/bus'
-        channel: shuttle-p1
+        channels: [shuttle-p1]
+        includeDecision: true
+        humanOnlyOnDecision: true
+        readCardChannels: true
+        wakeTargetFile: 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/wake-target.json'
         sessionId: 'session-3d2642c8-f71b-4a62-98cc-84175f3b51fd'
         selfIdentity: 'dsh-lead@yu'
         debounceMs: 400

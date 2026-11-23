@@ -1,17 +1,24 @@
 // shuttle 文件总线的 DSH 侧唤醒器（P2 的 DSH 半边）。
 //
-// 干什么：盯 <root>/channels/<channel>.jsonl，一旦有新消息落盘，就 followup() 唤醒绑定的会话。
-// 不干什么（三条都刻意的）：
+// 干什么：盯 <root>/channels/ 下订阅的通道，一旦有新消息落盘，就 followup() 唤醒绑定的会话。
+// 不干什么（四条都刻意的）：
 //   1) 不投消息正文。只投地址和条数，叫醒它自己去读原文——投正文等于在协议层加了一层转述，
 //      红线 2（转述层 = 0）当场破。这条是这插件唯一容易做错的地方。
 //   2) 不轮询。fs.watch 事件驱动；只有在节流窗口内被压住的批次才会补一次定时器。
-//   3) 不猜身份。哪个会话要唤醒写在配置里（sessionId）；匹配不到就不唤醒，也不静默丢弃，
-//      诊断写进 wakeLog。DSH 关掉/会话没开时没有活 agent，这时谁也唤不醒——这是物理前提，
-//      不是缺陷，DETAIL.md 里写明了。
+//   3) 不猜身份。哪个会话要唤醒由「自绑定文件 → 配置 sessionId」依次兜底；都不匹配就不唤醒，
+//      也不静默丢弃，诊断写进 wakeLog。DSH 关掉/会话没开时没有活 agent，这时谁也唤不醒——
+//      这是物理前提，不是缺陷，DETAIL.md 里写明了。
+//   4) 不在 decision 通道上替人闸做判断：那条通道只认 human 卡片的 approve/reject。
+//      agent 发的 approve 在审计里本来就标 invalid，叫醒我只是白烧一个回合。
 //
 // 唤醒用的 API：agents.list() → Agent[]；Agent.followup(UserMessage) 会「排队一条下一轮提示词
 // 并唤醒驱动器」（@deepseek-ai/dsh-agent README「驱动 agent 的对话」节；签名见
 // src/runtime-types.ts:252）。inject() 不唤醒，steer() 是下一步输入——这里要的是新开一轮，所以用 followup。
+//
+// 2026-11-23 两处结构缺陷的修法（都是实测出来的，不是设计洁癖）：
+//   a) 只盯一个文件 → decision 通道上的人闸 approve 永远叫不醒我。改成多通道订阅。
+//   b) sessionId 写死在配置里 → 会话崩溃重建后 id 变了，插件找不到活会话，记 no-live-agent，
+//      消息不丢但一次也唤不醒。改成适配器自己写 wake-target.json 自绑定，配置只作兜底。
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,8 +28,13 @@ export const inject = ['agents']
 
 const DEFAULTS = {
   root: '',
-  channel: '',
-  sessionId: '',
+  channel: '',            // 单通道（旧配置，等价于 channels: [channel]）
+  channels: [],           // 多通道
+  readCardChannels: false,// true = 每次唤醒前读 cards/<selfIdentity>.json 的 channels[]，成员变更即时生效
+  includeDecision: true,  // 每个订阅通道自动带上 <name>-decision（人闸必须能叫醒）
+  humanOnlyOnDecision: true, // decision 通道只认 human 卡片的 approve/reject
+  sessionId: '',          // 兜底：自绑定文件缺失/失效时才用
+  wakeTargetFile: '',     // 适配器写的自绑定文件（bus.mjs 每次调用都会刷新）
   selfIdentity: '',
   debounceMs: 400,
   minWakeIntervalMs: 10000,
@@ -35,36 +47,64 @@ const DEFAULTS = {
 
 export function apply(ctx, config) {
   const cfg = { ...DEFAULTS, ...(config || {}) }
-  if (!cfg.root || !cfg.channel) {
-    throw new Error('shuttle-wake: config.root and config.channel are required')
+  const baseChannels = [...new Set(
+    [].concat(cfg.channel || [], cfg.channels || [])
+      .map(c => String(c || '').trim())
+      .filter(Boolean),
+  )]
+  if (!cfg.root || (!baseChannels.length && !cfg.readCardChannels)) {
+    throw new Error('shuttle-wake: config.root and one of config.channel / config.channels / config.readCardChannels are required')
   }
 
   const dir = path.join(cfg.root, 'channels')
-  const file = path.join(dir, cfg.channel + '.jsonl')
 
-  // lastSeq：激活时先跟到文件尾，不为历史消息唤醒（开个会话就被历史炸一遍是要命的）
+  // lastSeq 按通道分开：多通道各推各的指针，一个通道静默不该拖住别的通道
   const state = {
-    lastSeq: null,
+    lastSeq: new Map(),
     timer: null,
     lastWakeAt: 0,
     closed: false,
+    cardErrorLogged: false,
   }
 
   function log(record) {
     if (!cfg.wakeLog) return
     try {
       fs.mkdirSync(path.dirname(cfg.wakeLog), { recursive: true })
-      fs.appendFileSync(cfg.wakeLog, JSON.stringify({ ts: Date.now(), channel: cfg.channel, ...record }) + '\n', 'utf8')
+      fs.appendFileSync(cfg.wakeLog, JSON.stringify({ ts: Date.now(), ...record }) + '\n', 'utf8')
     } catch {
       // 诊断写不进去不能反过来影响唤醒
     }
   }
 
-  function readAll() {
+  const chanFile = (name) => path.join(dir, name + '.jsonl')
+
+  function subscribed() {
+    const names = new Set(baseChannels)
+    if (cfg.readCardChannels && cfg.selfIdentity) {
+      try {
+        const raw = fs.readFileSync(path.join(cfg.root, 'cards', cfg.selfIdentity + '.json'), 'utf8')
+        const card = JSON.parse(raw)
+        for (const c of card.channels || []) if (c) names.add(String(c))
+        state.cardErrorLogged = false
+      } catch (e) {
+        if (!state.cardErrorLogged) {
+          state.cardErrorLogged = true
+          log({ event: 'card-read-failed', file: path.join(cfg.root, 'cards', cfg.selfIdentity + '.json'), message: String(e && e.message) })
+        }
+      }
+    }
+    if (cfg.includeDecision) {
+      for (const n of [...names]) if (!n.endsWith('-decision')) names.add(n + '-decision')
+    }
+    return [...names].sort()
+  }
+
+  function readAll(name) {
     let raw
     try {
-      raw = fs.readFileSync(file, 'utf8')
-    } catch (e) {
+      raw = fs.readFileSync(chanFile(name), 'utf8')
+    } catch {
       return null
     }
     const out = []
@@ -74,28 +114,60 @@ export function apply(ctx, config) {
         out.push(JSON.parse(line))
       } catch {
         // 撕裂行：留下一条诊断，不猜内容
-        log({ event: 'torn-line' })
+        log({ event: 'torn-line', channel: name })
       }
     }
     return out
   }
 
-  function tailSeq(messages) {
-    return messages.length ? messages[messages.length - 1].seq : 0
+  const tailSeq = (messages) => (messages.length ? messages[messages.length - 1].seq : 0)
+
+  // 与人闸有关的判定要卡片：哪张卡是 human。只在 decision 通道上用。
+  let cards = null
+  function humanIds() {
+    if (cards) return cards
+    const set = new Set()
+    try {
+      const cardDir = path.join(cfg.root, 'cards')
+      for (const f of fs.readdirSync(cardDir)) {
+        if (!f.endsWith('.json')) continue
+        try {
+          const card = JSON.parse(fs.readFileSync(path.join(cardDir, f), 'utf8'))
+          if (card && card.kind === 'human' && card.id) set.add(card.id)
+        } catch { /* 单张卡坏了不影响别的卡 */ }
+      }
+    } catch { /* 卡片目录读不到：退化成「不筛」，并在消息上留诊断 */ }
+    cards = set
+    return set
   }
 
-  const initial = readAll()
-  state.lastSeq = initial ? tailSeq(initial) : 0
-  if (!initial) log({ event: 'no-channel-file', file })
+  // 激活那一刻各通道的位置：之后才订阅的通道从这里起算，不为激活前的历史唤醒。
+  // （不这么做的话，卡片里新加一个通道，要么把整条历史叫一遍，要么把刚到的第一条吞掉。）
+  const activationTails = new Map()
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.jsonl')) continue
+      const n = f.slice(0, -'.jsonl'.length)
+      activationTails.set(n, tailSeq(readAll(n) || []))
+    }
+  } catch (e) {
+    log({ event: 'channels-dir-unreadable', dir, message: String(e && e.message) })
+  }
 
-  function wake(agent, others) {
+  // 激活时把每个订阅通道的指针跟到起点：开个会话就被历史炸一遍是要命的
+  function prime(name) {
+    state.lastSeq.set(name, activationTails.has(name) ? activationTails.get(name) : 0)
+  }
+  for (const n of subscribed()) prime(n)
+
+  function wake(agent, name, others, target) {
     const fromSeq = others[0].seq
     const toSeq = others[others.length - 1].seq
     const senders = [...new Set(others.map(m => m.from))].join(', ')
     const human = others.filter(m => m.requiresHuman).length
     const text = [
-      `shuttle 通道 ${cfg.channel} 有 ${others.length} 条新消息（seq ${fromSeq}–${toSeq}，来自 ${senders}${human ? `，其中 ${human} 条标了 requiresHuman` : ''}）。`,
-      `先去读原文：node adapters/dsh/bus.mjs inbox ${cfg.channel}（或 read --from-seq ${fromSeq}）。`,
+      `shuttle 通道 ${name} 有 ${others.length} 条新消息（seq ${fromSeq}–${toSeq}，来自 ${senders}${human ? `，其中 ${human} 条标了 requiresHuman` : ''}）。`,
+      `先去读原文：node adapters/dsh/bus.mjs inbox ${name}（或 read --from-seq ${fromSeq}）。`,
       '这条只是叫醒通知，不含消息内容；不要在这里复述别人的话。',
     ].join('')
     agent.followup({
@@ -106,29 +178,101 @@ export function apply(ctx, config) {
       source: { kind: 'shuttle-wake' },
     })
     state.lastWakeAt = Date.now()
-    log({ event: 'wake', sessionId: cfg.sessionId, fromSeq, toSeq, count: others.length, senders, requiresHuman: human })
+    log({ event: 'wake', channel: name, sessionId: target.id, targetSrc: target.src, fromSeq, toSeq, count: others.length, senders, requiresHuman: human })
+  }
+
+  // 自绑定文件优先，配置兜底。两个都试：文件可能是上一次会话留下的死 id。
+  function targetCandidates() {
+    const out = []
+    if (cfg.wakeTargetFile) {
+      try {
+        const t = JSON.parse(fs.readFileSync(cfg.wakeTargetFile, 'utf8'))
+        if (t && typeof t.sessionId === 'string' && t.sessionId) out.push({ id: t.sessionId, src: 'wake-target' })
+      } catch { /* 文件不存在或半截写入：静默退回配置 */ }
+    }
+    if (cfg.sessionId) out.push({ id: cfg.sessionId, src: 'config' })
+    return out
+  }
+
+  function resolveAgent(pending) {
+    let list = []
+    try {
+      list = ctx.agents.list() || []
+    } catch (e) {
+      log({ event: 'agents-list-failed', message: String(e && e.message) })
+      return null
+    }
+    // sessionId 的挂法不止一种形状（Agent.sessionId / Agent.session.id / …），
+    // 所以把每个 agent 的候选标识都摊平再比，别赌某一个字段名。
+    const ident = (a) => [a && a.sessionId, a && a.session && a.session.id, a && a.session && a.session.sessionId, a && a.id]
+      .filter(v => typeof v === 'string' && v)
+      .map(v => v.toLowerCase())
+    const hit = (v, needle) => v === needle
+      || (needle !== '' && v.includes(needle))
+      || (needle !== '' && v.length >= 8 && needle.includes(v))
+
+    const tried = []
+    for (const c of targetCandidates()) {
+      const needle = c.id.toLowerCase()
+      tried.push(c.src + '=' + c.id)
+      const found = list.find(a => ident(a).some(v => hit(v, needle)))
+      if (found) {
+        if (c.src !== 'config') log({ event: 'target-resolved', sessionId: c.id, src: c.src })
+        return { agent: found, src: c.src, id: c.id }
+      }
+    }
+    log({
+      event: 'no-live-agent',
+      sessionId: tried.join(',') || '(none)',
+      live: list.length,
+      pending,
+      seen: list.map(a => ident(a).join('|')).slice(0, 8),
+    })
+    return null
   }
 
   function flush() {
     state.timer = null
     if (state.closed) return
-    const messages = readAll()
-    if (!messages) {
-      log({ event: 'channel-missing-at-flush', file })
-      return
-    }
-    const fresh = messages.filter(m => m.seq > state.lastSeq)
-    if (fresh.length === 0) return
+    const names = subscribed()
+    // 新出现的订阅通道续上指针：重配后不该把该通道的历史一次叫醒
+    for (const n of names) if (!state.lastSeq.has(n)) prime(n)
 
-    // 自己发的消息不叫醒自己，否则自激：发一条 → 被叫醒 → 再读一遍
-    const others = cfg.selfIdentity ? fresh.filter(m => m.from !== cfg.selfIdentity) : fresh
-    // act 过滤：claim / release 这类对侧自己排队的动作不叫醒（见 DEFAULTS.wakeActs）
-    const wakeable = others.filter(m => cfg.wakeActs.includes(m.act) && m.op !== 'release')
-    if (wakeable.length === 0) {
-      state.lastSeq = tailSeq(fresh)
-      if (others.length) log({ event: 'suppressed', count: others.length, acts: [...new Set(others.map(m => m.act))].join(',') })
-      return
+    const groups = []
+    for (const name of names) {
+      const messages = readAll(name)
+      if (!messages) {
+        // 自动带上的 <name>-decision 可能压根不存在：只在它曾经有内容时报一次
+        if ((state.lastSeq.get(name) || 0) > 0) log({ event: 'channel-missing-at-flush', channel: name, file: chanFile(name) })
+        continue
+      }
+      const fresh = messages.filter(m => m.seq > (state.lastSeq.get(name) || 0))
+      if (!fresh.length) continue
+
+      // 自己发的消息不叫醒自己，否则自激：发一条 → 被叫醒 → 再读一遍
+      const others = cfg.selfIdentity ? fresh.filter(m => m.from !== cfg.selfIdentity) : fresh
+      // act 过滤：claim / release 这类对侧自己排队的动作不叫醒（见 DEFAULTS.wakeActs）
+      let wakeable = others.filter(m => cfg.wakeActs.includes(m.act) && m.op !== 'release')
+
+      // decision 通道：只认 human 卡片的 approve/reject
+      if (cfg.humanOnlyOnDecision && name.endsWith('-decision') && wakeable.length) {
+        const humans = humanIds()
+        const kept = wakeable.filter(m => humans.has(m.from))
+        if (kept.length !== wakeable.length) {
+          log({ event: 'non-human-gate-suppressed', channel: name, dropped: wakeable.length - kept.length, from: [...new Set(wakeable.filter(m => !humans.has(m.from)).map(m => m.from))].join(', ') })
+        }
+        wakeable = kept
+      }
+
+      if (!wakeable.length) {
+        state.lastSeq.set(name, tailSeq(fresh))
+        if (others.length) log({ event: 'suppressed', channel: name, count: others.length, acts: [...new Set(others.map(m => m.act))].join(',') })
+        continue
+      }
+      groups.push({ name, wakeable, fresh })
     }
+
+    if (!groups.length) return
 
     const waitFor = state.lastWakeAt + cfg.minWakeIntervalMs - Date.now()
     if (waitFor > 0) {
@@ -137,41 +281,20 @@ export function apply(ctx, config) {
       return
     }
 
-    let agent = null
-    try {
-      const list = ctx.agents.list()
-      // sessionId 的挂法不止一种形状（Agent.sessionId / Agent.session.id / …），
-      // 所以把每个 agent 的候选标识都摊平再比，别赌某一个字段名。
-      const ident = (a) => [a && a.sessionId, a && a.session && a.session.id, a && a.session && a.session.sessionId, a && a.id]
-        .filter(v => typeof v === 'string' && v)
-        .map(v => v.toLowerCase())
-      const needle = String(cfg.sessionId || '').toLowerCase()
-      // 反向包含（needle 里含有候选）只在候选够长时才认，避免短串误配到别人
-      const hit = (v) => v === needle
-        || (needle !== '' && v.includes(needle))
-        || (needle !== '' && v.length >= 8 && needle.includes(v))
-      if (needle) {
-        agent = list.find(a => ident(a).some(hit)) || null
-      } else {
-        agent = list.find(a => a && a.session && a.session.id) || null
-      }
-      if (!agent) {
-        const seen = list.map(a => ident(a).join('|')).slice(0, 8)
-        log({ event: 'no-live-agent', sessionId: cfg.sessionId, live: list.length, pending: others.length, seen })
-      }
-    } catch (e) {
-      log({ event: 'agents-list-failed', message: String(e && e.message) })
-    }
-
+    const pendingCount = groups.reduce((n, g) => n + g.wakeable.length, 0)
+    const resolved = resolveAgent(pendingCount)
     // 找不到活会话就不推进 lastSeq：会话回来时还能补唤醒
-    if (!agent) return
+    if (!resolved) return
 
-    try {
-      wake(agent, wakeable)
-      state.lastSeq = tailSeq(fresh)
-    } catch (e) {
-      log({ event: 'followup-failed', message: String(e && e.message) })
+    for (const g of groups) {
+      try {
+        wake(resolved.agent, g.name, g.wakeable, { id: resolved.id, src: resolved.src })
+        state.lastSeq.set(g.name, tailSeq(g.fresh))
+      } catch (e) {
+        log({ event: 'followup-failed', channel: g.name, message: String(e && e.message) })
+      }
     }
+    cards = null // 人闸判定不跨轮缓存：卡片随时可能被改
   }
 
   function schedule() {
@@ -184,13 +307,23 @@ export function apply(ctx, config) {
     let watcher = null
     try {
       watcher = fs.watch(dir, (eventType, filename) => {
-        if (filename && filename !== cfg.channel + '.jsonl') return
+        if (!filename) return schedule()             // 平台不给文件名：只能全量过一次
+        if (!filename.endsWith('.jsonl')) return
+        const name = filename.slice(0, -'.jsonl'.length)
+        if (!subscribed().includes(name)) return     // 不是我的通道，不动
         schedule()
       })
     } catch (e) {
       log({ event: 'watch-failed', message: String(e && e.message), dir })
     }
-    log({ event: 'armed', dir, file, sessionId: cfg.sessionId, startSeq: state.lastSeq, watching: Boolean(watcher) })
+    log({
+      event: 'armed',
+      dir,
+      channels: subscribed(),
+      startSeq: Object.fromEntries(state.lastSeq),
+      sessionId: targetCandidates().map(c => c.src + '=' + c.id).join(',') || '(none)',
+      watching: Boolean(watcher),
+    })
 
     return () => {
       state.closed = true

@@ -83,8 +83,28 @@ function appendSentLog(msg, ch) {
   }
 }
 
+// 唤醒自绑定：告诉插件「该叫醒哪个会话」。
+// 起因（2026-11-23 实测）：DSH 会话每次崩溃重建都会换 id（session-3d2642c8… → session-74c61ca3…），
+// 写死在插件配置里必然过期——插件记 no-live-agent、pending 一路涨，消息不丢但一次也没叫醒过。
+// 所以由「正在用总线的这一侧」每次调用时刷一次，插件唤醒前读它；没有 DSH_SESSION_ID 就不写（非 DSH 环境）。
+// 先写临时文件再 rename：插件可能正好在读，读到半截 JSON 就会被当成失效——这跟「静默改字节」是同一类坑。
+function writeWakeTarget() {
+  const sid = process.env.DSH_SESSION_ID;
+  if (!sid) return;
+  const file = process.env.SHUTTLE_WAKE_TARGET || path.join(STATE, 'wake-target.json');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify({ sessionId: sid, identity: ME, at: Date.now() }, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    // 绑定写不进去不影响本命令；插件会退回配置里的 sessionId
+  }
+}
+
 try {
   ensureRoot(ROOT);
+  writeWakeTarget();
 
   if (cmd === 'channels') {
     out({ root: ROOT, me: ME, channels: listChannels(ROOT) });
