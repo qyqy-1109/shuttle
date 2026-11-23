@@ -145,6 +145,7 @@
   .dec .who { font: 11.5px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 4px; }
   .dec .text { margin-top: 6px; white-space: pre-wrap; word-break: break-word; max-height: 100px; overflow: auto; }
   .dec .btns { display: flex; gap: 8px; margin-top: 9px; }
+  .dec.sel { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber) inset; }
   .btn { border-radius: 7px; padding: 4px 14px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--border2);
          background: var(--panel2); color: var(--text); transition: all .12s; }
   .btn:hover { transform: translateY(-1px); }
@@ -251,7 +252,7 @@
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
-let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0;
+let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
 const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
@@ -326,9 +327,12 @@ function renderIdentities() {
 function renderPending() {
   const box = $("pending"); box.replaceChildren();
   let n = 0;
+  let curIdx = -1; // 当前通道内的待批序号（用于选中高亮）
   for (const ch of S.channels) for (const p of ch.pending) {
     n++;
-    const card = el("div", "dec");
+    if (ch.name === current) curIdx++;
+    if (selPending >= currentPending().length) selPending = -1;
+    const card = el("div", "dec" + (ch.name === current && curIdx === selPending ? " sel" : ""));
     const chEl = el("div", "ch", ch.name + "  #" + p.seq);
     chEl.style.cursor = "pointer"; chEl.title = "跳到该通道";
     chEl.onclick = () => selectChannel(ch.name);
@@ -361,7 +365,7 @@ async function decide(channel, p, decision) {
 }
 
 async function selectChannel(name) {
-  current = name; renderedKey = ""; atBottom = true; pendingNew = 0;
+  current = name; renderedKey = ""; atBottom = true; pendingNew = 0; selPending = -1;
   $("jump").style.display = "none";
   renderChannels();
   await loadMessages();
@@ -447,7 +451,7 @@ function chanbar() {
   if (ch.marks.length) bar.append(el("span", "pill warn", "标记 " + ch.marks.length));
   if (ch.pending.length) bar.append(el("span", "pill warn", "待批 " + ch.pending.length));
   const hint = el("span", "hint");
-  hint.innerHTML = "<kbd>j</kbd>/<kbd>k</kbd> 切频道 · <kbd>/</kbd> 搜索 · <kbd>g</kbd> 回底";
+  hint.innerHTML = "<kbd>j</kbd>/<kbd>k</kbd> 切频道 · <kbd>/</kbd> 搜索 · <kbd>[</kbd><kbd>]</kbd> 选待批 · <kbd>a</kbd>/<kbd>r</kbd> 批";
   bar.append(hint);
   return bar;
 }
@@ -566,6 +570,28 @@ $("stream").addEventListener("scroll", () => {
 });
 $("jump").onclick = () => { pendingNew = 0; atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle(); };
 
+/* ── 待批键盘操作：只作用于当前通道；单条直达，多条必须先 [ ] 选中（DSH seq 178：防随机选提案） ── */
+function currentPending() {
+  const ch = S && S.channels.find(c => c.name === current);
+  return ch ? ch.pending : [];
+}
+function moveSel(delta) {
+  const pend = currentPending();
+  if (!pend.length) return;
+  selPending = selPending < 0 ? (delta > 0 ? 0 : pend.length - 1) : (selPending + delta + pend.length) % pend.length;
+  renderPending();
+  toast("待批 " + (selPending + 1) + "/" + pend.length + " 已选中 · a 批准 / r 驳回", "");
+}
+function actOnPending(kind) {
+  const pend = currentPending();
+  if (!pend.length) return;
+  let target = null;
+  if (pend.length === 1) target = pend[0];
+  else if (selPending >= 0 && selPending < pend.length) target = pend[selPending];
+  if (!target) { toast("当前通道有 " + pend.length + " 条待批——先用 [ ] 选中，再 a/r", "err"); return; }
+  decide(current, target, kind);
+}
+
 /* ── 键盘（Linear/GitHub 式：j/k 切频道，1-9 直选，/ 搜索，g 回底，Esc 退出） ── */
 document.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
@@ -579,11 +605,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "j") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
   else if (e.key === "k") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
   else if (e.key === "/") { e.preventDefault(); $("q").focus(); }
-  else if (e.key === "a" || e.key === "r") {
-    const pend = [];
-    if (S) for (const c of S.channels) for (const p of c.pending) pend.push({ ch: c.name, p });
-    if (pend.length) { const first = pend[0]; decide(first.ch, first.p, e.key === "a" ? "approve" : "reject"); }
-  }
+  else if (e.key === "[") { moveSel(-1); }
+  else if (e.key === "]") { moveSel(1); }
+  else if (e.key === "Enter") { if (selPending >= 0) actOnPending("approve"); }
+  else if (e.key === "a" || e.key === "r") { actOnPending(e.key === "a" ? "approve" : "reject"); }
   else if (e.key === "g") { $("jump").click(); atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; }
   else if (e.key === "Escape") { if (q) { q = ""; $("q").value = ""; updateStream(); } }
   else if (/^[1-9]$/.test(e.key)) { const n = chs[Number(e.key) - 1]; if (n) selectChannel(n.name); }
