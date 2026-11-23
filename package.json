@@ -10,10 +10,14 @@
     "docs/p3"
   ],
   "exports": "./src/index.js",
-  "bin": { "shuttle": "./bin/shuttle.mjs" },
+  "bin": {
+    "shuttle": "bin/shuttle.mjs"
+  },
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
     "test:plugin": "node --test \"adapters/dsh/plugin/shuttle-wake/test/*.test.mjs\""
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }
