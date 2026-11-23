@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+// shuttle 控制台：本地只读视图 + 人闸写端（approve/reject 以人类卡签名，点击即确认）。
+// 红线：只读 channels/cards/claims；写入仅 approve/reject（-decision 通道）；不发业务消息、不代办、不编排。
+// 零依赖（node http + fs + SSE），绑定 127.0.0.1。
+//
+// 用法：node apps/console/server.mjs [--root <bus 绝对路径>] [--port 7317] [--human yu@local]
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  ensureRoot, listChannels, readMessages, validate, loadCards, rebuildClaims, send,
+} from '../../src/index.js';
+import { resolveRoot } from '../../adapters/dsh/root.js';
+import { pendingDecisions, isDecisionChannel, checkDecide } from './lib.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const opt = (n, d) => { const i = args.indexOf('--' + n); return i >= 0 ? args[i + 1] : d; };
+const ROOT = path.resolve(opt('root', resolveRoot(here)));
+const PORT = Number(opt('port', 7317));
+const HUMAN = opt('human', 'yu@local');
+
+ensureRoot(ROOT);
+
+function state() {
+  const cards = loadCards(ROOT);
+  const channels = listChannels(ROOT).map(name => {
+    const v = validate(ROOT, name, { identities: cards, checkIdentity: true });
+    let pending = [];
+    if (isDecisionChannel(name)) {
+      try {
+        pending = pendingDecisions(readMessages(ROOT, name))
+          .map(m => ({ seq: m.seq, id: m.id, from: m.from, ts: m.ts, text: m.payload?.text ?? '' }));
+      } catch { /* 撕裂行由 validate 报 */ }
+    }
+    return { name, count: v.count, ok: v.ok, brokenAt: v.brokenAt, marks: v.marks, pending };
+  });
+  return { root: ROOT, human: HUMAN, cards, channels };
+}
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+async function readBody(req) {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  return JSON.parse(raw || '{}');
+}
+
+// SSE：fs.watch 目录，防抖后广播「地址」事件（通道名），正文由页面经 /api/messages 读原文
+const sseClients = new Set();
+const timers = new Map();
+fs.watch(path.join(ROOT, 'channels'), (_t, filename) => {
+  if (!filename || !filename.endsWith('.jsonl')) return;
+  clearTimeout(timers.get(filename));
+  timers.set(filename, setTimeout(() => {
+    for (const c of sseClients) {
+      try { c.write(`event: message\ndata: ${JSON.stringify({ channel: filename.slice(0, -6) })}\n\n`); } catch { /* 客户端已断 */ }
+    }
+  }, 80));
+});
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  try {
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(fs.readFileSync(path.join(here, 'public', 'index.html')));
+    } else if (url.pathname === '/api/state') {
+      json(res, 200, state());
+    } else if (url.pathname === '/api/messages') {
+      const ch = url.searchParams.get('channel');
+      const fromSeq = Number(url.searchParams.get('fromSeq') || 1);
+      json(res, 200, { channel: ch, messages: readMessages(ROOT, ch, { fromSeq }) });
+    } else if (url.pathname === '/api/claims') {
+      const ch = url.searchParams.get('channel');
+      json(res, 200, { channel: ch, active: rebuildClaims(ROOT, ch) });
+    } else if (url.pathname === '/api/decide' && req.method === 'POST') {
+      const body = await readBody(req);
+      const err = checkDecide(ROOT, body, HUMAN);
+      if (err) return json(res, 400, { error: err });
+      const msg = send(ROOT, body.channel, {
+        from: HUMAN,
+        act: body.decision,
+        re: body.re,
+        requiresHuman: true,
+        payload: { text: body.text || (body.decision === 'approve' ? '同意' : '不同意'), artifacts: [] },
+      });
+      json(res, 200, { ok: true, seq: msg.seq, id: msg.id });
+    } else if (url.pathname === '/api/events') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.write(`event: hello\ndata: ${JSON.stringify({ root: ROOT })}\n\n`);
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+    } else {
+      json(res, 404, { error: 'not found' });
+    }
+  } catch (e) {
+    json(res, 500, { error: String(e && e.message || e) });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`shuttle console: http://127.0.0.1:${PORT}  root=${ROOT}  human=${HUMAN}`);
+});

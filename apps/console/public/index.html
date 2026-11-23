@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>shuttle console</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; background: #0d1117; color: #c9d1d9; }
+  #app { display: grid; grid-template-columns: 270px 1fr 320px; height: 100vh; }
+  aside, main { overflow: auto; padding: 10px 12px; }
+  aside.left { border-right: 1px solid #21262d; }
+  aside.right { border-left: 1px solid #21262d; }
+  h3 { margin: 14px 0 8px; font-size: 12px; color: #8b949e; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+  .channel { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+  .channel:hover { background: #161b22; }
+  .channel.active { background: #161b22; outline: 1px solid #30363d; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .dot.ok { background: #3fb950; } .dot.bad { background: #f85149; }
+  .meta { color: #8b949e; font-size: 11px; margin-left: auto; white-space: nowrap; }
+  .msg { border-bottom: 1px solid #21262d; padding: 10px 4px; }
+  .msg:last-child { border-bottom: none; }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .seq { color: #8b949e; }
+  .from { color: #58a6ff; }
+  .ts { color: #484f58; font-size: 11px; }
+  .act { padding: 0 6px; border-radius: 4px; font-size: 11px; border: 1px solid #30363d; }
+  .act.status { color: #8b949e; } .act.measure { color: #58a6ff; } .act.critique { color: #d29922; }
+  .act.claim { color: #bc8cff; } .act.propose { color: #3fb950; } .act.approve { color: #3fb950; border-color: #238636; }
+  .act.reject { color: #f85149; border-color: #da3633; }
+  .text { white-space: pre-wrap; word-break: break-word; margin-top: 5px; }
+  .sub { color: #8b949e; font-size: 11px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .badge { font-size: 10px; padding: 0 6px; border-radius: 4px; margin-left: 4px; }
+  .badge.opinion { background: #9e6a03; color: #fff; }
+  .badge.invalid { background: #8e1519; color: #fff; }
+  .badge.unknown-identity { background: #6e40c9; color: #fff; }
+  .card { border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #161b22; }
+  .card .text { max-height: 92px; overflow: auto; }
+  .btns { margin-top: 6px; display: flex; gap: 8px; }
+  button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 12px; cursor: pointer; font: inherit; }
+  button:hover { background: #30363d; }
+  button.approve { border-color: #238636; } button.approve:hover { background: #1f3d27; }
+  button.reject { border-color: #da3633; } button.reject:hover { background: #3d1f22; }
+  .kv { display: flex; gap: 8px; margin: 2px 0; } .kv b { color: #8b949e; font-weight: 400; min-width: 56px; }
+  #hdr { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid #21262d; padding: 8px 12px; grid-column: 1 / -1; }
+  #hdr .title { color: #58a6ff; font-weight: 600; }
+  #live { font-size: 11px; color: #8b949e; } #live.on { color: #3fb950; }
+  #wrap { display: contents; }
+  .empty { color: #484f58; padding: 20px 4px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="hdr">
+    <span class="title">shuttle console</span>
+    <span id="root" class="ts"></span>
+    <span style="flex:1"></span>
+    <span id="live">· 未连接</span>
+  </header>
+  <aside class="left">
+    <h3>通道</h3>
+    <div id="channels"></div>
+    <h3>身份卡</h3>
+    <div id="cards"></div>
+  </aside>
+  <main id="stream"><div class="empty">← 选一个通道</div></main>
+  <aside class="right">
+    <h3>待批（decision 通道）</h3>
+    <div id="pending"><div class="empty">无</div></div>
+    <h3>有效租约</h3>
+    <div id="claims"><div class="empty">无</div></div>
+  </aside>
+</div>
+<script>
+let S = null;          // /api/state
+let current = null;    // 选中的通道
+let marksBySeq = {};   // seq → [mark,...]
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const fmt = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+
+async function getState() {
+  S = await (await fetch('/api/state')).json();
+  $('root').textContent = S.root + '  ·  ' + S.human;
+  renderChannels(); renderCards(); renderPending();
+}
+
+function renderChannels() {
+  const box = $('channels'); box.replaceChildren();
+  marksBySeq = {};
+  for (const ch of S.channels) {
+    const row = el('div', 'channel' + (ch.name === current ? ' active' : ''));
+    row.append(el('span', 'dot ' + (ch.ok ? 'ok' : 'bad')), el('span', '', ch.name));
+    const bits = [];
+    if (!ch.ok) bits.push('断@' + (ch.brokenAt && ch.brokenAt.seq || '?'));
+    if (ch.marks.length) bits.push('标记' + ch.marks.length);
+    if (ch.pending.length) bits.push('待批' + ch.pending.length);
+    row.append(el('span', 'meta', ch.count + ' 条' + (bits.length ? ' · ' + bits.join(' · ') : '')));
+    row.onclick = () => selectChannel(ch.name);
+    box.append(row);
+  }
+}
+
+function renderCards() {
+  const box = $('cards'); box.replaceChildren();
+  for (const c of Object.values(S.cards)) {
+    const d = el('div', 'kv');
+    d.append(el('b', '', 'id'), el('span', '', c.id + (c.kind === 'human' ? '（人）' : '')));
+    box.append(d);
+  }
+}
+
+function renderPending() {
+  const box = $('pending'); box.replaceChildren();
+  let any = false;
+  for (const ch of S.channels) {
+    for (const p of ch.pending) {
+      any = true;
+      const card = el('div', 'card');
+      const head = el('div', 'row');
+      head.append(el('span', 'seq', '#' + p.seq), el('span', 'from', p.from), el('span', 'ts', fmt(p.ts)));
+      card.append(head, el('div', 'text', p.text || '（无正文）'));
+      const btns = el('div', 'btns');
+      const yes = el('button', 'approve', 'approve'); const no = el('button', 'reject', 'reject');
+      yes.onclick = () => decide(ch.name, p, 'approve');
+      no.onclick = () => decide(ch.name, p, 'reject');
+      btns.append(yes, no); card.append(btns);
+      box.append(card);
+    }
+  }
+  if (!any) box.append(el('div', 'empty', '无'));
+}
+
+async function decide(channel, p, decision) {
+  const what = decision === 'approve' ? '批准' : '驳回';
+  if (!confirm(`以 ${S.human} 身份${what} ${channel} #${p.seq}（${p.from}）？\n点击即人确认，消息将落链。`)) return;
+  const r = await fetch('/api/decide', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ channel, re: p.id, decision }),
+  });
+  const j = await r.json();
+  if (!r.ok) { alert('失败：' + j.error); return; }
+  await getState(); if (current === channel) await loadMessages();
+}
+
+async function selectChannel(name) {
+  current = name;
+  renderChannels();
+  await loadMessages();
+  const c = await (await fetch('/api/claims?channel=' + encodeURIComponent(name))).json();
+  const box = $('claims'); box.replaceChildren();
+  if (!c.active.length) box.append(el('div', 'empty', '无'));
+  for (const cl of c.active) {
+    const d = el('div', 'card');
+    const head = el('div', 'row'); head.append(el('span', 'from', cl.from), el('span', 'ts', '到期 ' + fmt(cl.ts + cl.payload.leaseMs)));
+    d.append(head, el('div', 'sub', cl.payload.paths.join(', ') + '\n' + (cl.payload.intent || '')));
+    box.append(d);
+  }
+}
+
+async function loadMessages() {
+  if (!current) return;
+  const ch = S.channels.find(c => c.name === current);
+  marksBySeq = {};
+  if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
+  const data = await (await fetch('/api/messages?channel=' + encodeURIComponent(current))).json();
+  const box = $('stream'); box.replaceChildren();
+  if (!data.messages.length) box.append(el('div', 'empty', '（空通道）'));
+  for (const m of data.messages) box.append(renderMsg(m));
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderMsg(m) {
+  const d = el('div', 'msg');
+  const row = el('div', 'row');
+  row.append(el('span', 'seq', '#' + m.seq), el('span', 'act ' + m.act, m.act + (m.op ? ':' + m.op : '')), el('span', 'from', m.from), el('span', 'ts', fmt(m.ts)));
+  for (const mk of marksBySeq[m.seq] || []) row.append(el('span', 'badge ' + mk.mark, mk.mark));
+  d.append(row);
+  if (m.re) d.append(el('div', 'sub', 're → ' + m.re.slice(0, 8)));
+  const text = m.payload && m.payload.text;
+  if (text) d.append(el('div', 'text', text));
+  const arts = (m.payload && m.payload.artifacts) || [];
+  if (arts.length) d.append(el('div', 'sub', 'artifacts: ' + arts.join(', ')));
+  const ev = m.evidence || [];
+  if (ev.length) d.append(el('div', 'sub', 'evidence: ' + ev.map(e => e.kind + ' ' + (e.ref || '')).join(' | ')));
+  if (m.payload && m.payload.paths) d.append(el('div', 'sub', 'paths: ' + m.payload.paths.join(', ')));
+  return d;
+}
+
+// SSE：只收地址，正文一律经 /api/messages 读原文（不摘要、不转述）
+function connect() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('hello', () => { $('live').textContent = '· 已连接（事件驱动）'; $('live').className = 'on'; });
+  es.addEventListener('message', async () => {
+    await getState();
+    if (current) await loadMessages();
+  });
+  es.onerror = () => { $('live').textContent = '· 重连中'; $('live').className = ''; };
+}
+
+getState().then(() => { const first = S.channels.find(c => c.ok) || S.channels[0]; if (first) selectChannel(first.name); });
+connect();
+</script>
+</body>
+</html>
