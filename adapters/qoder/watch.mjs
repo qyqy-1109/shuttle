@@ -19,10 +19,22 @@ export function watchChannels(root, onMessages, { debounceMs = 30 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const cursors = new Map();
   const timers = new Map();
+  // 一致性表 #4：与钩子/CLI inbox 共用同一份拉取游标（SHUTTLE_CURSOR_DIR 下的 cursor-<ch>.json）。
+  // 推不能比拉更旧：已拉过的消息不再通知。
+  const CURSOR_DIR = process.env.SHUTTLE_CURSOR_DIR || '';
+  const sharedCursor = (ch) => {
+    if (!CURSOR_DIR) return null;
+    try {
+      const st = JSON.parse(fs.readFileSync(path.join(CURSOR_DIR, 'cursor-' + ch.replace(/[^\w.-]/g, '_') + '.json'), 'utf8'));
+      return typeof st.lastSeq === 'number' ? st.lastSeq : null;
+    } catch { return null; }
+  };
   for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith('.jsonl')) continue;
-    const msgs = readMessages(root, f.slice(0, -6));
-    if (msgs.length) cursors.set(f.slice(0, -6), msgs[msgs.length - 1].seq);
+    const ch = f.slice(0, -6);
+    const msgs = readMessages(root, ch);
+    const tail = msgs.length ? msgs[msgs.length - 1].seq : 0;
+    cursors.set(ch, Math.max(tail, sharedCursor(ch) ?? 0));
   }
   const scan = (filename) => {
     const ch = filename.slice(0, -6);
@@ -30,6 +42,9 @@ export function watchChannels(root, onMessages, { debounceMs = 30 } = {}) {
     try { msgs = readMessages(root, ch, { fromSeq: (cursors.get(ch) ?? 0) + 1 }); } catch { return; }
     if (!msgs.length) return;
     cursors.set(ch, msgs[msgs.length - 1].seq);
+    const floor = sharedCursor(ch);
+    if (floor !== null) msgs = msgs.filter(m => m.seq > floor);
+    if (!msgs.length) return;
     onMessages(ch, msgs);
   };
   return fs.watch(dir, (_eventType, filename) => {

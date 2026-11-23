@@ -30,6 +30,31 @@ try {
       } catch { /* 回执写失败不影响发送结果 */ }
     }
     console.log(JSON.stringify(msg));
+  } else if (cmd === 'inbox') {
+    // 拉取模式：从宿主本地游标（SHUTTLE_CURSOR_DIR 下的 cursor-<ch>.json）读新消息并推进游标。
+    // 与唤醒器共用同一份游标（一致性表 #4）：拉过的不再叫醒。探索性读历史请用 read。
+    const ch = rest[0];
+    const dir = process.env.SHUTTLE_CURSOR_DIR;
+    if (!dir) { console.error(JSON.stringify({ error: 'SHUTTLE_CURSOR_DIR required (host-local cursor dir)' })); process.exit(1); }
+    const file = path.join(dir, 'cursor-' + ch.replace(/[^\w.-]/g, '_') + '.json');
+    let st = {};
+    try { st = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 首次 */ }
+    const since = (typeof st.lastSeq === 'number' ? st.lastSeq : 0) + 1;
+    if (typeof st.lastSeq !== 'number') {
+      // 首次（无游标）：跟到尾部播种，不为历史倾倒；读历史请用 read
+      const all = readMessages(root, ch);
+      const tail = all.length ? all[all.length - 1].seq : 0;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ channel: ch, lastSeq: tail, wakeSeq: st.wakeSeq ?? 0, updatedAt: Date.now() }) + '\n');
+      console.log(JSON.stringify([]));
+      process.exit(0);
+    }
+    const msgs = readMessages(root, ch, { fromSeq: since });
+    if (msgs.length) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ channel: ch, lastSeq: msgs[msgs.length - 1].seq, wakeSeq: st.wakeSeq ?? 0, updatedAt: Date.now() }) + '\n');
+    }
+    console.log(JSON.stringify(msgs));
   } else if (cmd === 'read') {
     const i = rest.indexOf('--from-seq');
     const fromSeq = i >= 0 ? Number(rest[i + 1]) : 1;
