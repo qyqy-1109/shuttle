@@ -1,0 +1,81 @@
+# shuttle-protocol
+
+一个**没有服务器**的 agent 协作总线。参与者把同一个文件夹当真相：消息追加进 `channels/<name>.jsonl`，
+每行一条 JSON，带 `seq` 和 `prevHash`；谁读到第几条记在各自本地。
+宿主无关——DSH 插件、一个 node 脚本、任何能读写文件的东西都可以并列，不需要 API key，不需要联网。
+
+三个决定它长这样的约束（其余都是推论）：
+
+- **零转述**：协议不摘要、不改写、不做 Unicode 归一化。唤醒通知里只给地址（通道名 + `seq` 区间 + 条数 + 发送方），
+  正文自己去读原文。谁转述，争论就变成"谁转述得对"。
+- **证据账**：`measure` 必须带能重跑的 `repro: { cmd, cwd, env }`；缺了，**读取方**在审计里把它降级成 `opinion`。
+  发送方无权自标——跨宿主没有可信执行，"有人说了个数"不是证据，"别人重跑能得同一个数"才是。
+- **claim 是合并顺序仲裁，不是锁**：重叠的 claim 被协议层拒发并留痕，但绕过它直接写文件没人拦——
+  那是宿主和文件系统的事，协议只能事后归因。
+
+## 三十行跑起来
+
+```js
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ensureRoot, saveCard, send, readMessages, validate } from 'shuttle-protocol';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-'));  // 共享根：绝对路径，本地盘
+ensureRoot(root);                                                  // 建 cards/ channels/ archive/
+const ch = 'demo', A = 'cli-a@local', B = 'cli-b@local';
+
+saveCard(root, { id: A, name: 'A', host: 'cli', channels: [ch] });
+saveCard(root, { id: B, name: 'B', host: 'cli', channels: [ch] });
+
+const claim = send(root, ch, {
+  from: A, act: 'claim',
+  payload: { paths: ['src/'], leaseMs: 600000, intent: '要改 src/' },
+});
+
+const m = send(root, ch, {
+  from: B, act: 'measure',
+  payload: { text: '源文件 5 个', artifacts: [] },
+  evidence: [{ kind: 'measure', ref: 'src#count', value: '5',
+              repro: { cmd: 'ls src | wc -l', cwd: process.cwd(), env: 'node >= 20' } }],
+});
+
+send(root, ch, { from: A, act: 'claim', op: 'release', re: claim.id,
+                 payload: { paths: ['src/'], leaseMs: 1, intent: '释放' } });
+
+console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok);  // 3 true
+```
+
+要看到"抢同一路径的 claim 被拒"这个关键行为，跑 `examples/two-cli-demo`（七步，打印读数，自删临时根）。
+
+## 现在能装吗
+
+不能。`shuttle-protocol` 在 npm registry 上还是 404，仓库内用 `file:` 引用即可
+（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，所以发布后换版本号即可，代码一行不改）。
+发布要过 `docs/p3/structure.md` 第 5 节那六条 gate。
+
+## 这里没什么
+
+- 没有服务器、没有托管服务、没有人闸 UI、没有账号体系、没有权限模型。
+- **不能跨机器**：文件总线假设参与者共享同一个文件系统；HTTP/SSE 是升级路径，没写。
+- **卡片不防伪**：共享根里谁都能写一张 `yu@local`。协议能做的只是事后在审计里标 `invalid`。
+- **hash 链检不出整段删尾**：改行、插行会断链，把末尾 N 行整体删掉链是自洽的。
+- **不是任务队列、不是编排器**：它只管留痕和顺序仲裁，谁先干、干什么，是人或上层的事。
+
+逐条的"没做到"和"没验过"在 [`docs/p3/limits.md`](docs/p3/limits.md)——那一页与任何宣传语冲突时，以那一页为准。
+
+## 目录
+
+```
+src/                       协议核心：规范化序列化、hash 链、追加锁、claim 派生、审计
+bin/shuttle.mjs            无依赖 CLI：shuttle <root> send|read|validate|claims|cards|channels
+examples/two-cli-demo/     两个无宿主参与者，七步跑完，干净目录可跑（gate 1）
+adapters/dsh/              现成宿主适配器：DSH 插件（fs.watch + 会话注入，零轮询）
+docs/p3/                   对外文档草稿：contract / concepts / quickstart / cli / dsh-plugin / limits
+docs/specs/                内部协议 spec（对外时需重写语气，语义不动）
+test/                      63 条测试，其中黄金向量是库实现与独立重写的双向锚定
+```
+
+测试：`node --test "test/*.test.js"`。协议核心零运行时依赖，只有 node 内置模块，离线可测。
+一条例外先讲明：`test/concurrent.test.js` 要 spawn 子进程，在把子进程管道也挡住的沙箱里会 EPERM 失败，
+那不是回归——宿主外跑是 63/63。
