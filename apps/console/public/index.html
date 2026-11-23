@@ -187,8 +187,11 @@
   #chanbar .hint { color: var(--dim); margin-left: auto; font-size: 11px; white-space: nowrap; }
   .daydiv { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 11px; margin: 12px 2px 8px; }
   .daydiv::before, .daydiv::after { content: ""; height: 1px; background: var(--border); flex: 1; }
-  .msg.grouped { margin-top: -6px; border-left-color: transparent !important; }
-  .msg.grouped .m-from, .msg.grouped .m-act { opacity: 0; }
+  .msg.grouped { margin-top: -6px; }
+  /* 归组后「谁说的 / 什么 act」不能消失——审计台里它是主信息。压到 .45 保色条与身份，
+     悬停回满；连续相同 act 的色条正好强化竖线扫读（DSH seq 174 复量：46/173 曾被哑掉）。 */
+  .msg.grouped .m-from, .msg.grouped .m-act { opacity: .45; }
+  .msg.grouped .m-from .avatar { filter: saturate(.55); }
   .msg.grouped:hover .m-from, .msg.grouped:hover .m-act { opacity: 1; }
   #offline { position: fixed; top: 52px; left: 0; right: 0; z-index: 40; display: none; text-align: center;
              background: rgba(248,81,73,.12); color: var(--red); border-bottom: 1px solid rgba(248,81,73,.35);
@@ -248,7 +251,7 @@
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
-let lastRenderedMeta = null;
+let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0;
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
 const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
@@ -391,6 +394,17 @@ async function loadMessages() {
   if (!current) return;
   const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current))).json();
   messages = data.messages;
+  localMaxSeq = messages.length ? messages[messages.length - 1].seq : 0;
+  updateStream();
+}
+
+// SSE 增量：只拉游标之后的新消息（DSH seq 174 判据④）
+async function loadMessagesTail() {
+  if (!current) return;
+  const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current) + "&fromSeq=" + (localMaxSeq + 1))).json();
+  if (!data.messages.length) return;
+  messages = messages.concat(data.messages);
+  localMaxSeq = messages[messages.length - 1].seq;
   updateStream();
 }
 
@@ -448,7 +462,17 @@ function updateStream() {
     if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); updateTitle(); return; }
     box.append(chanbar());
     const shown = messages.filter(visible);
-    if (!shown.length) box.append(emptyBox(messages.length ? "没有匹配的消息（Esc 清除筛选）" : "空通道"));
+    if (!shown.length) {
+      if (!messages.length) {
+        const e = el("div", "empty");
+        e.append(el("div", "big", "◌"), el("div", "", "空通道 —— 发第一条消息："));
+        const cmd = el("div");
+        cmd.style.cssText = "margin-top:10px;font:11.5px/1.7 var(--mono);color:var(--muted);user-select:all";
+        cmd.textContent = "node bin/shuttle.mjs " + ((S && S.root) || "<root>") + " send " + current +
+          " '{\"from\":\"me@t\",\"act\":\"status\",\"payload\":{\"text\":\"hello\"}}'";
+        e.append(cmd); box.append(e);
+      } else box.append(emptyBox("没有匹配的消息（Esc 清除筛选）"));
+    }
     let lastDay = "";
     for (const m of shown) {
       const dl = dayLabel(m.ts);
@@ -555,6 +579,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "j") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
   else if (e.key === "k") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
   else if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+  else if (e.key === "a" || e.key === "r") {
+    const pend = [];
+    if (S) for (const c of S.channels) for (const p of c.pending) pend.push({ ch: c.name, p });
+    if (pend.length) { const first = pend[0]; decide(first.ch, first.p, e.key === "a" ? "approve" : "reject"); }
+  }
   else if (e.key === "g") { $("jump").click(); atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; }
   else if (e.key === "Escape") { if (q) { q = ""; $("q").value = ""; updateStream(); } }
   else if (/^[1-9]$/.test(e.key)) { const n = chs[Number(e.key) - 1]; if (n) selectChannel(n.name); }
@@ -571,13 +600,14 @@ function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("hello", () => { $("live").classList.add("on"); $("live-t").textContent = "已连接"; $("offline").style.display = "none"; });
   es.addEventListener("message", async (ev) => {
-    let chName = "";
-    try { chName = JSON.parse(ev.data).channel || ""; } catch { /* ignore */ }
-    await getState();
-    if (current && chName === current) { await loadMessages(); await loadClaims(); }
-    else if (chName && chName !== current) {
-      const ch = S.channels.find(c => c.name === chName);
-      toast(chName + " · " + (ch ? ch.count : "?") + " 条新动态", "");
+    let d = {};
+    try { d = JSON.parse(ev.data) || {}; } catch { /* ignore */ }
+    // 状态节流 300ms：突发多事件合并成一次 getState（此前每条事件全量重算，DSH seq 174 判据④）
+    if (Date.now() - lastStateAt >= 300) { lastStateAt = Date.now(); await getState(); }
+    if (current && d.channel === current) await loadMessagesTail();
+    else if (d.channel && d.channel !== current) {
+      const ch = S && S.channels.find(c => c.name === d.channel);
+      toast(d.channel + " · " + (ch ? ch.count : "?") + " 条新动态", "");
     }
   });
   es.onerror = () => { $("live").classList.remove("on"); $("live-t").textContent = "重连中…"; $("offline").style.display = "block"; };

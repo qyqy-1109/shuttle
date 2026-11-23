@@ -57,8 +57,14 @@ fs.watch(path.join(ROOT, 'channels'), (_t, filename) => {
   if (!filename || !filename.endsWith('.jsonl')) return;
   clearTimeout(timers.get(filename));
   timers.set(filename, setTimeout(() => {
+    const chName = filename.slice(0, -6);
+    let lastSeq = null;
+    try {
+      const msgs = readMessages(ROOT, chName);
+      lastSeq = msgs.length ? msgs[msgs.length - 1].seq : 0;
+    } catch { /* 撕裂行交给 validate */ }
     for (const c of sseClients) {
-      try { c.write(`event: message\ndata: ${JSON.stringify({ channel: filename.slice(0, -6) })}\n\n`); } catch { /* 客户端已断 */ }
+      try { c.write(`event: message\ndata: ${JSON.stringify({ channel: chName, lastSeq })}\n\n`); } catch { /* 客户端已断 */ }
     }
   }, 80));
 });
