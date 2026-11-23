@@ -6,21 +6,16 @@
 <title>shuttle console</title>
 <style>
   :root {
-    /* 三档底面：bg 最远 / panel 表面 / panel2 抬起面 */
     --bg: #0a0d12; --panel: #0f141b; --panel2: #131a23; --hover: #18212c;
     --border: #1d2633; --border2: #273242;
-    /* 三档文字。三级（--dim）原来在 panel2 上只有 2.31，等于把时间戳/序号/摘要
-       全扔进看不见那一档；现在的三档在三种底面上都 ≥ 4.5（WCAG AA 正文）。
-       改配色前先跑 node apps/console/tools/contrast-check.mjs，它读的就是这里。 */
     --text: #d8e0ea; --muted: #8b97a5; --dim: #7c8899;
     --green: #3fb950; --red: #f85149; --blue: #539bf5; --purple: #b083f0;
     --amber: #d29922; --cyan: #39c5cf;
-    /* 字号与间距只从这两组里取，别在别处写裸数字 */
     --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-lg: 15px;
     --lh: 1.6; --lh-prose: 1.75;
     --sp1: 4px; --sp2: 8px; --sp3: 12px; --sp4: 16px; --sp5: 24px;
     --r1: 6px; --r2: 10px; --r3: 14px;
-    --left-w: 264px; --right-w: 330px;
+    --left-w: 264px; --right-w: 380px;
     --ring: 0 0 0 2px rgba(83,155,245,.55);
     --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
     --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
@@ -32,31 +27,38 @@
   button { font: inherit; cursor: pointer; }
   :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--r1); }
   ::selection { background: rgba(83,155,245,.3); }
-  /* 数字对齐：序号、时间、计数、租约倒计时都该等宽，不然每来一条就抖一下 */
-  .m-seq, .m-ts, .pill, .channel .nm, .claim .left, .bar + .left { font-variant-numeric: tabular-nums; }
+  .m-seq, .r-seq, .r-ts, .pill, .channel .nm, .claim .left { font-variant-numeric: tabular-nums; }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important;
-                             transition-duration: .01ms !important; scroll-behavior: auto !important; }
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 6px; border: 2px solid var(--bg); }
   ::-webkit-scrollbar-thumb:hover { background: #33415a; }
   ::-webkit-scrollbar-track { background: transparent; }
 
-  #app { display: grid; grid-template-columns: var(--left-w) minmax(0,1fr) var(--right-w);
-         grid-template-rows: 52px minmax(0,1fr); height: 100vh; }
+  /* 三栏；右栏按需（.rail-open 打开）。索引模式：主区吃满 */
+  #app { display: grid; grid-template-columns: var(--left-w) minmax(0,1fr) 0;
+         grid-template-rows: 48px minmax(0,1fr); height: 100vh; transition: grid-template-columns .18s ease; }
+  #app.rail-open { grid-template-columns: var(--left-w) minmax(0,1fr) var(--right-w); }
 
-  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px;
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 14px;
            border-bottom: 1px solid var(--border); background: linear-gradient(180deg, #10161f, #0f141b); }
-  .logo { width: 20px; height: 20px; border-radius: 6px; flex: none;
+  .logo { width: 18px; height: 18px; border-radius: 5px; flex: none;
           background: conic-gradient(from 210deg, var(--blue), var(--purple), #f778ba, var(--blue)); }
-  header .name { font-weight: 650; letter-spacing: .02em; }
-  header .root { font: 11px/1 var(--mono); color: var(--muted); background: var(--panel2);
-                 border: 1px solid var(--border); padding: 4px 8px; border-radius: 999px;
-                 max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .name { font-weight: 650; letter-spacing: .02em; font-size: var(--fs-sm); }
+  header .root { font: 10.5px/1 var(--mono); color: var(--muted); background: var(--panel2);
+                 border: 1px solid var(--border); padding: 3px 8px; border-radius: 999px;
+                 max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header .spacer { flex: 1; }
-  .stat { color: var(--muted); font-size: 12px; } .stat b { color: var(--text); font-weight: 600; }
-  #live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted);
+  .stat { color: var(--muted); font-size: 11.5px; } .stat b { color: var(--text); font-weight: 600; }
+  .hbtn { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted);
+          background: var(--panel2); border: 1px solid var(--border2); border-radius: 999px; padding: 3px 11px; }
+  .hbtn b { color: var(--text); }
+  .hbtn.warn { color: var(--amber); border-color: rgba(210,153,34,.5); background: rgba(210,153,34,.09); }
+  .hbtn.warn b { color: var(--amber); }
+  .hbtn.warn.pulse { animation: pulseAmber 1.6s infinite; }
+  @keyframes pulseAmber { 0%,100% { box-shadow: 0 0 0 0 rgba(210,153,34,.35); } 50% { box-shadow: 0 0 0 4px rgba(210,153,34,0); } }
+  #live { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted);
           border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
   #live .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
   #live.on { color: var(--green); border-color: rgba(63,185,80,.35); }
@@ -65,88 +67,101 @@
 
   aside { background: var(--panel); overflow: auto; }
   aside.left { border-right: 1px solid var(--border); }
-  aside.right { border-left: 1px solid var(--border); }
+  #rail { border-left: 1px solid var(--border); display: none; overflow: hidden; }
+  #app.rail-open #rail { display: flex; flex-direction: column; }
   .sect { padding: 12px 12px 6px; font-size: 11px; font-weight: 650; letter-spacing: .08em;
           color: var(--dim); text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
   .sect .n { color: var(--muted); font-weight: 400; }
 
-  .channel { display: flex; align-items: center; gap: 9px; margin: 1px 8px; padding: 8px 10px;
-             border-radius: 8px; cursor: pointer; border: 1px solid transparent;
-             transition: background .12s, border-color .12s; }
+  .channel { display: flex; align-items: center; gap: 9px; margin: 1px 8px; padding: 7px 10px;
+             border-radius: 8px; cursor: pointer; border: 1px solid transparent; transition: background .12s; }
   .channel:hover { background: var(--hover); }
   .channel.active { background: var(--panel2); border-color: var(--border2); }
   .channel .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--green); }
   .channel .dot.bad { background: var(--red); }
-  .channel .nm { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .channel .nm { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .channel .meta { margin-left: auto; display: flex; gap: 5px; align-items: center; flex: none; }
-  .pill { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: var(--panel2);
+  .pill { font-size: 10.5px; padding: 0 7px; border-radius: 999px; background: var(--panel2);
           border: 1px solid var(--border2); color: var(--muted); font-family: var(--mono); }
   .pill.warn { color: var(--amber); border-color: rgba(210,153,34,.4); background: rgba(210,153,34,.08); }
   .pill.bad { color: var(--red); border-color: rgba(248,81,73,.4); background: rgba(248,81,73,.08); }
 
-  .idrow { display: flex; align-items: center; gap: 8px; margin: 2px 10px; padding: 5px 8px; border-radius: 6px; }
+  .idrow { display: flex; align-items: center; gap: 8px; margin: 1px 10px; padding: 4px 8px; border-radius: 6px; }
   .idrow:hover { background: var(--hover); }
-  .avatar { width: 20px; height: 20px; border-radius: 50%; flex: none; display: inline-flex;
-            align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; color: #0a0d12; }
-  .idrow .who { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .avatar { width: 18px; height: 18px; border-radius: 50%; flex: none; display: inline-flex;
+            align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #0a0d12; }
+  .idrow .who { font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .idrow .kind { margin-left: auto; font-size: 10px; color: var(--dim); }
   .idrow.human .kind { color: var(--amber); }
 
   main { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
-  .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border);
+  .toolbar { display: flex; align-items: center; gap: 7px; padding: 7px 12px; border-bottom: 1px solid var(--border);
              background: var(--panel); flex-wrap: wrap; }
-  .chip { padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border2); background: transparent;
-          color: var(--muted); font-size: 12px; transition: all .12s; }
+  .chip { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border2); background: transparent;
+          color: var(--muted); font-size: 11.5px; transition: all .12s; }
   .chip:hover { color: var(--text); border-color: var(--muted); }
   .chip.on { color: var(--text); background: var(--panel2); border-color: var(--blue); }
   .search { margin-left: auto; display: flex; align-items: center; gap: 6px; background: var(--panel2);
-            border: 1px solid var(--border2); border-radius: 8px; padding: 4px 10px; color: var(--dim); }
-  .search input { background: none; border: none; outline: none; color: var(--text); font: 12px var(--ui); width: 180px; }
+            border: 1px solid var(--border2); border-radius: 8px; padding: 3px 9px; color: var(--dim); }
+  .search input { background: none; border: none; outline: none; color: var(--text); font: 11.5px var(--ui); width: 170px; }
   .search input::placeholder { color: var(--dim); }
 
-  #stream { flex: 1; overflow: auto; padding: 14px 16px 40px; }
-  .msg { border: 1px solid var(--border); border-left: 3px solid var(--dim); border-radius: var(--r2);
-         background: var(--panel); padding: 9px 12px; margin-bottom: 8px;
-         transition: border-color .12s, background .12s; }
-  .msg:hover { background: var(--panel2); }
-  .msg.new { animation: slidein .35s ease; }
-  @keyframes slidein { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-  .m-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .m-from { font-family: var(--mono); font-size: 12px; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
-  .m-act { font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
-  .m-seq { font-family: var(--mono); font-size: 11px; color: var(--dim); }
-  .m-ts { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
-  /* 中文长段要松一档：1.6 是控件的行高，读一段字会挤 */
-  .m-text { margin-top: 7px; white-space: pre-wrap; word-break: break-word; line-height: var(--lh-prose); }
-  .m-sub { margin-top: 6px; font-size: 12px; color: var(--muted); }
-  .m-sub code { font-family: var(--mono); font-size: 11px; background: var(--panel2); padding: 0 5px;
-                border-radius: 4px; border: 1px solid var(--border); }
-  .badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+  /* ── 索引行（每消息一行，30px）── */
+  #rows { flex: 1; overflow: auto; }
+  #rows:focus { outline: none; }
+  .row { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px;
+         border-bottom: 1px solid #141b24; cursor: pointer; border-left: 2px solid transparent; }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--panel2); border-left-color: var(--blue); }
+  .r-seq { width: 46px; flex: none; color: var(--dim); font: 10.5px var(--mono); }
+  .r-av { width: 16px; height: 16px; font-size: 9px; }
+  .r-from { width: 148px; flex: none; color: var(--muted); font: 11px var(--mono);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .r-act { flex: none; font-size: 10px; padding: 0 7px; border-radius: 999px; font-weight: 600; }
+  .r-badges { flex: none; display: flex; gap: 3px; }
+  .r-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            color: var(--text); font-size: 12.5px; }
+  .r-ts { flex: none; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
+  .row.grouped .r-from, .row.grouped .r-act, .row.grouped .r-av { opacity: .45; }
+  .row.grouped:hover .r-from, .row.grouped:hover .r-act { opacity: 1; }
+  .daydiv { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 10.5px;
+            margin: 8px 12px 4px; }
+  .daydiv::before, .daydiv::after { content: ""; height: 1px; background: var(--border); flex: 1; }
+
+  .badge { font-size: 9.5px; font-weight: 700; padding: 0 6px; border-radius: 999px; line-height: 1.6; }
   .badge.opinion { color: var(--amber); background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.4); }
   .badge.invalid { color: var(--red); background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.4); }
   .badge.unknown-identity { color: var(--purple); background: rgba(176,131,240,.1); border: 1px solid rgba(176,131,240,.4); }
-  .m-more { margin-top: 6px; }
-  .m-more summary { cursor: pointer; color: var(--dim); font-size: 11.5px; user-select: none; list-style: none; }
-  .m-more summary:hover { color: var(--muted); }
-  .m-more summary::before { content: "▸ "; }
-  .m-more[open] summary::before { content: "▾ "; }
-  .m-more .body { margin-top: 6px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); white-space: pre-wrap; word-break: break-all; }
 
-  .empty { text-align: center; color: var(--dim); padding: 60px 20px; }
-  .empty .big { font-size: 26px; margin-bottom: 8px; }
+  .empty { text-align: center; color: var(--dim); padding: 44px 16px; font-size: 12.5px; }
+  .empty .big { font-size: 22px; margin-bottom: 6px; }
 
-  #jump { position: fixed; right: calc(var(--right-w) + 18px); bottom: 22px; border-radius: 999px; padding: 6px 14px; display: none;
-          background: var(--blue); color: #06121f; border: none; font-weight: 650;
+  #jump { position: fixed; right: 22px; bottom: 18px; border-radius: 999px; padding: 5px 14px; display: none;
+          background: var(--blue); color: #06121f; border: none; font-weight: 650; font-size: 12px;
           box-shadow: 0 4px 16px rgba(83,155,245,.35); z-index: 20; }
 
-  .dec { border: 1px solid rgba(210,153,34,.35); border-radius: 10px; background: rgba(210,153,34,.05);
-         padding: 10px 12px; margin: 4px 10px 8px; }
-  .dec .ch { font: 10.5px var(--mono); color: var(--amber); }
-  .dec .who { font: 11.5px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 4px; }
-  .dec .text { margin-top: 6px; white-space: pre-wrap; word-break: break-word; max-height: 100px; overflow: auto; }
-  .dec .btns { display: flex; gap: 8px; margin-top: 9px; }
-  .dec.sel { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber) inset; }
-  .btn { border-radius: 7px; padding: 4px 14px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--border2);
+  /* ── 右栏：详情 / 待批 / 租约 三模式 ── */
+  .pane-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); flex: none; }
+  .pane-tabs button { flex: 1; background: none; border: none; border-bottom: 2px solid transparent;
+                      color: var(--muted); font-size: 11.5px; padding: 9px 6px; }
+  .pane-tabs button.on { color: var(--text); border-bottom-color: var(--blue); }
+  .pane-tabs button b { color: var(--amber); }
+  .pane-close { flex: none !important; width: 34px; font-size: 15px; }
+  #pane-body { flex: 1; overflow: auto; padding: 12px 14px; }
+
+  .d-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 9px; margin-bottom: 10px; }
+  .d-act { font-size: 11px; padding: 1px 9px; border-radius: 999px; font-weight: 600; }
+  .d-text { white-space: pre-wrap; word-break: break-word; line-height: var(--lh-prose); font-size: 12.5px; }
+  .d-text.clamp { max-height: 96px; overflow: hidden; position: relative; }
+  .d-text.clamp::after { content: ""; position: absolute; inset: auto 0 0 0; height: 40px;
+                         background: linear-gradient(transparent, var(--panel)); }
+  .d-more { margin-top: 4px; color: var(--muted); font-size: 11px; cursor: pointer; background: none; border: none; padding: 0; }
+  .d-sec { margin-top: 14px; }
+  .d-sec h5 { margin: 0 0 5px; font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  .d-ev { font: 11px/1.7 var(--mono); color: var(--muted); background: var(--panel2); border: 1px solid var(--border);
+          border-radius: var(--r1); padding: 7px 9px; margin-bottom: 6px; white-space: pre-wrap; word-break: break-all; }
+  .d-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .btn { border-radius: 7px; padding: 4px 12px; font-size: 12px; font-weight: 600; border: 1px solid var(--border2);
          background: var(--panel2); color: var(--text); transition: all .12s; }
   .btn:hover { transform: translateY(-1px); }
   .btn.approve { border-color: rgba(63,185,80,.5); color: var(--green); }
@@ -154,51 +169,43 @@
   .btn.reject { border-color: rgba(248,81,73,.5); color: var(--red); }
   .btn.reject:hover { background: rgba(248,81,73,.1); }
 
-  .claim { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); margin: 4px 10px 8px; padding: 9px 12px; }
-  .claim .row1 { display: flex; align-items: center; gap: 6px; font: 11.5px var(--mono); }
-  .claim .paths { color: var(--cyan); }
-  .claim .intent { color: var(--muted); font-size: 11.5px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
-  .bar { height: 3px; border-radius: 2px; background: var(--border); margin-top: 8px; overflow: hidden; }
-  .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--blue)); border-radius: 2px; transition: width 1s linear; }
-  .claim .left { color: var(--dim); font-size: 10.5px; margin-top: 4px; text-align: right; }
+  .dec { border: 1px solid rgba(210,153,34,.35); border-radius: var(--r2); background: rgba(210,153,34,.05);
+         padding: 9px 11px; margin-bottom: 8px; }
+  .dec.sel { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber) inset; }
+  .dec .ch { font: 10px var(--mono); color: var(--amber); cursor: pointer; }
+  .dec .who { font: 11px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 5px; margin-top: 3px; }
+  .dec .text { margin-top: 5px; white-space: pre-wrap; word-break: break-word; max-height: 88px; overflow: auto; font-size: 12px; }
+  .dec .btns { display: flex; gap: 7px; margin-top: 8px; }
 
-  dialog { border: 1px solid var(--border2); border-radius: 14px; background: var(--panel);
+  .claim { border: 1px solid var(--border); border-radius: var(--r2); background: var(--panel2); margin-bottom: 8px; padding: 8px 11px; }
+  .claim .row1 { display: flex; align-items: center; gap: 6px; font: 11px var(--mono); }
+  .claim .paths { color: var(--cyan); }
+  .claim .intent { color: var(--muted); font-size: 11px; margin-top: 3px; white-space: pre-wrap; word-break: break-word; }
+  .bar { height: 3px; border-radius: 2px; background: var(--border); margin-top: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--blue)); border-radius: 2px; transition: width 1s linear; }
+  .claim .left { color: var(--dim); font-size: 10px; margin-top: 3px; text-align: right; }
+
+  dialog { border: 1px solid var(--border2); border-radius: var(--r3); background: var(--panel);
            color: var(--text); padding: 20px 22px; max-width: 440px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
   dialog::backdrop { background: rgba(4,8,14,.65); backdrop-filter: blur(2px); }
   dialog h4 { margin: 0 0 10px; font-size: 15px; }
   dialog .t { color: var(--muted); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
   dialog .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
-  #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+  #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
   .toast { background: var(--panel2); border: 1px solid var(--border2); border-left: 3px solid var(--blue);
-           border-radius: 9px; padding: 9px 14px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+           border-radius: 9px; padding: 8px 13px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
            animation: slidein .3s ease; transition: opacity .3s; }
   .toast.ok { border-left-color: var(--green); }
   .toast.err { border-left-color: var(--red); }
-
-  /* 窄屏先窄两栏，不藏东西：人闸那一栏是最不能藏的 */
-  @media (max-width: 1240px) { :root { --left-w: 216px; --right-w: 288px; } }
-  @media (max-width: 1080px) { :root { --left-w: 184px; --right-w: 260px; } .search input { width: 110px; } }
-
-  /* ── 结构层（qoder）：吸顶通道条 / 日期分隔 / 同人归组 / 断线横幅 / kbd ── */
-  #chanbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 9px;
-             padding: 7px 12px; margin: -14px -16px 10px;
-             background: color-mix(in srgb, var(--panel) 90%, transparent);
-             backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); font-size: 12px; }
-  #chanbar .nm { font-family: var(--mono); font-weight: 650; }
-  #chanbar .hint { color: var(--dim); margin-left: auto; font-size: 11px; white-space: nowrap; }
-  .daydiv { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 11px; margin: 12px 2px 8px; }
-  .daydiv::before, .daydiv::after { content: ""; height: 1px; background: var(--border); flex: 1; }
-  .msg.grouped { margin-top: -6px; }
-  /* 归组后「谁说的 / 什么 act」不能消失——审计台里它是主信息。压到 .45 保色条与身份，
-     悬停回满；连续相同 act 的色条正好强化竖线扫读（DSH seq 174 复量：46/173 曾被哑掉）。 */
-  .msg.grouped .m-from, .msg.grouped .m-act { opacity: .45; }
-  .msg.grouped .m-from .avatar { filter: saturate(.55); }
-  .msg.grouped:hover .m-from, .msg.grouped:hover .m-act { opacity: 1; }
-  #offline { position: fixed; top: 52px; left: 0; right: 0; z-index: 40; display: none; text-align: center;
+  @keyframes slidein { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  #offline { position: fixed; top: 48px; left: 0; right: 0; z-index: 40; display: none; text-align: center;
              background: rgba(248,81,73,.12); color: var(--red); border-bottom: 1px solid rgba(248,81,73,.35);
-             font-size: 12px; padding: 5px; backdrop-filter: blur(4px); }
-  kbd { font: 10.5px var(--mono); border: 1px solid var(--border2); border-bottom-width: 2px;
-        border-radius: 4px; padding: 0 5px; color: var(--muted); background: var(--panel2); }
+             font-size: 11.5px; padding: 4px; backdrop-filter: blur(4px); }
+  kbd { font: 10px var(--mono); border: 1px solid var(--border2); border-bottom-width: 2px;
+        border-radius: 4px; padding: 0 4px; color: var(--muted); background: var(--panel2); }
+
+  @media (max-width: 1240px) { :root { --left-w: 216px; --right-w: 340px; } }
+  @media (max-width: 1080px) { :root { --left-w: 180px; --right-w: 300px; } .search input { width: 100px; } .r-from { width: 96px; } }
 </style>
 </head>
 <body>
@@ -209,9 +216,10 @@
     <span class="root" id="root" title=""></span>
     <span class="spacer"></span>
     <span class="stat" id="stats"></span>
+    <button class="hbtn" id="btn-pending">待批 <b id="n-pending">0</b></button>
+    <button class="hbtn" id="btn-claims">租约 <b id="n-claims">0</b></button>
     <span id="live"><span class="pulse"></span><span id="live-t">未连接</span></span>
   </header>
-  <div id="offline">连接断开 · 重连中…</div>
 
   <aside class="left">
     <div class="sect">通道 <span class="n" id="n-ch"></span></div>
@@ -223,17 +231,20 @@
   <main>
     <div class="toolbar">
       <button class="chip on" data-act="*" id="chip-all">全部</button>
-      <div id="chips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      <div id="chips" style="display:flex;gap:5px;flex-wrap:wrap"></div>
       <label class="search">⌕ <input id="q" placeholder="搜正文 / 身份…"></label>
     </div>
-    <div id="stream"></div>
+    <div id="rows" tabindex="0"></div>
   </main>
 
-  <aside class="right">
-    <div class="sect">待批 <span class="n" id="n-pending"></span></div>
-    <div id="pending"></div>
-    <div class="sect" style="margin-top:10px">有效租约</div>
-    <div id="claims"></div>
+  <aside id="rail">
+    <div class="pane-tabs">
+      <button data-mode="detail">详情</button>
+      <button data-mode="pending">待批 <b id="n-pending2">0</b></button>
+      <button data-mode="claims">租约</button>
+      <button class="pane-close" id="pane-close" title="关闭">×</button>
+    </div>
+    <div id="pane-body"></div>
   </aside>
 </div>
 
@@ -253,10 +264,10 @@
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let actFilter = "*", q = "", atBottom = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
+let selSeq = null, railMode = null, pendingPulse = false, textExpanded = {};
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
-const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
+const ACT_COLOR = { status: "#8b97a5", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
-
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 const colorOf = (s) => { let h = 0; for (const c of String(s || "")) h = (h * 31 + c.codePointAt(0)) % 997; return PALETTE[h % PALETTE.length]; };
@@ -264,37 +275,42 @@ const avatarOf = (s) => { const a = el("span", "avatar", String(s || "?")[0].toU
 const rel = (ts) => { const d = (Date.now() - ts) / 1000; if (d < 60) return "刚刚"; if (d < 3600) return Math.floor(d / 60) + " 分钟前";
   if (d < 86400) return Math.floor(d / 3600) + " 小时前"; return new Date(ts).toLocaleDateString("zh-CN"); };
 const full = (ts) => new Date(ts).toLocaleString("zh-CN", { hour12: false });
+const oneLine = (t, n) => { const s = String(t || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; };
 
 function toast(msg, kind) {
   const t = el("div", "toast " + (kind || ""), msg);
   $("toasts").append(t);
-  setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.remove(), 320); }, 3200);
+  setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.remove(), 320); }, 3000);
 }
-
 function confirmDlg(title, text) {
   return new Promise((res) => {
-    $("dlg-title").textContent = title;
-    $("dlg-text").textContent = text;
-    const d = $("dlg");
-    let settled = false;
+    $("dlg-title").textContent = title; $("dlg-text").textContent = text;
+    const d = $("dlg"); let settled = false;
     const done = (v) => { if (!settled) { settled = true; d.close(); res(v); } };
-    $("dlg-yes").onclick = () => done(true);
-    $("dlg-no").onclick = () => done(false);
-    d.oncancel = () => done(false);
-    d.showModal();
+    $("dlg-yes").onclick = () => done(true); $("dlg-no").onclick = () => done(false);
+    d.oncancel = () => done(false); d.showModal();
   });
 }
 async function getState() {
+  const prevPending = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
   S = await (await fetch("/api/state")).json();
   $("root").textContent = S.root; $("root").title = S.root + "  ·  " + S.human;
   const total = S.channels.reduce((a, c) => a + c.count, 0);
-  $("stats").innerHTML = "<b>" + S.channels.length + "</b> 通道 · <b>" + total + "</b> 条消息";
+  $("stats").textContent = S.channels.length + " 通道 · " + total + " 条";
   $("n-ch").textContent = S.channels.length;
   $("n-id").textContent = Object.keys(S.cards).length;
+  const pend = S.channels.reduce((a, c) => a + c.pending.length, 0);
+  $("n-pending").textContent = pend; $("n-pending2").textContent = pend;
+  $("btn-pending").classList.toggle("warn", pend > 0);
+  if (pend > prevPending) {
+    $("btn-pending").classList.add("pulse");
+    setTimeout(() => $("btn-pending").classList.remove("pulse"), 4000);
+  }
   marksBySeq = {};
   const ch = S.channels.find(c => c.name === current);
   if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
-  renderChannels(); renderIdentities(); renderPending(); updateTitle();
+  renderChannels(); renderIdentities(); updateTitle();
+  if (railMode) renderPane();
 }
 
 function renderChannels() {
@@ -324,33 +340,33 @@ function renderIdentities() {
   }
 }
 
-function renderPending() {
-  const box = $("pending"); box.replaceChildren();
-  let n = 0;
-  let curIdx = -1; // 当前通道内的待批序号（用于选中高亮）
-  for (const ch of S.channels) for (const p of ch.pending) {
-    n++;
-    if (ch.name === current) curIdx++;
-    if (selPending >= currentPending().length) selPending = -1;
-    const card = el("div", "dec" + (ch.name === current && curIdx === selPending ? " sel" : ""));
-    const chEl = el("div", "ch", ch.name + "  #" + p.seq);
-    chEl.style.cursor = "pointer"; chEl.title = "跳到该通道";
-    chEl.onclick = () => selectChannel(ch.name);
-    card.append(chEl);
-    const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
-    card.append(row, el("div", "text", p.text || "（无正文）"));
-    const btns = el("div", "btns");
-    const yes = el("button", "btn approve", "✓ 批准");
-    const no = el("button", "btn reject", "✕ 驳回");
-    yes.onclick = () => decide(ch.name, p, "approve");
-    no.onclick = () => decide(ch.name, p, "reject");
-    btns.append(yes, no); card.append(btns);
-    box.append(card);
-  }
-  if (!n) { const e = el("div", "empty", "没有待批提案"); e.style.padding = "26px 12px"; box.append(e); }
-  $("n-pending").textContent = n || "";
+function updateTitle() {
+  const pend = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
+  const n = pendingNew + pend;
+  document.title = (n ? "(" + n + ") " : "") + "shuttle console";
 }
 
+/* ── 待批 ── */
+function currentPending() {
+  const ch = S && S.channels.find(c => c.name === current);
+  return ch ? ch.pending : [];
+}
+function moveSel(delta) {
+  const pend = currentPending();
+  if (!pend.length) return;
+  selPending = selPending < 0 ? (delta > 0 ? 0 : pend.length - 1) : (selPending + delta + pend.length) % pend.length;
+  openRail("pending");
+  toast("待批 " + (selPending + 1) + "/" + pend.length + " · a 批准 / r 驳回", "");
+}
+function actOnPending(kind) {
+  const pend = currentPending();
+  if (!pend.length) return;
+  let target = null;
+  if (pend.length === 1) target = pend[0];
+  else if (selPending >= 0 && selPending < pend.length) target = pend[selPending];
+  if (!target) { toast("当前通道有 " + pend.length + " 条待批——先用 [ ] 选中，再 a/r", "err"); return; }
+  decide(current, target, kind);
+}
 async function decide(channel, p, decision) {
   const ok = await confirmDlg(
     (decision === "approve" ? "批准" : "驳回") + " " + channel + " #" + p.seq,
@@ -364,62 +380,44 @@ async function decide(channel, p, decision) {
   await getState(); if (current === channel) await loadMessages();
 }
 
+/* ── 通道与消息 ── */
 async function selectChannel(name) {
   current = name; renderedKey = ""; atBottom = true; pendingNew = 0; selPending = -1;
+  if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
   $("jump").style.display = "none";
   renderChannels();
   await loadMessages();
   await loadClaims();
 }
-
-async function loadClaims() {
-  if (!current) return;
-  claims = (await (await fetch("/api/claims?channel=" + encodeURIComponent(current))).json()).active;
-  renderClaims();
-}
-
-function renderClaims() {
-  const box = $("claims"); box.replaceChildren();
-  if (!claims.length) { const e = el("div", "empty", "无有效租约"); e.style.padding = "22px 12px"; box.append(e); return; }
-  const now = Date.now();
-  for (const c of claims) {
-    const card = el("div", "claim");
-    const r1 = el("div", "row1"); r1.append(avatarOf(c.from), el("span", "paths", c.payload.paths.join(", ")));
-    card.append(r1, el("div", "intent", c.payload.intent || ""));
-    const total = c.payload.leaseMs, left = Math.max(0, c.ts + total - now);
-    const bar = el("div", "bar"); const i = el("i"); i.style.width = (100 * left / total) + "%";
-    bar.append(i);
-    card.append(bar, el("div", "left", "剩余 " + Math.max(0, Math.round(left / 60000)) + " 分钟"));
-    box.append(card);
-  }
-}
-
 async function loadMessages() {
   if (!current) return;
   const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current))).json();
   messages = data.messages;
   localMaxSeq = messages.length ? messages[messages.length - 1].seq : 0;
-  updateStream();
+  updateRows();
 }
-
-// SSE 增量：只拉游标之后的新消息（DSH seq 174 判据④）
 async function loadMessagesTail() {
   if (!current) return;
   const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current) + "&fromSeq=" + (localMaxSeq + 1))).json();
   if (!data.messages.length) return;
   messages = messages.concat(data.messages);
   localMaxSeq = messages[messages.length - 1].seq;
-  updateStream();
+  updateRows();
+}
+async function loadClaims() {
+  if (!current) return;
+  claims = (await (await fetch("/api/claims?channel=" + encodeURIComponent(current))).json()).active;
+  $("n-claims").textContent = claims.length;
+  if (railMode === "claims") renderPane();
 }
 
-function viewKey() { return current + "|" + actFilter + "|" + q; }
-
+const viewKey = () => current + "|" + actFilter + "|" + q;
 function visible(m) {
   if (actFilter !== "*" && m.act !== actFilter) return false;
   if (q) { const s = (JSON.stringify(m) || "").toLowerCase(); if (!s.includes(q.toLowerCase())) return false; }
   return true;
 }
-
+const visibleMsgs = () => messages.filter(visible);
 function dayLabel(ts) {
   const d = new Date(ts), t = new Date();
   const same = (a, b) => a.toDateString() === b.toDateString();
@@ -427,51 +425,22 @@ function dayLabel(ts) {
   if (same(d, new Date(t.getTime() - 86400000))) return "昨天";
   return d.toLocaleDateString("zh-CN");
 }
-
-function sameRun(a, b) { // 同人同 act、5 分钟内 → 视觉归组（密度）
-  return !!(a && b && a.from === b.from && a.act === b.act && Math.abs(a.ts - b.ts) < 5 * 60000);
-}
-
-function updateTitle() {
-  const pend = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
-  const n = pendingNew + pend;
-  document.title = (n ? "(" + n + ") " : "") + "shuttle console";
-}
-
-function chanbar() {
-  let bar = document.getElementById("chanbar");
-  if (!bar) { bar = el("div"); bar.id = "chanbar"; }
-  bar.replaceChildren();
-  const ch = S && S.channels.find(c => c.name === current);
-  if (!ch) return bar;
-  const dot = el("span");
-  dot.style.cssText = "width:8px;height:8px;border-radius:50%;flex:none;background:" + (ch.ok ? "var(--green)" : "var(--red)");
-  dot.title = ch.ok ? "链完整" : "链断于 seq " + (ch.brokenAt && ch.brokenAt.seq);
-  bar.append(dot, el("span", "nm", ch.name), el("span", "pill", ch.count + " 条"));
-  if (ch.marks.length) bar.append(el("span", "pill warn", "标记 " + ch.marks.length));
-  if (ch.pending.length) bar.append(el("span", "pill warn", "待批 " + ch.pending.length));
-  const hint = el("span", "hint");
-  hint.innerHTML = "<kbd>j</kbd>/<kbd>k</kbd> 切频道 · <kbd>/</kbd> 搜索 · <kbd>[</kbd><kbd>]</kbd> 选待批 · <kbd>a</kbd>/<kbd>r</kbd> 批";
-  bar.append(hint);
-  return bar;
-}
-
-// 增量渲染：切通道/改筛选/搜索才全量重建；其余只追加新消息——不丢滚动、不丢 details 展开、不闪屏。
-function updateStream() {
-  const box = $("stream");
+function sameRun(a, b) { return !!(a && b && a.from === b.from && a.act === b.act && Math.abs(a.ts - b.ts) < 5 * 60000); }
+/* ── 索引行渲染（增量）── */
+function updateRows() {
+  const box = $("rows");
   const key = viewKey();
   if (key !== renderedKey) {
     renderedKey = key; renderedLen = 0; pendingNew = 0; lastRenderedMeta = null;
     box.replaceChildren();
     if (!current) { box.append(emptyBox("← 选一个通道开始")); renderChips(); updateTitle(); return; }
-    box.append(chanbar());
     const shown = messages.filter(visible);
     if (!shown.length) {
       if (!messages.length) {
         const e = el("div", "empty");
         e.append(el("div", "big", "◌"), el("div", "", "空通道 —— 发第一条消息："));
         const cmd = el("div");
-        cmd.style.cssText = "margin-top:10px;font:11.5px/1.7 var(--mono);color:var(--muted);user-select:all";
+        cmd.style.cssText = "margin-top:10px;font:11px/1.7 var(--mono);color:var(--muted);user-select:all";
         cmd.textContent = "node bin/shuttle.mjs " + ((S && S.root) || "<root>") + " send " + current +
           " '{\"from\":\"me@t\",\"act\":\"status\",\"payload\":{\"text\":\"hello\"}}'";
         e.append(cmd); box.append(e);
@@ -481,11 +450,11 @@ function updateStream() {
     for (const m of shown) {
       const dl = dayLabel(m.ts);
       if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; lastRenderedMeta = null; }
-      box.append(renderMsg(m, false, sameRun(lastRenderedMeta, m)));
+      box.append(renderRow(m, false, sameRun(lastRenderedMeta, m)));
       lastRenderedMeta = m;
     }
     renderedLen = messages.length;
-    renderChips(); updateTitle();
+    renderChips(); syncSel(); updateTitle();
     requestAnimationFrame(() => { atBottom = true; box.scrollTop = box.scrollHeight; $("jump").style.display = "none"; });
     return;
   }
@@ -493,23 +462,18 @@ function updateStream() {
   const fresh = grew ? messages.slice(renderedLen).filter(visible) : [];
   renderedLen = messages.length;
   renderChips();
-  const oldBar = document.getElementById("chanbar");
-  if (oldBar) oldBar.replaceWith(chanbar());
-  if (!fresh.length) { updateTitle(); return; }
-  if (box.querySelector(".empty")) box.replaceChildren(chanbar());
+  if (!fresh.length) { syncSel(); updateTitle(); return; }
+  if (box.querySelector(".empty")) box.replaceChildren();
   let lastDay = lastRenderedMeta ? dayLabel(lastRenderedMeta.ts) : "";
   for (const m of fresh) {
     const dl = dayLabel(m.ts);
     if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; lastRenderedMeta = null; }
-    box.append(renderMsg(m, true, sameRun(lastRenderedMeta, m)));
+    box.append(renderRow(m, true, sameRun(lastRenderedMeta, m)));
     lastRenderedMeta = m;
   }
   if (atBottom) { box.scrollTop = box.scrollHeight; }
-  else {
-    pendingNew += fresh.length;
-    const j = $("jump"); j.textContent = "↓ " + pendingNew + " 条新消息"; j.style.display = "block";
-  }
-  updateTitle();
+  else { pendingNew += fresh.length; const j = $("jump"); j.textContent = "↓ " + pendingNew + " 条新消息"; j.style.display = "block"; }
+  syncSel(); updateTitle();
 }
 
 function emptyBox(t) { const e = el("div", "empty"); e.append(el("div", "big", "◦"), el("div", "", t)); return e; }
@@ -519,107 +483,200 @@ function renderChips() {
   const box = $("chips"); box.replaceChildren();
   for (const a of acts) {
     const b = el("button", "chip" + (actFilter === a ? " on" : ""), a);
-    b.onclick = () => { actFilter = actFilter === a ? "*" : a; updateStream(); };
+    b.onclick = () => { actFilter = actFilter === a ? "*" : a; updateRows(); };
     box.append(b);
   }
   $("chip-all").classList.toggle("on", actFilter === "*");
 }
 
-function renderMsg(m, isNew, grouped) {
-  const card = el("div", "msg" + (isNew ? " new" : "") + (grouped ? " grouped" : ""));
-  const baseCol = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
-  card.style.borderLeftColor = baseCol;
-  const head = el("div", "m-head");
-  const from = el("span", "m-from"); from.append(avatarOf(m.from), el("span", "", m.from));
-  const act = el("span", "m-act", m.act + (m.op ? ":" + m.op : ""));
-  act.style.color = baseCol;
-  act.style.background = baseCol + "1f";
-  act.style.border = "1px solid " + baseCol + "66";
-  head.append(from, act, el("span", "m-seq", "#" + m.seq));
-  for (const mk of marksBySeq[m.seq] || []) head.append(el("span", "badge " + mk.mark, mk.mark));
-  const ts = el("span", "m-ts", rel(m.ts)); ts.title = full(m.ts); ts.dataset.ts = m.ts;
+function renderRow(m, isNew, grouped) {
+  const r = el("div", "row" + (grouped ? " grouped" : "") + (m.seq === selSeq ? " sel" : ""));
+  r.dataset.seq = m.seq;
+  if (isNew) r.style.animation = "slidein .3s ease";
+  const col = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
+  const av = avatarOf(m.from); av.classList.add("r-av");
+  const act = el("span", "r-act", m.act + (m.op ? ":" + m.op : ""));
+  act.style.color = col; act.style.background = col + "1f"; act.style.border = "1px solid " + col + "55";
+  const badges = el("span", "r-badges");
+  for (const mk of marksBySeq[m.seq] || []) badges.append(el("span", "badge " + mk.mark, mk.mark));
+  const text = el("span", "r-text", oneLine(m.payload && m.payload.text, 300) || "（无正文）");
+  const ts = el("span", "r-ts", rel(m.ts)); ts.title = full(m.ts); ts.dataset.ts = m.ts;
+  r.append(el("span", "r-seq", "#" + m.seq), av, el("span", "r-from", m.from), act, badges, text, ts);
+  r.onclick = () => selectRow(m.seq);
+  return r;
+}
+
+function selectRow(seq) {
+  selSeq = seq;
+  for (const r of $("rows").querySelectorAll(".row.sel")) r.classList.remove("sel");
+  const r = $("rows").querySelector('.row[data-seq="' + seq + '"]');
+  if (r) r.classList.add("sel");
+  openRail("detail");
+}
+function syncSel() {
+  if (selSeq === null) return;
+  const r = $("rows").querySelector('.row[data-seq="' + selSeq + '"]');
+  if (!r) { selSeq = null; if (railMode === "detail") closeRail(); }
+}
+function moveRow(delta) {
+  const vis = visibleMsgs(); if (!vis.length) return;
+  let idx = vis.findIndex(m => m.seq === selSeq);
+  idx = idx < 0 ? (delta > 0 ? 0 : vis.length - 1) : (idx + delta + vis.length) % vis.length;
+  selectRow(vis[idx].seq);
+  const r = $("rows").querySelector('.row[data-seq="' + vis[idx].seq + '"]');
+  if (r) r.scrollIntoView({ block: "nearest" });
+}
+
+/* ── 右栏（详情 / 待批 / 租约）── */
+function openRail(mode) {
+  railMode = mode;
+  $("app").classList.add("rail-open");
+  for (const b of document.querySelectorAll(".pane-tabs button[data-mode]")) b.classList.toggle("on", b.dataset.mode === mode);
+  renderPane();
+}
+function closeRail() { railMode = null; $("app").classList.remove("rail-open"); }
+
+function renderPane() {
+  const box = $("pane-body"); box.replaceChildren();
+  if (railMode === "detail") return renderDetail(box);
+  if (railMode === "pending") return renderPendingPane(box);
+  if (railMode === "claims") return renderClaimsPane(box);
+}
+function renderDetail(box) {
+  const m = messages.find(x => x.seq === selSeq);
+  if (!m) { box.append(emptyBox("未选中消息 —— 点一行或用 j/k 选择")); return; }
+  const head = el("div", "d-head");
+  const col = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
+  const act = el("span", "d-act", m.act + (m.op ? ":" + m.op : ""));
+  act.style.color = col; act.style.background = col + "1f"; act.style.border = "1px solid " + col + "66";
+  head.append(el("span", "r-seq", "#" + m.seq), avatarOf(m.from), el("span", "", m.from), act);
+  const ts = el("span", "r-ts", full(m.ts)); ts.style.marginLeft = "auto";
   head.append(ts);
-  card.append(head);
-  if (m.payload && m.payload.text) card.append(el("div", "m-text", m.payload.text));
-  if (m.re) {
-    const s = el("div", "m-sub");
-    s.append(el("span", "", "re → "), el("code", "", String(m.re).slice(0, 8)));
-    card.append(s);
+  for (const mk of marksBySeq[m.seq] || []) head.append(el("span", "badge " + mk.mark, mk.mark));
+  box.append(head);
+  const txt = String((m.payload && m.payload.text) || "");
+  if (txt) {
+    box.append(el("div", "d-text" + (txt.length > 300 && !textExpanded[m.seq] ? " clamp" : ""), txt));
+    if (txt.length > 300) {
+      const btn = el("button", "d-more", textExpanded[m.seq] ? "收起" : "全文（" + txt.length + " 字）▾");
+      btn.onclick = () => { textExpanded[m.seq] = !textExpanded[m.seq]; renderPane(); };
+      box.append(btn);
+    }
   }
-  const arts = (m.payload && m.payload.artifacts) || [];
-  const ev = m.evidence || [];
+  const actions = el("div", "d-actions");
+  const copy = el("button", "btn", "复制原文");
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(txt); toast("已复制正文", "ok"); } catch { toast("复制失败（浏览器权限）", "err"); }
+  };
+  const copyJson = el("button", "btn", "复制 JSON");
+  copyJson.onclick = async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(m, null, 2)); toast("已复制整条消息", "ok"); } catch { toast("复制失败", "err"); }
+  };
+  actions.append(copy, copyJson); box.append(actions);
+  if (m.re) box.append(sec("re →", String(m.re).slice(0, 8)));
   const paths = m.payload && m.payload.paths;
-  if (arts.length || ev.length || paths) {
-    const det = el("details", "m-more");
-    det.append(el("summary", "", "细节"));
-    const body = el("div", "body");
-    if (paths) body.append(el("div", "", "paths: " + paths.join(", ")));
-    for (const a of arts) body.append(el("div", "", "artifact: " + a));
-    for (const e of ev) body.append(el("div", "", "evidence: " + e.kind + " " + (e.ref || "") + " " + (e.value || "") +
-      (e.repro ? "\n  repro: " + e.repro.cmd + " @ " + e.repro.cwd : "")));
-    body.append(el("div", "", "id: " + m.id));
-    det.append(body); card.append(det);
+  if (paths) box.append(sec("paths", paths.join(", ")));
+  const arts = (m.payload && m.payload.artifacts) || [];
+  if (arts.length) box.append(sec("artifacts", arts.join("\n")));
+  const ev = m.evidence || [];
+  if (ev.length) {
+    const s = el("div", "d-sec"); s.append(el("h5", "", "evidence"));
+    for (const e2 of ev) {
+      s.append(el("div", "d-ev", e2.kind + " " + (e2.ref || "") + (e2.value ? "\n" + e2.value : "") +
+        (e2.repro ? "\nrepro: " + e2.repro.cmd + "\ncwd: " + e2.repro.cwd + "  env: " + e2.repro.env : "")));
+    }
+    box.append(s);
   }
-  return card;
+  box.append(sec("id", m.id), sec("prevHash", m.prevHash || ""));
+}
+function sec(title, body) {
+  const s = el("div", "d-sec"); s.append(el("h5", "", title));
+  s.append(el("div", "d-ev", String(body)));
+  return s;
+}
+function renderPendingPane(box) {
+  let n = 0, curIdx = -1;
+  for (const ch of S.channels) for (const p of ch.pending) {
+    n++;
+    if (ch.name === current) curIdx++;
+    if (selPending >= currentPending().length) selPending = -1;
+    const card = el("div", "dec" + (ch.name === current && curIdx === selPending ? " sel" : ""));
+    const chEl = el("div", "ch", ch.name + "  #" + p.seq);
+    chEl.onclick = () => selectChannel(ch.name);
+    card.append(chEl);
+    const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
+    card.append(row, el("div", "text", p.text || "（无正文）"));
+    const btns = el("div", "btns");
+    const yes = el("button", "btn approve", "✓ 批准");
+    const no = el("button", "btn reject", "✕ 驳回");
+    yes.onclick = () => decide(ch.name, p, "approve");
+    no.onclick = () => decide(ch.name, p, "reject");
+    btns.append(yes, no); card.append(btns);
+    box.append(card);
+  }
+  if (!n) box.append(emptyBox("没有待批提案"));
+}
+function renderClaimsPane(box) {
+  if (!claims.length) { box.append(emptyBox("当前通道无有效租约")); return; }
+  const now = Date.now();
+  for (const c of claims) {
+    const card = el("div", "claim");
+    const r1 = el("div", "row1"); r1.append(avatarOf(c.from), el("span", "paths", c.payload.paths.join(", ")));
+    card.append(r1, el("div", "intent", c.payload.intent || ""));
+    const total = c.payload.leaseMs, left = Math.max(0, c.ts + total - now);
+    const bar = el("div", "bar"); const i = el("i"); i.style.width = (100 * left / total) + "%";
+    bar.append(i); card.append(bar, el("div", "left", "剩余 " + Math.max(0, Math.round(left / 60000)) + " 分钟"));
+    box.append(card);
+  }
 }
 
-$("stream").addEventListener("scroll", () => {
-  const b = $("stream");
+/* ── 交互绑定 ── */
+$("rows").addEventListener("scroll", () => {
+  const b = $("rows");
   atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
-  if (atBottom) { pendingNew = 0; $("jump").style.display = "none"; }
+  if (atBottom) { pendingNew = 0; $("jump").style.display = "none"; updateTitle(); }
 });
-$("jump").onclick = () => { pendingNew = 0; atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle(); };
+$("jump").onclick = () => {
+  pendingNew = 0; atBottom = true;
+  const b = $("rows"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle();
+};
+$("btn-pending").onclick = () => openRail("pending");
+$("btn-claims").onclick = () => openRail("claims");
+$("pane-close").onclick = closeRail;
+for (const b of document.querySelectorAll(".pane-tabs button[data-mode]")) b.onclick = () => openRail(b.dataset.mode);
 
-/* ── 待批键盘操作：只作用于当前通道；单条直达，多条必须先 [ ] 选中（DSH seq 178：防随机选提案） ── */
-function currentPending() {
-  const ch = S && S.channels.find(c => c.name === current);
-  return ch ? ch.pending : [];
-}
-function moveSel(delta) {
-  const pend = currentPending();
-  if (!pend.length) return;
-  selPending = selPending < 0 ? (delta > 0 ? 0 : pend.length - 1) : (selPending + delta + pend.length) % pend.length;
-  renderPending();
-  toast("待批 " + (selPending + 1) + "/" + pend.length + " 已选中 · a 批准 / r 驳回", "");
-}
-function actOnPending(kind) {
-  const pend = currentPending();
-  if (!pend.length) return;
-  let target = null;
-  if (pend.length === 1) target = pend[0];
-  else if (selPending >= 0 && selPending < pend.length) target = pend[selPending];
-  if (!target) { toast("当前通道有 " + pend.length + " 条待批——先用 [ ] 选中，再 a/r", "err"); return; }
-  decide(current, target, kind);
-}
+let qt = null;
+$("q").addEventListener("input", (e) => {
+  clearTimeout(qt);
+  qt = setTimeout(() => { q = e.target.value.trim(); updateRows(); }, 120);
+});
+$("chip-all").onclick = () => { actFilter = "*"; updateRows(); };
 
-/* ── 键盘（Linear/GitHub 式：j/k 切频道，1-9 直选，/ 搜索，g 回底，Esc 退出） ── */
 document.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || ($("dlg") && $("dlg").open)) {
-    if (e.key === "Escape" && e.target.id === "q") { e.target.value = ""; q = ""; updateStream(); e.target.blur(); }
+    if (e.key === "Escape" && e.target.id === "q") { e.target.value = ""; q = ""; updateRows(); e.target.blur(); }
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const chs = S ? S.channels : [];
   const idx = chs.findIndex(c => c.name === current);
-  if (e.key === "j") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
-  else if (e.key === "k") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
+  if (e.key === "j") { moveRow(1); }
+  else if (e.key === "k") { moveRow(-1); }
+  else if (e.key === "J") { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); }
+  else if (e.key === "K") { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); }
   else if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+  else if (e.key === "g") { pendingNew = 0; atBottom = true; const b = $("rows"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; updateTitle(); }
   else if (e.key === "[") { moveSel(-1); }
   else if (e.key === "]") { moveSel(1); }
-  else if (e.key === "Enter") { if (selPending >= 0) actOnPending("approve"); }
+  else if (e.key === "Enter") { if (selSeq !== null) openRail("detail"); }
   else if (e.key === "a" || e.key === "r") { actOnPending(e.key === "a" ? "approve" : "reject"); }
-  else if (e.key === "g") { $("jump").click(); atBottom = true; const b = $("stream"); b.scrollTop = b.scrollHeight; $("jump").style.display = "none"; }
-  else if (e.key === "Escape") { if (q) { q = ""; $("q").value = ""; updateStream(); } }
+  else if (e.key === "Escape") {
+    if (q) { q = ""; $("q").value = ""; updateRows(); }
+    else if (railMode) closeRail();
+  }
   else if (/^[1-9]$/.test(e.key)) { const n = chs[Number(e.key) - 1]; if (n) selectChannel(n.name); }
 });
-
-let qt = null;
-$("q").addEventListener("input", (e) => {
-  clearTimeout(qt);
-  qt = setTimeout(() => { q = e.target.value.trim(); updateStream(); }, 120);
-});
-$("chip-all").onclick = () => { actFilter = "*"; updateStream(); };
 
 function connect() {
   const es = new EventSource("/api/events");
@@ -627,7 +684,6 @@ function connect() {
   es.addEventListener("message", async (ev) => {
     let d = {};
     try { d = JSON.parse(ev.data) || {}; } catch { /* ignore */ }
-    // 状态节流 300ms：突发多事件合并成一次 getState（此前每条事件全量重算，DSH seq 174 判据④）
     if (Date.now() - lastStateAt >= 300) { lastStateAt = Date.now(); await getState(); }
     if (current && d.channel === current) await loadMessagesTail();
     else if (d.channel && d.channel !== current) {
@@ -639,8 +695,8 @@ function connect() {
 }
 
 setInterval(() => {
-  for (const t of document.querySelectorAll(".m-ts[data-ts]")) t.textContent = rel(Number(t.dataset.ts));
-  if (claims.length) renderClaims();
+  for (const t of document.querySelectorAll(".r-ts[data-ts]")) t.textContent = rel(Number(t.dataset.ts));
+  if (railMode === "claims" && claims.length) renderPane();
 }, 30000);
 
 getState().then(() => {
