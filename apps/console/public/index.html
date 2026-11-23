@@ -2,209 +2,457 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>shuttle console</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    --bg: #0a0d12; --panel: #0f141b; --panel2: #131a23; --hover: #18212c;
+    --border: #1d2633; --border2: #273242;
+    --text: #d8e0ea; --muted: #77828f; --dim: #4a5563;
+    --green: #3fb950; --red: #f85149; --blue: #539bf5; --purple: #b083f0;
+    --amber: #d29922; --cyan: #39c5cf;
+    --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    --ui: -apple-system, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; background: #0d1117; color: #c9d1d9; }
-  #app { display: grid; grid-template-columns: 270px 1fr 320px; height: 100vh; }
-  aside, main { overflow: auto; padding: 10px 12px; }
-  aside.left { border-right: 1px solid #21262d; }
-  aside.right { border-left: 1px solid #21262d; }
-  h3 { margin: 14px 0 8px; font-size: 12px; color: #8b949e; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
-  .channel { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-  .channel:hover { background: #161b22; }
-  .channel.active { background: #161b22; outline: 1px solid #30363d; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  .dot.ok { background: #3fb950; } .dot.bad { background: #f85149; }
-  .meta { color: #8b949e; font-size: 11px; margin-left: auto; white-space: nowrap; }
-  .msg { border-bottom: 1px solid #21262d; padding: 10px 4px; }
-  .msg:last-child { border-bottom: none; }
-  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .seq { color: #8b949e; }
-  .from { color: #58a6ff; }
-  .ts { color: #484f58; font-size: 11px; }
-  .act { padding: 0 6px; border-radius: 4px; font-size: 11px; border: 1px solid #30363d; }
-  .act.status { color: #8b949e; } .act.measure { color: #58a6ff; } .act.critique { color: #d29922; }
-  .act.claim { color: #bc8cff; } .act.propose { color: #3fb950; } .act.approve { color: #3fb950; border-color: #238636; }
-  .act.reject { color: #f85149; border-color: #da3633; }
-  .text { white-space: pre-wrap; word-break: break-word; margin-top: 5px; }
-  .sub { color: #8b949e; font-size: 11px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
-  .badge { font-size: 10px; padding: 0 6px; border-radius: 4px; margin-left: 4px; }
-  .badge.opinion { background: #9e6a03; color: #fff; }
-  .badge.invalid { background: #8e1519; color: #fff; }
-  .badge.unknown-identity { background: #6e40c9; color: #fff; }
-  .card { border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #161b22; }
-  .card .text { max-height: 92px; overflow: auto; }
-  .btns { margin-top: 6px; display: flex; gap: 8px; }
-  button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 12px; cursor: pointer; font: inherit; }
-  button:hover { background: #30363d; }
-  button.approve { border-color: #238636; } button.approve:hover { background: #1f3d27; }
-  button.reject { border-color: #da3633; } button.reject:hover { background: #3d1f22; }
-  .kv { display: flex; gap: 8px; margin: 2px 0; } .kv b { color: #8b949e; font-weight: 400; min-width: 56px; }
-  #hdr { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid #21262d; padding: 8px 12px; grid-column: 1 / -1; }
-  #hdr .title { color: #58a6ff; font-weight: 600; }
-  #live { font-size: 11px; color: #8b949e; } #live.on { color: #3fb950; }
-  #wrap { display: contents; }
-  .empty { color: #484f58; padding: 20px 4px; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.6 var(--ui); }
+  button { font: inherit; cursor: pointer; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #232d3b; border-radius: 6px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-thumb:hover { background: #2e3a4c; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  #app { display: grid; grid-template-columns: 264px minmax(0,1fr) 330px; grid-template-rows: 52px minmax(0,1fr); height: 100vh; }
+
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px;
+           border-bottom: 1px solid var(--border); background: linear-gradient(180deg, #10161f, #0f141b); }
+  .logo { width: 20px; height: 20px; border-radius: 6px; flex: none;
+          background: conic-gradient(from 210deg, var(--blue), var(--purple), #f778ba, var(--blue)); }
+  header .name { font-weight: 650; letter-spacing: .02em; }
+  header .root { font: 11px/1 var(--mono); color: var(--muted); background: var(--panel2);
+                 border: 1px solid var(--border); padding: 4px 8px; border-radius: 999px;
+                 max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .spacer { flex: 1; }
+  .stat { color: var(--muted); font-size: 12px; } .stat b { color: var(--text); font-weight: 600; }
+  #live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted);
+          border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
+  #live .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  #live.on { color: var(--green); border-color: rgba(63,185,80,.35); }
+  #live.on .pulse { background: var(--green); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(63,185,80,.45); } 50% { box-shadow: 0 0 0 5px rgba(63,185,80,0); } }
+
+  aside { background: var(--panel); overflow: auto; }
+  aside.left { border-right: 1px solid var(--border); }
+  aside.right { border-left: 1px solid var(--border); }
+  .sect { padding: 12px 12px 6px; font-size: 11px; font-weight: 650; letter-spacing: .08em;
+          color: var(--dim); text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
+  .sect .n { color: var(--muted); font-weight: 400; }
+
+  .channel { display: flex; align-items: center; gap: 9px; margin: 1px 8px; padding: 8px 10px;
+             border-radius: 8px; cursor: pointer; border: 1px solid transparent;
+             transition: background .12s, border-color .12s; }
+  .channel:hover { background: var(--hover); }
+  .channel.active { background: var(--panel2); border-color: var(--border2); }
+  .channel .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--green); }
+  .channel .dot.bad { background: var(--red); }
+  .channel .nm { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .channel .meta { margin-left: auto; display: flex; gap: 5px; align-items: center; flex: none; }
+  .pill { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: var(--panel2);
+          border: 1px solid var(--border2); color: var(--muted); font-family: var(--mono); }
+  .pill.warn { color: var(--amber); border-color: rgba(210,153,34,.4); background: rgba(210,153,34,.08); }
+  .pill.bad { color: var(--red); border-color: rgba(248,81,73,.4); background: rgba(248,81,73,.08); }
+
+  .idrow { display: flex; align-items: center; gap: 8px; margin: 2px 10px; padding: 5px 8px; border-radius: 6px; }
+  .idrow:hover { background: var(--hover); }
+  .avatar { width: 20px; height: 20px; border-radius: 50%; flex: none; display: inline-flex;
+            align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; color: #0a0d12; }
+  .idrow .who { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .idrow .kind { margin-left: auto; font-size: 10px; color: var(--dim); }
+  .idrow.human .kind { color: var(--amber); }
+
+  main { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border);
+             background: var(--panel); flex-wrap: wrap; }
+  .chip { padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border2); background: transparent;
+          color: var(--muted); font-size: 12px; transition: all .12s; }
+  .chip:hover { color: var(--text); border-color: var(--muted); }
+  .chip.on { color: var(--text); background: var(--panel2); border-color: var(--blue); }
+  .search { margin-left: auto; display: flex; align-items: center; gap: 6px; background: var(--panel2);
+            border: 1px solid var(--border2); border-radius: 8px; padding: 4px 10px; color: var(--dim); }
+  .search input { background: none; border: none; outline: none; color: var(--text); font: 12px var(--ui); width: 180px; }
+  .search input::placeholder { color: var(--dim); }
+
+  #stream { flex: 1; overflow: auto; padding: 14px 16px 40px; scroll-behavior: smooth; }
+  .msg { border: 1px solid var(--border); border-left: 3px solid var(--dim); border-radius: 10px;
+         background: var(--panel); padding: 10px 14px; margin-bottom: 10px;
+         transition: border-color .12s, background .12s; }
+  .msg:hover { background: var(--panel2); }
+  .msg.new { animation: slidein .35s ease; }
+  @keyframes slidein { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .m-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .m-from { font-family: var(--mono); font-size: 12px; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+  .m-act { font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
+  .m-seq { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+  .m-ts { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
+  .m-text { margin-top: 7px; white-space: pre-wrap; word-break: break-word; }
+  .m-sub { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .m-sub code { font-family: var(--mono); font-size: 11px; background: var(--panel2); padding: 0 5px;
+                border-radius: 4px; border: 1px solid var(--border); }
+  .badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+  .badge.opinion { color: var(--amber); background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.4); }
+  .badge.invalid { color: var(--red); background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.4); }
+  .badge.unknown-identity { color: var(--purple); background: rgba(176,131,240,.1); border: 1px solid rgba(176,131,240,.4); }
+  .m-more { margin-top: 6px; }
+  .m-more summary { cursor: pointer; color: var(--dim); font-size: 11.5px; user-select: none; list-style: none; }
+  .m-more summary:hover { color: var(--muted); }
+  .m-more summary::before { content: "▸ "; }
+  .m-more[open] summary::before { content: "▾ "; }
+  .m-more .body { margin-top: 6px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); white-space: pre-wrap; word-break: break-all; }
+
+  .empty { text-align: center; color: var(--dim); padding: 60px 20px; }
+  .empty .big { font-size: 26px; margin-bottom: 8px; }
+
+  #jump { position: fixed; right: 360px; bottom: 22px; border-radius: 999px; padding: 6px 14px; display: none;
+          background: var(--blue); color: #06121f; border: none; font-weight: 650;
+          box-shadow: 0 4px 16px rgba(83,155,245,.35); z-index: 20; }
+
+  .dec { border: 1px solid rgba(210,153,34,.35); border-radius: 10px; background: rgba(210,153,34,.05);
+         padding: 10px 12px; margin: 4px 10px 8px; }
+  .dec .ch { font: 10.5px var(--mono); color: var(--amber); }
+  .dec .who { font: 11.5px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+  .dec .text { margin-top: 6px; white-space: pre-wrap; word-break: break-word; max-height: 100px; overflow: auto; }
+  .dec .btns { display: flex; gap: 8px; margin-top: 9px; }
+  .btn { border-radius: 7px; padding: 4px 14px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--border2);
+         background: var(--panel2); color: var(--text); transition: all .12s; }
+  .btn:hover { transform: translateY(-1px); }
+  .btn.approve { border-color: rgba(63,185,80,.5); color: var(--green); }
+  .btn.approve:hover { background: rgba(63,185,80,.12); }
+  .btn.reject { border-color: rgba(248,81,73,.5); color: var(--red); }
+  .btn.reject:hover { background: rgba(248,81,73,.1); }
+
+  .claim { border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); margin: 4px 10px 8px; padding: 9px 12px; }
+  .claim .row1 { display: flex; align-items: center; gap: 6px; font: 11.5px var(--mono); }
+  .claim .paths { color: var(--cyan); }
+  .claim .intent { color: var(--muted); font-size: 11.5px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .bar { height: 3px; border-radius: 2px; background: var(--border); margin-top: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--blue)); border-radius: 2px; transition: width 1s linear; }
+  .claim .left { color: var(--dim); font-size: 10.5px; margin-top: 4px; text-align: right; }
+
+  dialog { border: 1px solid var(--border2); border-radius: 14px; background: var(--panel);
+           color: var(--text); padding: 20px 22px; max-width: 440px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+  dialog::backdrop { background: rgba(4,8,14,.65); backdrop-filter: blur(2px); }
+  dialog h4 { margin: 0 0 10px; font-size: 15px; }
+  dialog .t { color: var(--muted); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+  dialog .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+  #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+  .toast { background: var(--panel2); border: 1px solid var(--border2); border-left: 3px solid var(--blue);
+           border-radius: 9px; padding: 9px 14px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+           animation: slidein .3s ease; transition: opacity .3s; }
+  .toast.ok { border-left-color: var(--green); }
+  .toast.err { border-left-color: var(--red); }
 </style>
 </head>
 <body>
 <div id="app">
-  <header id="hdr">
-    <span class="title">shuttle console</span>
-    <span id="root" class="ts"></span>
-    <span style="flex:1"></span>
-    <span id="live">· 未连接</span>
+  <header>
+    <div class="logo"></div>
+    <span class="name">shuttle</span>
+    <span class="root" id="root" title=""></span>
+    <span class="spacer"></span>
+    <span class="stat" id="stats"></span>
+    <span id="live"><span class="pulse"></span><span id="live-t">未连接</span></span>
   </header>
+
   <aside class="left">
-    <h3>通道</h3>
+    <div class="sect">通道 <span class="n" id="n-ch"></span></div>
     <div id="channels"></div>
-    <h3>身份卡</h3>
-    <div id="cards"></div>
+    <div class="sect" style="margin-top:10px">身份 <span class="n" id="n-id"></span></div>
+    <div id="identities"></div>
   </aside>
-  <main id="stream"><div class="empty">← 选一个通道</div></main>
+
+  <main>
+    <div class="toolbar">
+      <button class="chip on" data-act="*" id="chip-all">全部</button>
+      <div id="chips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      <label class="search">⌕ <input id="q" placeholder="搜正文 / 身份…"></label>
+    </div>
+    <div id="stream"></div>
+  </main>
+
   <aside class="right">
-    <h3>待批（decision 通道）</h3>
-    <div id="pending"><div class="empty">无</div></div>
-    <h3>有效租约</h3>
-    <div id="claims"><div class="empty">无</div></div>
+    <div class="sect">待批 <span class="n" id="n-pending"></span></div>
+    <div id="pending"></div>
+    <div class="sect" style="margin-top:10px">有效租约</div>
+    <div id="claims"></div>
   </aside>
 </div>
+
+<button id="jump">↓ 有新消息</button>
+<div id="toasts"></div>
+<dialog id="dlg">
+  <h4 id="dlg-title"></h4>
+  <div class="t" id="dlg-text"></div>
+  <div class="btns">
+    <button class="btn" id="dlg-no">取消</button>
+    <button class="btn approve" id="dlg-yes">确认</button>
+  </div>
+</dialog>
+
 <script>
-let S = null;          // /api/state
-let current = null;    // 选中的通道
-let marksBySeq = {};   // seq → [mark,...]
+"use strict";
+let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
+let actFilter = "*", q = "", prevMax = 0, atBottom = true;
+const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
+const ACT_COLOR = { status: "#77828f", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
+                    propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
 
 const $ = (id) => document.getElementById(id);
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
-const fmt = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+const colorOf = (s) => { let h = 0; for (const c of String(s || "")) h = (h * 31 + c.codePointAt(0)) % 997; return PALETTE[h % PALETTE.length]; };
+const avatarOf = (s) => { const a = el("span", "avatar", String(s || "?")[0].toUpperCase()); a.style.background = colorOf(s); return a; };
+const rel = (ts) => { const d = (Date.now() - ts) / 1000; if (d < 60) return "刚刚"; if (d < 3600) return Math.floor(d / 60) + " 分钟前";
+  if (d < 86400) return Math.floor(d / 3600) + " 小时前"; return new Date(ts).toLocaleDateString("zh-CN"); };
+const full = (ts) => new Date(ts).toLocaleString("zh-CN", { hour12: false });
 
+function toast(msg, kind) {
+  const t = el("div", "toast " + (kind || ""), msg);
+  $("toasts").append(t);
+  setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.remove(), 320); }, 3200);
+}
+
+function confirmDlg(title, text) {
+  return new Promise((res) => {
+    $("dlg-title").textContent = title;
+    $("dlg-text").textContent = text;
+    const d = $("dlg");
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; d.close(); res(v); } };
+    $("dlg-yes").onclick = () => done(true);
+    $("dlg-no").onclick = () => done(false);
+    d.oncancel = () => done(false);
+    d.showModal();
+  });
+}
 async function getState() {
-  S = await (await fetch('/api/state')).json();
-  $('root').textContent = S.root + '  ·  ' + S.human;
-  renderChannels(); renderCards(); renderPending();
+  S = await (await fetch("/api/state")).json();
+  $("root").textContent = S.root; $("root").title = S.root + "  ·  " + S.human;
+  const total = S.channels.reduce((a, c) => a + c.count, 0);
+  $("stats").innerHTML = "<b>" + S.channels.length + "</b> 通道 · <b>" + total + "</b> 条消息";
+  $("n-ch").textContent = S.channels.length;
+  $("n-id").textContent = Object.keys(S.cards).length;
+  marksBySeq = {};
+  const ch = S.channels.find(c => c.name === current);
+  if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
+  renderChannels(); renderIdentities(); renderPending();
 }
 
 function renderChannels() {
-  const box = $('channels'); box.replaceChildren();
-  marksBySeq = {};
+  const box = $("channels"); box.replaceChildren();
   for (const ch of S.channels) {
-    const row = el('div', 'channel' + (ch.name === current ? ' active' : ''));
-    row.append(el('span', 'dot ' + (ch.ok ? 'ok' : 'bad')), el('span', '', ch.name));
-    const bits = [];
-    if (!ch.ok) bits.push('断@' + (ch.brokenAt && ch.brokenAt.seq || '?'));
-    if (ch.marks.length) bits.push('标记' + ch.marks.length);
-    if (ch.pending.length) bits.push('待批' + ch.pending.length);
-    row.append(el('span', 'meta', ch.count + ' 条' + (bits.length ? ' · ' + bits.join(' · ') : '')));
+    const row = el("div", "channel" + (ch.name === current ? " active" : ""));
+    const dot = el("span", "dot" + (ch.ok ? "" : " bad"));
+    dot.title = ch.ok ? "链完整" : "链断于 seq " + (ch.brokenAt && ch.brokenAt.seq);
+    row.append(dot, el("span", "nm", ch.name));
+    const meta = el("span", "meta");
+    if (!ch.ok) meta.append(el("span", "pill bad", "断"));
+    if (ch.marks.length) meta.append(el("span", "pill warn", "标" + ch.marks.length));
+    if (ch.pending.length) meta.append(el("span", "pill warn", "批" + ch.pending.length));
+    meta.append(el("span", "pill", String(ch.count)));
+    row.append(meta);
     row.onclick = () => selectChannel(ch.name);
     box.append(row);
   }
 }
 
-function renderCards() {
-  const box = $('cards'); box.replaceChildren();
+function renderIdentities() {
+  const box = $("identities"); box.replaceChildren();
   for (const c of Object.values(S.cards)) {
-    const d = el('div', 'kv');
-    d.append(el('b', '', 'id'), el('span', '', c.id + (c.kind === 'human' ? '（人）' : '')));
-    box.append(d);
+    const row = el("div", "idrow" + (c.kind === "human" ? " human" : ""));
+    row.append(avatarOf(c.id), el("span", "who", c.id), el("span", "kind", c.kind === "human" ? "人类" : c.host));
+    box.append(row);
   }
 }
 
 function renderPending() {
-  const box = $('pending'); box.replaceChildren();
-  let any = false;
-  for (const ch of S.channels) {
-    for (const p of ch.pending) {
-      any = true;
-      const card = el('div', 'card');
-      const head = el('div', 'row');
-      head.append(el('span', 'seq', '#' + p.seq), el('span', 'from', p.from), el('span', 'ts', fmt(p.ts)));
-      card.append(head, el('div', 'text', p.text || '（无正文）'));
-      const btns = el('div', 'btns');
-      const yes = el('button', 'approve', 'approve'); const no = el('button', 'reject', 'reject');
-      yes.onclick = () => decide(ch.name, p, 'approve');
-      no.onclick = () => decide(ch.name, p, 'reject');
-      btns.append(yes, no); card.append(btns);
-      box.append(card);
-    }
+  const box = $("pending"); box.replaceChildren();
+  let n = 0;
+  for (const ch of S.channels) for (const p of ch.pending) {
+    n++;
+    const card = el("div", "dec");
+    card.append(el("div", "ch", ch.name + "  #" + p.seq));
+    const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
+    card.append(row, el("div", "text", p.text || "（无正文）"));
+    const btns = el("div", "btns");
+    const yes = el("button", "btn approve", "✓ 批准");
+    const no = el("button", "btn reject", "✕ 驳回");
+    yes.onclick = () => decide(ch.name, p, "approve");
+    no.onclick = () => decide(ch.name, p, "reject");
+    btns.append(yes, no); card.append(btns);
+    box.append(card);
   }
-  if (!any) box.append(el('div', 'empty', '无'));
+  if (!n) { const e = el("div", "empty", "没有待批提案"); e.style.padding = "26px 12px"; box.append(e); }
+  $("n-pending").textContent = n || "";
 }
 
 async function decide(channel, p, decision) {
-  const what = decision === 'approve' ? '批准' : '驳回';
-  if (!confirm(`以 ${S.human} 身份${what} ${channel} #${p.seq}（${p.from}）？\n点击即人确认，消息将落链。`)) return;
-  const r = await fetch('/api/decide', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ channel, re: p.id, decision }),
-  });
+  const ok = await confirmDlg(
+    (decision === "approve" ? "批准" : "驳回") + " " + channel + " #" + p.seq,
+    "以 " + S.human + "（人类）身份落链，回应 " + p.from + " 的提案：\n\n" + (p.text || "（无正文）") + "\n\n点击确认即视为本人批准/驳回。");
+  if (!ok) return;
+  const r = await fetch("/api/decide", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ channel, re: p.id, decision }) });
   const j = await r.json();
-  if (!r.ok) { alert('失败：' + j.error); return; }
+  if (!r.ok) return toast("失败：" + j.error, "err");
+  toast((decision === "approve" ? "已批准" : "已驳回") + " · 落链 seq " + j.seq, "ok");
   await getState(); if (current === channel) await loadMessages();
 }
 
 async function selectChannel(name) {
-  current = name;
+  current = name; prevMax = 0; atBottom = true;
   renderChannels();
   await loadMessages();
-  const c = await (await fetch('/api/claims?channel=' + encodeURIComponent(name))).json();
-  const box = $('claims'); box.replaceChildren();
-  if (!c.active.length) box.append(el('div', 'empty', '无'));
-  for (const cl of c.active) {
-    const d = el('div', 'card');
-    const head = el('div', 'row'); head.append(el('span', 'from', cl.from), el('span', 'ts', '到期 ' + fmt(cl.ts + cl.payload.leaseMs)));
-    d.append(head, el('div', 'sub', cl.payload.paths.join(', ') + '\n' + (cl.payload.intent || '')));
-    box.append(d);
+  await loadClaims();
+}
+
+async function loadClaims() {
+  if (!current) return;
+  claims = (await (await fetch("/api/claims?channel=" + encodeURIComponent(current))).json()).active;
+  renderClaims();
+}
+
+function renderClaims() {
+  const box = $("claims"); box.replaceChildren();
+  if (!claims.length) { const e = el("div", "empty", "无有效租约"); e.style.padding = "22px 12px"; box.append(e); return; }
+  const now = Date.now();
+  for (const c of claims) {
+    const card = el("div", "claim");
+    const r1 = el("div", "row1"); r1.append(avatarOf(c.from), el("span", "paths", c.payload.paths.join(", ")));
+    card.append(r1, el("div", "intent", c.payload.intent || ""));
+    const total = c.payload.leaseMs, left = Math.max(0, c.ts + total - now);
+    const bar = el("div", "bar"); const i = el("i"); i.style.width = (100 * left / total) + "%";
+    bar.append(i);
+    card.append(bar, el("div", "left", "剩余 " + Math.max(0, Math.round(left / 60000)) + " 分钟"));
+    box.append(card);
   }
 }
 
 async function loadMessages() {
   if (!current) return;
-  const ch = S.channels.find(c => c.name === current);
-  marksBySeq = {};
-  if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
-  const data = await (await fetch('/api/messages?channel=' + encodeURIComponent(current))).json();
-  const box = $('stream'); box.replaceChildren();
-  if (!data.messages.length) box.append(el('div', 'empty', '（空通道）'));
-  for (const m of data.messages) box.append(renderMsg(m));
-  box.scrollTop = box.scrollHeight;
+  const box = $("stream");
+  const keepScroll = box.scrollTop;
+  const data = await (await fetch("/api/messages?channel=" + encodeURIComponent(current))).json();
+  messages = data.messages;
+  renderStream();
+  if (!atBottom) box.scrollTop = keepScroll;
 }
 
-function renderMsg(m) {
-  const d = el('div', 'msg');
-  const row = el('div', 'row');
-  row.append(el('span', 'seq', '#' + m.seq), el('span', 'act ' + m.act, m.act + (m.op ? ':' + m.op : '')), el('span', 'from', m.from), el('span', 'ts', fmt(m.ts)));
-  for (const mk of marksBySeq[m.seq] || []) row.append(el('span', 'badge ' + mk.mark, mk.mark));
-  d.append(row);
-  if (m.re) d.append(el('div', 'sub', 're → ' + m.re.slice(0, 8)));
-  const text = m.payload && m.payload.text;
-  if (text) d.append(el('div', 'text', text));
+function visible(m) {
+  if (actFilter !== "*" && m.act !== actFilter) return false;
+  if (q) { const s = (JSON.stringify(m) || "").toLowerCase(); if (!s.includes(q.toLowerCase())) return false; }
+  return true;
+}
+
+function renderStream() {
+  const box = $("stream"); box.replaceChildren();
+  if (!current) { box.append(emptyBox("← 选一个通道开始")); return; }
+  const shown = messages.filter(visible);
+  if (!shown.length) { box.append(emptyBox(messages.length ? "没有匹配的消息" : "空通道")); renderChips(); return; }
+  const maxSeq = Math.max.apply(null, messages.map(m => m.seq));
+  for (const m of shown) box.append(renderMsg(m, m.seq > prevMax && prevMax > 0 && shown === messages));
+  prevMax = maxSeq;
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  renderChips();
+}
+
+function emptyBox(t) { const e = el("div", "empty"); e.append(el("div", "big", "◦"), el("div", "", t)); return e; }
+
+function renderChips() {
+  const acts = Array.from(new Set(messages.map(m => m.act)));
+  const box = $("chips"); box.replaceChildren();
+  for (const a of acts) {
+    const b = el("button", "chip" + (actFilter === a ? " on" : ""), a);
+    b.onclick = () => { actFilter = actFilter === a ? "*" : a; renderStream(); };
+    box.append(b);
+  }
+  $("chip-all").classList.toggle("on", actFilter === "*");
+}
+
+function renderMsg(m, isNew) {
+  const card = el("div", "msg" + (isNew ? " new" : ""));
+  const baseCol = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
+  card.style.borderLeftColor = baseCol;
+  const head = el("div", "m-head");
+  const from = el("span", "m-from"); from.append(avatarOf(m.from), el("span", "", m.from));
+  const act = el("span", "m-act", m.act + (m.op ? ":" + m.op : ""));
+  act.style.color = baseCol;
+  act.style.background = baseCol + "1f";
+  act.style.border = "1px solid " + baseCol + "66";
+  head.append(from, act, el("span", "m-seq", "#" + m.seq));
+  for (const mk of marksBySeq[m.seq] || []) head.append(el("span", "badge " + mk.mark, mk.mark));
+  const ts = el("span", "m-ts", rel(m.ts)); ts.title = full(m.ts);
+  head.append(ts);
+  card.append(head);
+  if (m.payload && m.payload.text) card.append(el("div", "m-text", m.payload.text));
+  if (m.re) {
+    const s = el("div", "m-sub");
+    s.append(el("span", "", "re → "), el("code", "", String(m.re).slice(0, 8)));
+    card.append(s);
+  }
   const arts = (m.payload && m.payload.artifacts) || [];
-  if (arts.length) d.append(el('div', 'sub', 'artifacts: ' + arts.join(', ')));
   const ev = m.evidence || [];
-  if (ev.length) d.append(el('div', 'sub', 'evidence: ' + ev.map(e => e.kind + ' ' + (e.ref || '')).join(' | ')));
-  if (m.payload && m.payload.paths) d.append(el('div', 'sub', 'paths: ' + m.payload.paths.join(', ')));
-  return d;
+  const paths = m.payload && m.payload.paths;
+  if (arts.length || ev.length || paths) {
+    const det = el("details", "m-more");
+    det.append(el("summary", "", "细节"));
+    const body = el("div", "body");
+    if (paths) body.append(el("div", "", "paths: " + paths.join(", ")));
+    for (const a of arts) body.append(el("div", "", "artifact: " + a));
+    for (const e of ev) body.append(el("div", "", "evidence: " + e.kind + " " + (e.ref || "") + " " + (e.value || "") +
+      (e.repro ? "\n  repro: " + e.repro.cmd + " @ " + e.repro.cwd : "")));
+    body.append(el("div", "", "id: " + m.id));
+    det.append(body); card.append(det);
+  }
+  return card;
 }
 
-// SSE：只收地址，正文一律经 /api/messages 读原文（不摘要、不转述）
+$("stream").addEventListener("scroll", () => {
+  const b = $("stream");
+  atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+  $("jump").style.display = atBottom ? "none" : "block";
+});
+$("jump").onclick = () => { atBottom = true; $("stream").scrollTop = $("stream").scrollHeight; $("jump").style.display = "none"; };
+
+let qt = null;
+$("q").addEventListener("input", (e) => {
+  clearTimeout(qt);
+  qt = setTimeout(() => { q = e.target.value.trim(); renderStream(); }, 120);
+});
+$("chip-all").onclick = () => { actFilter = "*"; renderStream(); };
+
 function connect() {
-  const es = new EventSource('/api/events');
-  es.addEventListener('hello', () => { $('live').textContent = '· 已连接（事件驱动）'; $('live').className = 'on'; });
-  es.addEventListener('message', async () => {
+  const es = new EventSource("/api/events");
+  es.addEventListener("hello", () => { $("live").classList.add("on"); $("live-t").textContent = "已连接"; });
+  es.addEventListener("message", async (ev) => {
+    let chName = "";
+    try { chName = JSON.parse(ev.data).channel || ""; } catch { /* ignore */ }
     await getState();
-    if (current) await loadMessages();
+    if (current && chName === current) { await loadMessages(); await loadClaims(); }
+    else if (chName && chName !== current) {
+      const ch = S.channels.find(c => c.name === chName);
+      toast(chName + " · " + (ch ? ch.count : "?") + " 条新动态", "");
+    }
   });
-  es.onerror = () => { $('live').textContent = '· 重连中'; $('live').className = ''; };
+  es.onerror = () => { $("live").classList.remove("on"); $("live-t").textContent = "重连中…"; };
 }
 
-getState().then(() => { const first = S.channels.find(c => c.ok) || S.channels[0]; if (first) selectChannel(first.name); });
+setInterval(() => { if (messages.length) renderStream(); }, 30000);
+setInterval(() => { if (claims.length) renderClaims(); }, 10000);
+
+getState().then(() => {
+  const first = S.channels.find(c => c.ok) || S.channels[0];
+  if (first) selectChannel(first.name);
+});
 connect();
 </script>
 </body>
