@@ -48,6 +48,29 @@ if (canReplay) {
   } catch (e) { console.error('config replay failed:', e.message); }
 }
 
+// 重放不能只在「启动」和「自己收到 POST」时发生。
+// 2026-11-24 实测的洞：人从别处（CLI / 另一宿主）直接发 approve，控制台没参与那次决定，
+// 于是两条 loom-p1 提案都已批准、通道却一直没建出来——「批了但没落地」静默停在那儿。
+// 所以盯 channels/ 目录：只要 -decision 通道有新行（可能是 approve），就去重放一次（幂等，重复跑无副作用）。
+let replayTimer = null;
+function scheduleReplay(reason) {
+  if (!canReplay || replayTimer) return;
+  replayTimer = setTimeout(() => {
+    replayTimer = null;
+    try {
+      const r = applyConfig(ROOT);
+      if (r.createdChannels.length || r.changedCards.length) console.log('config replay (' + reason + '):', JSON.stringify(r));
+    } catch (e) { console.error('config replay failed (' + reason + '):', e.message); }
+  }, 150);
+}
+try {
+  const chDir = path.join(ROOT, 'channels');
+  fs.watch(chDir, (ev, filename) => {
+    if (!filename) return scheduleReplay('watch-unnamed');
+    if (filename.endsWith('-decision.jsonl')) scheduleReplay('approve-arrived');
+  });
+} catch (e) { console.error('replay watch failed:', e.message); }
+
 function state() {
   const cards = loadCards(ROOT);
   const channels = listChannels(ROOT).map(name => {
