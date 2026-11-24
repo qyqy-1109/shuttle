@@ -54,6 +54,8 @@ test('config replay: create-channel gated by approve, idempotent, join/leave', (
   const r = applyConfig(root);
   assert.ok(r.createdChannels.includes('team1'));
   assert.ok(fs.existsSync(path.join(root, 'channels', 'team1.jsonl')));
+  assert.ok(r.createdChannels.includes('team1-decision')); // 自动配对决策通道
+  assert.ok(fs.existsSync(path.join(root, 'channels', 'team1-decision.jsonl')));
   assert.ok(loadCards(root)['a@t'].channels.includes('team1'));
   // 幂等：再跑一次零变化、版本不动
   const ver = loadCards(root)['a@t'].cardVersion;

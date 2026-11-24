@@ -102,6 +102,9 @@ export function deriveConfig(root) {
       if (op.kind === 'create-channel') {
         if (typeof op.name !== 'string' || !CHAN_RE.test(op.name)) continue;
         channelSet.add(op.name);
+        // 决策通道是命名约定（<name>-decision），建主通道时自动配对空决策通道
+        // （DSH seq 227：loom-p1「+ 自动带 loom-p1-decision」是提案前提）
+        channelSet.add(op.name + '-decision');
         appliedOps++;
         for (const id of op.members || []) if (membership[id]) membership[id].add(op.name);
       } else if (op.kind === 'join' || op.kind === 'leave') {
