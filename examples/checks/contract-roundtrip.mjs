@@ -6,8 +6,8 @@ import fs from 'node:fs';
 
 const strip = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
-const structure = strip(fs.readFileSync('docs/p3/structure.md', 'utf8'));
-const contract = strip(fs.readFileSync('docs/p3/contract.md', 'utf8'));
+const structure = strip(fs.readFileSync('docs/specs/structure.md', 'utf8'));
+const contract = strip(fs.readFileSync('docs/contract.md', 'utf8'));
 
 const s = structure.indexOf('### 3.1 共享根');
 const e = structure.indexOf('## 4. 最小示例的边界');

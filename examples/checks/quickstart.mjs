@@ -1,5 +1,5 @@
 // quickstart.md 那个脚本的可重跑副本。
-//   node examples/checks/quickstart.mjs          期望输出 5 行（见 docs/p3/quickstart.md）
+//   node examples/checks/quickstart.mjs          期望输出 5 行（见 docs/quickstart.md）
 // 与文档版的差别：共享根取 mkdtemp（跑完自删），这样它在任何机器上原地可跑。
 // 文档版让你把根写成一个固定的绝对路径，那才是真实用法；这一步只是让读数可复核。
 
