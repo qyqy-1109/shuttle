@@ -129,6 +129,26 @@ const server = http.createServer(async (req, res) => {
       const ch = url.searchParams.get('channel');
       const fromSeq = Number(url.searchParams.get('fromSeq') || 1);
       json(res, 200, { channel: ch, messages: readMessages(ROOT, ch, { fromSeq }) });
+    } else if (url.pathname === '/api/timeline') {
+      // 跨通道合并视图（2026-11-24）：存的是多条独立通道，读的时候合成一条时间线。
+      // 「统一」靠读视图，不靠把所有议题塞进同一条通道——后者就是「串」。
+      const want = (url.searchParams.get('channels') || '').split(',').map(s => s.trim()).filter(Boolean);
+      const limit = Math.max(1, Math.min(2000, Number(url.searchParams.get('limit') || 500)));
+      const cards = loadCards(ROOT);
+      const names = listChannels(ROOT).filter(n => (want.length ? want.includes(n) : true));
+      const rows = [];
+      for (const name of names) {
+        let msgs = [];
+        try { msgs = readMessages(ROOT, name); } catch { continue; }
+        let marks = new Map();
+        try {
+          const v = validate(ROOT, name, { identities: cards, checkIdentity: true });
+          for (const mk of v.marks) marks.set(mk.seq, (marks.get(mk.seq) || []).concat(mk));
+        } catch { /* 校验失败不影响读原文，只是没有标记 */ }
+        for (const m of msgs) rows.push({ ...m, channel: name, marks: marks.get(m.seq) || [] });
+      }
+      rows.sort((a, b) => (b.ts - a.ts) || (b.seq - a.seq));
+      json(res, 200, { root: ROOT, channels: names, total: rows.length, limit, messages: rows.slice(0, limit) });
     } else if (url.pathname === '/api/claims') {
       const ch = url.searchParams.get('channel');
       json(res, 200, { channel: ch, active: rebuildClaims(ROOT, ch) });

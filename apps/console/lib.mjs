@@ -66,6 +66,18 @@ export function checkConfigPropose(root, body, applicant) {
       if (!myChannels.has(op.via)) return `申请人不是 via(${op.via}) 的成员，不能借它发提案`;
       if (!Array.isArray(op.members)) return 'members 必须是数组';
       for (const id of op.members) if (!cards[id]) return `成员卡不存在：${id}`;
+      // workdir（2026-11-24）：把「这条通道属于哪个工作区」写成物理绑定 <workdir>/.shuttle-channel，
+      // 而不是靠人去每个仓库根手写一个文件。校验三件事：绝对路径、目录存在、没被别的通道占用。
+      if (op.workdir !== undefined) {
+        if (typeof op.workdir !== 'string' || !path.isAbsolute(op.workdir)) return `workdir 必须是绝对路径：${op.workdir}`;
+        let st;
+        try { st = fs.statSync(op.workdir); } catch { return `workdir 不存在：${op.workdir}`; }
+        if (!st.isDirectory()) return `workdir 不是目录：${op.workdir}`;
+        try {
+          const cur = fs.readFileSync(path.join(op.workdir, '.shuttle-channel'), 'utf8').trim();
+          if (cur && cur !== op.name) return `workdir ${op.workdir} 已绑定到通道 ${cur}，要换管线得先改那边的绑定`;
+        } catch { /* 没绑过：可以绑 */ }
+      }
     } else if (op.kind === 'join' || op.kind === 'leave') {
       if (typeof op.channel !== 'string' || !CHAN_RE.test(op.channel)) return 'channel 名无效';
       if (!cards[op.card]) return `卡片不存在：${op.card}`;
@@ -96,6 +108,9 @@ export function deriveConfig(root) {
   }
   proposals.sort((a, b) => a.seq - b.seq);
   let appliedOps = 0;
+  // 通道 → 工作区绑定（create-channel 的 workdir）。第一条生效，后来的同通道不同 workdir 记冲突不覆盖。
+  const bindings = new Map();
+  const bindingConflicts = [];
   for (const p of proposals) {
     for (const op of p.ops) {
       if (!op || typeof op !== 'object') continue;
@@ -107,6 +122,12 @@ export function deriveConfig(root) {
         channelSet.add(op.name + '-decision');
         appliedOps++;
         for (const id of op.members || []) if (membership[id]) membership[id].add(op.name);
+        if (typeof op.workdir === 'string' && op.workdir) {
+          if (!bindings.has(op.name)) bindings.set(op.name, op.workdir);
+          else if (bindings.get(op.name) !== op.workdir) {
+            bindingConflicts.push({ channel: op.name, kept: bindings.get(op.name), ignored: op.workdir });
+          }
+        }
       } else if (op.kind === 'join' || op.kind === 'leave') {
         if (typeof op.channel !== 'string' || !membership[op.card]) continue;
         if (op.kind === 'join') membership[op.card].add(op.channel);
@@ -115,12 +136,13 @@ export function deriveConfig(root) {
       }
     }
   }
-  return { cards, membership, channelSet, appliedOps };
+  return { cards, membership, channelSet, appliedOps, bindings, bindingConflicts };
 }
 
-// 把派生结果落地（幂等）：缺的通道建空文件；成员变化的卡片写回并 cardVersion+1
+// 把派生结果落地（幂等）：缺的通道建空文件；成员变化的卡片写回并 cardVersion+1；
+// 有 workdir 的通道写 <workdir>/.shuttle-channel（只写不覆盖别人的绑定）。
 export function applyConfig(root) {
-  const { cards, membership, channelSet } = deriveConfig(root);
+  const { cards, membership, channelSet, bindings, bindingConflicts } = deriveConfig(root);
   const createdChannels = [];
   for (const name of Array.from(channelSet)) {
     const f = path.join(root, 'channels', name + '.jsonl');
@@ -130,6 +152,31 @@ export function applyConfig(root) {
       createdChannels.push(name);
     }
   }
+
+  // 工作区绑定：目标目录可能不在本仓库里，所以每一步都要能被单独拒绝并说清原因，绝不覆盖别人的绑定。
+  const boundWorkspaces = [];
+  const bindingSkipped = [];
+  for (const [name, workdir] of bindings) {
+    const file = path.join(workdir, '.shuttle-channel');
+    const want = name + '\n';
+    try {
+      if (!fs.statSync(workdir).isDirectory()) { bindingSkipped.push({ channel: name, workdir, reason: 'not-a-directory' }); continue; }
+      let cur = null;
+      try { cur = fs.readFileSync(file, 'utf8'); } catch { /* 还没绑过 */ }
+      if (cur === want) continue;                                  // 已绑对：幂等
+      if (cur && cur.trim() && cur.trim() !== name) {
+        bindingSkipped.push({ channel: name, workdir, reason: 'bound-to-other', boundTo: cur.trim() });
+        continue;
+      }
+      const tmp = file + '.tmp-' + process.pid;
+      fs.writeFileSync(tmp, want, 'utf8');
+      fs.renameSync(tmp, file);                                    // 同目录 rename：读者看不到半截
+      boundWorkspaces.push({ channel: name, workdir });
+    } catch (e) {
+      bindingSkipped.push({ channel: name, workdir, reason: String((e && e.message) || e) });
+    }
+  }
+
   const changedCards = [];
   for (const [id, set] of Object.entries(membership)) {
     const cur = cards[id];
@@ -141,5 +188,5 @@ export function applyConfig(root) {
       changedCards.push(id);
     }
   }
-  return { createdChannels, changedCards };
+  return { createdChannels, changedCards, boundWorkspaces, bindingSkipped, bindingConflicts };
 }

@@ -101,6 +101,91 @@ test('config propose validation', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('workdir 校验：绝对路径、目录存在、没被别的通道占用', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-wd-')));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
+  saveCard(root, { id: 'a@t', name: 'a', host: 't', channels: ['x'] });
+  saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human', channels: ['x'] });
+  send(root, 'x', { from: 'a@t', act: 'status', payload: { text: 'materialize x' } });
+  const ch = 'x-decision';
+  const op = (workdir) => ({ channel: ch, ops: [{ kind: 'create-channel', name: 'team9', members: ['a@t'], via: 'x', workdir }] });
+
+  assert.match(checkConfigPropose(root, op('relative/path'), 'yu@local'), /绝对路径/);
+  assert.match(checkConfigPropose(root, op(path.join(work, 'nope')), 'yu@local'), /不存在/);
+  fs.writeFileSync(path.join(work, '.shuttle-channel'), 'other-channel\n', 'utf8');
+  assert.match(checkConfigPropose(root, op(work), 'yu@local'), /已绑定到通道 other-channel/);
+  fs.rmSync(path.join(work, '.shuttle-channel'), { force: true });
+  assert.equal(checkConfigPropose(root, op(work), 'yu@local'), null, '干净的目录可以绑');
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('重放写工作区绑定：幂等，且绝不覆盖别人的绑定', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-bind-')));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
+  saveCard(root, { id: 'a@t', name: 'a', host: 't' });
+  saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human' });
+  send(root, 'x', { from: 'a@t', act: 'status', payload: { text: 'materialize x' } });
+  send(root, 'x', { from: 'yu@local', act: 'status', payload: { text: 'human in x' } });
+  const p = send(root, 'x-decision', { from: 'yu@local', act: 'propose', requiresHuman: true,
+    payload: { acceptance: 'binding ok', ops: [{ kind: 'create-channel', name: 'team9', members: ['a@t'], via: 'x', workdir: work }] } });
+  send(root, 'x-decision', { from: 'yu@local', act: 'approve', requiresHuman: true, re: p.id, payload: { text: 'ok' } });
+
+  const r1 = applyConfig(root);
+  assert.deepEqual(r1.boundWorkspaces, [{ channel: 'team9', workdir: work }]);
+  const file = path.join(work, '.shuttle-channel');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'team9\n');
+
+  const r2 = applyConfig(root);
+  assert.deepEqual(r2.boundWorkspaces, [], '已绑对就不该再写（幂等）');
+
+  // 别人把绑定改成另一条通道 → 重放跳过并报冲突，文件原样
+  fs.writeFileSync(file, 'someone-else\n', 'utf8');
+  const r3 = applyConfig(root);
+  assert.deepEqual(r3.boundWorkspaces, []);
+  assert.equal(r3.bindingSkipped[0].reason, 'bound-to-other');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'someone-else\n', '不许覆盖别人的绑定');
+
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('/api/timeline 跨通道合并：按时间倒序、带 channel、可过滤、可截断', async () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'console-tl-')));
+  saveCard(root, { id: 'a@t', name: 'a', host: 't' });
+  saveCard(root, { id: 'b@t', name: 'b', host: 't' });
+  // 两条通道交替写，时间戳由 send 自己给；只验排序与字段，不验具体毫秒
+  send(root, 'c1', { from: 'a@t', act: 'status', payload: { text: 'c1-1' } });
+  send(root, 'c2', { from: 'b@t', act: 'status', payload: { text: 'c2-1' } });
+  send(root, 'c1', { from: 'a@t', act: 'status', payload: { text: 'c1-2' } });
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const child = fork(path.join(here, '..', 'server.mjs'), ['--root', root, '--port', String(port)], { stdio: 'pipe', execArgv: [] });
+  await new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error('server start timeout')), 5000);
+    child.stdout.on('data', (d) => { if (String(d).includes('shuttle console')) { clearTimeout(t); res(); } });
+    child.on('exit', (c) => { clearTimeout(t); rej(new Error('server exited ' + c)); });
+  });
+  try {
+    const base = 'http://127.0.0.1:' + port;
+    const all = await (await fetch(base + '/api/timeline')).json();
+    assert.equal(all.total, 3);
+    assert.deepEqual(new Set(all.messages.map(m => m.channel)), new Set(['c1', 'c2']));
+    const ts = all.messages.map(m => m.ts);
+    assert.deepEqual(ts, [...ts].sort((x, y) => y - x), '必须按时间倒序');
+    assert.equal(all.messages.at(-1).payload.text, 'c1-1', '最早的排最后');
+
+    const only = await (await fetch(base + '/api/timeline?channels=c2')).json();
+    assert.deepEqual(only.messages.map(m => m.payload.text), ['c2-1']);
+
+    const one = await (await fetch(base + '/api/timeline?limit=1')).json();
+    assert.equal(one.messages.length, 1);
+    assert.equal(one.total, 3, 'total 报总数，limit 只截断返回');
+  } finally {
+    child.kill();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('server end-to-end: state → decide → audit clean → resolved', async () => {
   const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'console-e2e-')));
   saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human' });
