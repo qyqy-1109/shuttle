@@ -47,23 +47,29 @@ export function checkDecide(root, body, human) {
  */
 const CHAN_RE = /^[a-z0-9_-]+$/;
 
-export function checkConfigPropose(root, body) {
+// applicant = 提案人身份 id（console 场景是 yu@local）；检查他是否是目标通道成员（DSH seq 211 §1）
+export function checkConfigPropose(root, body, applicant) {
   if (!body || typeof body !== 'object') return '请求体无效';
   const { channel, ops } = body;
   if (!isDecisionChannel(channel)) return 'config 提案只允许发进 *-decision 通道';
   if (!Array.isArray(ops) || ops.length === 0) return 'ops 必须是非空数组';
   const cards = loadCards(root);
+  const me = applicant && cards[applicant];
+  if (!me) return `申请人 ${applicant || '(空)'} 没有卡片，无法证明成员身份`;
+  const myChannels = new Set(me.channels || []);
   const chans = new Set(listChannels(root));
   for (const op of ops) {
     if (!op || typeof op !== 'object') return 'op 形状无效';
     if (op.kind === 'create-channel') {
       if (typeof op.name !== 'string' || !CHAN_RE.test(op.name)) return '通道名只允许 [a-z0-9_-]';
       if (typeof op.via !== 'string' || !chans.has(op.via)) return 'via 必须是已存在的通道（申请人已参与）';
+      if (!myChannels.has(op.via)) return `申请人不是 via(${op.via}) 的成员，不能借它发提案`;
       if (!Array.isArray(op.members)) return 'members 必须是数组';
       for (const id of op.members) if (!cards[id]) return `成员卡不存在：${id}`;
     } else if (op.kind === 'join' || op.kind === 'leave') {
       if (typeof op.channel !== 'string' || !CHAN_RE.test(op.channel)) return 'channel 名无效';
       if (!cards[op.card]) return `卡片不存在：${op.card}`;
+      if (!myChannels.has(op.channel)) return `申请人不是 ${op.channel} 的成员，不能改它的成员表`;
     } else {
       return `未知 op：${op.kind}`;
     }

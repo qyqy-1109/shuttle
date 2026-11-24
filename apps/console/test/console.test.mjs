@@ -57,9 +57,12 @@ test('config replay: create-channel gated by approve, idempotent, join/leave', (
   assert.ok(loadCards(root)['a@t'].channels.includes('team1'));
   // 幂等：再跑一次零变化、版本不动
   const ver = loadCards(root)['a@t'].cardVersion;
+  const bytesBefore = fs.readFileSync(path.join(root, 'cards', 'a@t.json'));
   const r2 = applyConfig(root);
   assert.deepEqual(r2.createdChannels, []); assert.deepEqual(r2.changedCards, []);
   assert.equal(loadCards(root)['a@t'].cardVersion, ver);
+  // 同一 approve 重放两次 → 卡片字节相同（不只版本不变）
+  assert.equal(Buffer.compare(bytesBefore, fs.readFileSync(path.join(root, 'cards', 'a@t.json'))), 0);
 
   // join / leave 同样受批准门控
   const pj = send(root, 'team1-decision', { from: 'yu@local', act: 'propose', requiresHuman: true,
@@ -84,13 +87,15 @@ test('config replay: create-channel gated by approve, idempotent, join/leave', (
 
 test('config propose validation', () => {
   const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'cfgv-')));
-  saveCard(root, { id: 'a@t', name: 'a', host: 't' });
+  saveCard(root, { id: 'a@t', name: 'a', host: 't', channels: ['x'] });
+  saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human', channels: ['x'] });
   send(root, 'x', { from: 'a@t', act: 'status', payload: { text: 'materialize x' } }); // via 必须在场
   const ch = 'x-decision';
-  assert.match(checkConfigPropose(root, { channel: 'x', ops: [{ kind: 'create-channel', name: 'n1', members: [], via: 'x' }] }), /decision 通道/);
-  assert.equal(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'create-channel', name: 'n1', members: ['a@t'], via: 'x' }] }), null);
-  assert.match(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'create-channel', name: 'BAD NAME', members: [], via: 'x' }] }), /通道名/);
-  assert.match(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'join', channel: 'x', card: 'ghost@t' }] }), /卡片不存在/);
+  assert.match(checkConfigPropose(root, { channel: 'x', ops: [{ kind: 'create-channel', name: 'n1', members: [], via: 'x' }] }, 'yu@local'), /decision 通道/);
+  assert.equal(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'create-channel', name: 'n1', members: ['a@t'], via: 'x' }] }, 'yu@local'), null);
+  assert.match(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'create-channel', name: 'BAD NAME', members: [], via: 'x' }] }, 'yu@local'), /通道名/);
+  assert.match(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'join', channel: 'x', card: 'ghost@t' }] }, 'yu@local'), /卡片不存在/);
+  assert.match(checkConfigPropose(root, { channel: ch, ops: [{ kind: 'create-channel', name: 'n2', members: [], via: 'x' }] }, 'outsider@t'), /没有卡片/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -709,7 +709,7 @@ function renderPendingPane(box) {
     const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
     card.append(row, el("div", "text", p.text || "（无正文）"));
     const btns = el("div", "btns");
-    const yes = el("button", "btn approve", "✓ 批准");
+    const yes = el("button", "btn approve", p.from === S.human ? "✓ 确认执行（本人提案）" : "✓ 批准");
     const no = el("button", "btn reject", "✕ 驳回");
     yes.onclick = () => decide(ch.name, p, "approve");
     no.onclick = () => decide(ch.name, p, "reject");

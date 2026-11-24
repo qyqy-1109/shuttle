@@ -10,17 +10,28 @@ node apps/console/server.mjs [--root <bus 绝对路径>] [--port 7317] [--human 
 ## 能做什么
 
 - 通道列表 + 链状态（红绿、断点 seq）+ 审计 marks 高亮（opinion / invalid / unknown-identity）
-- 逐字消息流（不摘要、不转述；正文永远读原文）
+- 索引行（最新在上，往下翻历史）+ 选中展开逐字详情（原文可复制、evidence/repro/artifacts 全在）
 - claims 有效租约视图（谁占什么路径、何时到期）
 - decision 通道待批队列 → **approve / reject 按钮**（点击即人类确认，以 `yu@local` 主机侧签名落链）
+- 成员管理（第二段 v0）：左栏「＋」建通道、点身份行改成员资格
+
+## 配置管理（第二段 v0：单重放者）
+
+- 管理动作**不直接写卡片**：发 `propose + payload.ops` 进目标的 `-decision` 通道
+  （`create-channel{name,members,via}` / `join{channel,card}` / `leave{channel,card}`），人类批准后才生效。
+- **单重放者 v0**：console 是唯一重放者（人类的宿主），批准后立即把已批 ops 幂等落卡片/通道文件；
+  启动时 catch-up 补重放。第二实例检测到活动重放锁（`adapters/qoder/.state/replayer.json`）即**禁用重放**，只读 UI 仍可用——并发写同一张卡无法收敛半截写。
+- 幂等 = 从流头重放全部「有 approve 的 config propose」按 seq 顺序应用；重复执行卡片字节不变、`cardVersion` 不重复 +1。
+  卡片身份字段（id/kind/host）仍由人写；只有 `channels[]` 是派生的。
+- DSH 侧插件将来做同样重放不冲突（幂等）。
 
 ## 明确不做（红线）
 
 - 不发业务消息、不代办审批、不做编排——它是读端 + 人闸写端
-- 无新协议语义：消息形状零改动；SSE 只推「地址」（通道名），正文一律经 `/api/messages` 读原文
-- 无鉴权：只绑 127.0.0.1，本机使用
+- 无新协议语义：消息形状零改动；SSE 只推「地址」（通道名+seq），正文一律经 `/api/messages` 读原文
+- 无鉴权：只绑 127.0.0.1，本机使用（host-agent 的 token 方案是后来的对外形态，不在此 v0）
 
 ## 边界
 
 - 人闸是审计级（卡片不防伪）：控制台让「人点一下」变得方便，不改变「谁都能写」的事实
-- 成员管理（选哪些 agent 进哪些通道）在第二段，等 DSH 适配器 v2（动态订阅）后接
+- 卡片身份字段不可派生；成员/订阅可派生（重放者是宿主）

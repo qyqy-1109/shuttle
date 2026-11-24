@@ -21,11 +21,32 @@ const ROOT = path.resolve(opt('root', resolveRoot(here)));
 const PORT = Number(opt('port', 7317));
 const HUMAN = opt('human', 'yu@local');
 
-ensureRoot(ROOT);
+// 单重放者 v0（DSH seq 211）：第二实例拒绝重放（只读 UI 仍可用）；并发写同一张卡幂等收敛不了半截写
+const REPLAY_LOCK = path.join(here, '..', '..', 'adapters', 'qoder', '.state', 'replayer.json');
+function pidAlive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+let canReplay = true;
 try {
-  const r = applyConfig(ROOT); // 启动补重放（catch-up）
-  if (r.createdChannels.length || r.changedCards.length) console.log('config replay:', JSON.stringify(r));
-} catch (e) { console.error('config replay failed:', e.message); }
+  fs.mkdirSync(path.dirname(REPLAY_LOCK), { recursive: true });
+  const old = JSON.parse(fs.readFileSync(REPLAY_LOCK, 'utf8'));
+  if (old.pid && old.pid !== process.pid && pidAlive(old.pid)) {
+    canReplay = false;
+    console.log('replay disabled: another replayer active (pid ' + old.pid + ')');
+  }
+} catch { /* 无锁或坏锁：本实例取得 */ }
+if (canReplay) {
+  try { fs.writeFileSync(REPLAY_LOCK, JSON.stringify({ pid: process.pid, port: PORT, startedAt: Date.now() })); } catch {}
+}
+process.on('exit', () => {
+  try { const cur = JSON.parse(fs.readFileSync(REPLAY_LOCK, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(REPLAY_LOCK); } catch {}
+});
+
+ensureRoot(ROOT);
+if (canReplay) {
+  try {
+    const r = applyConfig(ROOT); // 启动补重放（catch-up）
+    if (r.createdChannels.length || r.changedCards.length) console.log('config replay:', JSON.stringify(r));
+  } catch (e) { console.error('config replay failed:', e.message); }
+}
 
 function state() {
   const cards = loadCards(ROOT);
@@ -99,13 +120,15 @@ const server = http.createServer(async (req, res) => {
         requiresHuman: true,
         payload: { text: body.text || (body.decision === 'approve' ? '同意' : '不同意'), artifacts: [] },
       });
-      // v0：console 是首个重放者（人类的宿主）——批准后立即把已批 config ops 幂等落卡片
+      // v0 单重放者：非持锁实例只做提案/批准，不落卡片
       let replay = null;
-      try { replay = applyConfig(ROOT); } catch (e) { console.error('replay failed:', e.message); }
+      if (canReplay) {
+        try { replay = applyConfig(ROOT); } catch (e) { console.error('replay failed:', e.message); }
+      } else replay = { skipped: 'another replayer active' };
       json(res, 200, { ok: true, seq: msg.seq, id: msg.id, replay });
     } else if (url.pathname === '/api/config' && req.method === 'POST') {
       const body = await readBody(req);
-      const err = checkConfigPropose(ROOT, body);
+      const err = checkConfigPropose(ROOT, body, HUMAN);
       if (err) return json(res, 400, { error: err });
       const msg = send(ROOT, body.channel, {
         from: HUMAN,
