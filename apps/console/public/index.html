@@ -446,6 +446,7 @@ async function postConfig(channel, ops) {
   return true;
 }
 $("btn-new-ch").onclick = () => {
+  if (viewMode === "all") return toast("聚合视图只读 —— 请切到对应通道再建通道", "err"); // 入口自守（与 decide/postConfig 同款，不靠按钮隐藏）
   if (!current) return toast("先选一个通道", "err");
   const target = current + "-decision";
   if (!S.channels.some(c => c.name === target)) return toast("当前通道没有 " + target + "，config 提案无处投递", "err");
