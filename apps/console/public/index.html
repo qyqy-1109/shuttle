@@ -404,6 +404,7 @@ function actOnPending(kind) {
   decide(current, target, kind);
 }
 async function decide(channel, p, decision) {
+  if (viewMode === "all") { toast("聚合视图只读 —— 请切到对应通道再批准/驳回", "err"); return; } // 防鼠标路径绕过键盘守卫
   const ok = await confirmDlg(
     (decision === "approve" ? "批准" : "驳回") + " " + channel + " #" + p.seq,
     "以 " + S.human + "（人类）身份落链，回应 " + p.from + " 的提案：\n\n" + (p.text || "（无正文）") + "\n\n点击确认即视为本人批准/驳回。");
@@ -775,6 +776,13 @@ function sec(title, body) {
   return s;
 }
 function renderPendingPane(box) {
+  // 聚合视图：可见性照旧（自动开），但只读——按钮换成「去对应通道处理」，别给一个点不了的死胡同
+  if (viewMode === "all") {
+    const tip = el("div", "cfg-hint");
+    tip.textContent = "聚合视图只读 —— 点「去处理」切到对应通道再批准/驳回";
+    tip.style.marginBottom = "8px";
+    box.append(tip);
+  }
   let n = 0, curIdx = -1;
   for (const ch of S.channels) for (const p of ch.pending) {
     n++;
@@ -787,16 +795,24 @@ function renderPendingPane(box) {
     const row = el("div", "who"); row.append(avatarOf(p.from), el("span", "", p.from + " · " + rel(p.ts)));
     card.append(row, el("div", "text", p.text || "（无正文）"));
     const btns = el("div", "btns");
-    const yes = el("button", "btn approve", p.from === S.human ? "✓ 确认执行（本人提案）" : "✓ 批准");
-    const no = el("button", "btn reject", "✕ 驳回");
-    yes.onclick = () => decide(ch.name, p, "approve");
-    no.onclick = () => decide(ch.name, p, "reject");
-    btns.append(yes, no); card.append(btns);
+    if (viewMode === "all") {
+      const go = el("button", "btn approve", "去 " + ch.name + " 处理 →");
+      go.onclick = () => selectChannel(ch.name);
+      btns.append(go);
+    } else {
+      const yes = el("button", "btn approve", p.from === S.human ? "✓ 确认执行（本人提案）" : "✓ 批准");
+      const no = el("button", "btn reject", "✕ 驳回");
+      yes.onclick = () => decide(ch.name, p, "approve");
+      no.onclick = () => decide(ch.name, p, "reject");
+      btns.append(yes, no);
+    }
+    card.append(btns);
     box.append(card);
   }
   if (!n) box.append(emptyBox("没有待批提案"));
 }
 function renderClaimsPane(box) {
+  if (viewMode === "all") { box.append(emptyBox("租约请在单通道视图查看")); return; }
   if (!claims.length) { box.append(emptyBox("当前通道无有效租约")); return; }
   const now = Date.now();
   for (const c of claims) {
