@@ -48,7 +48,38 @@ for (const file of files) {
   for (const m of text.matchAll(/docs\/p3[\w./-]*/g)) stale.push(`${rel}: ${m[0]}`);
 }
 
-// 3) 发布包该有的文件真的在（files 字段与文档树的一致性）
+// 3) 源码里的根相对路径字面量。
+// 2026-11-24 补的洞：只扫 markdown 会漏掉 .mjs 里写死的 'docs/...' 路径——
+// examples/checks/contract-roundtrip.mjs 当时还指着旧的 docs/p3/*，跑必崩，而链接检查是绿的。
+// 范围要窄：只认「出现在读盘/写入调用里」的字面量。测试里 `paths: ['src/a.js']` 那种是协议载荷，
+// 不是文件系统路径；历史消息草稿里的路径同样不该判断链。
+const CODE_DIRS = ['docs', 'src', 'apps', 'tools', 'adapters', 'examples', 'test', 'bin'];
+const codeFiles = [];
+(function walkCode(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) {
+      if (SKIP_DIRS.has(e.name) || e.name === '.state') continue;
+      walkCode(path.join(dir, e.name));
+    } else if (/\.(mjs|js)$/.test(e.name)) {
+      codeFiles.push(path.join(dir, e.name));
+    }
+  }
+})(ROOT);
+
+const CODE_LITERAL = new RegExp(
+  '(?:readFileSync|writeFileSync|readFileSync|existsSync|statSync|lstatSync|readdirSync|readFile|readdir|renameSync|copyFileSync)\\s*\\(\\s*' +
+  '[\'"`](' + CODE_DIRS.join('|') + ')((?:/[A-Za-z0-9_.@-]+)+\\.[A-Za-z0-9]+)[\'"`]', 'g',
+);
+for (const file of codeFiles) {
+  const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+  const text = fs.readFileSync(file, 'utf8');
+  for (const m of text.matchAll(CODE_LITERAL)) {
+    const lit = m[1] + m[2];
+    if (!fs.existsSync(path.join(ROOT, lit))) problems.push(`${rel} 里读/写的路径不存在：${lit}`);
+  }
+}
+
+// 4) 发布包该有的文件真的在（files 字段与文档树的一致性）
 const expect = [
   'README.md', 'LICENSE',
   'docs/quickstart.md', 'docs/concepts.md', 'docs/contract.md', 'docs/limits.md',
@@ -57,7 +88,7 @@ const expect = [
 ];
 for (const p of expect) if (!fs.existsSync(path.join(ROOT, p))) problems.push(`发布树缺文件：${p}`);
 
-console.log(`检查 ${files.length} 个 markdown 文件`);
+console.log(`检查 ${files.length} 个 markdown 文件、${codeFiles.length} 个源码文件的路径字面量`);
 if (stale.length) {
   console.log(`\n残留废弃路径 ${stale.length} 处：`);
   for (const s of stale) console.log('  ✘ ' + s);
