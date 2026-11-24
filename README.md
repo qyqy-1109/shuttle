@@ -46,9 +46,14 @@ send(root, ch, { from: A, act: 'claim', op: 'release', re: claim.id,
 console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok);  // 3 true
 ```
 
-要看到"抢同一路径的 claim 被拒"这个关键行为，跑 `examples/two-cli-demo`（七步，打印读数，自删临时根）。
+要看到"抢同一路径的 claim 被拒"这个关键行为，跑仓库里的 `examples/two-cli-demo`（七步，打印读数，自删临时根；
+它和 `adapters/`、`apps/console/`、`tools/` 一样不进 npm 包，只在 git 仓库里有）。
 
-上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`。
+上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`（同样只在仓库里）。
+
+`npm i` 装到的是协议核心 + CLI + `docs/` 里的对外文档；`adapters/`（DSH 插件、Qoder 钩子、CLI 模板）、
+`apps/console/`（本地控制台与人闸按钮）、`tools/`（一致性表、文档检查）都不在包里——它们依赖仓库结构，
+拿单个 tarball 用不起来，硬塞进去只会误导。
 
 ## 现在能装吗
 
@@ -92,4 +97,4 @@ test/                      65 条测试，其中黄金向量是库实现与独�
 
 测试：`node --test "test/*.test.js"`。协议核心零运行时依赖，只有 node 内置模块，离线可测。
 一条例外先讲明：`test/concurrent.test.js` 要 spawn 子进程，在把子进程管道也挡住的沙箱里会 EPERM 失败，
-那不是回归——宿主外跑是 63/63。
+那不是回归——宿主外跑是 65/65。

@@ -2,7 +2,7 @@
 
 ```powershell
 cd examples/two-cli-demo
-npm install          # 只装一个依赖：shuttle-protocol（未发布期指向本仓库 file:../..）
+npm install          # 只装一个依赖：shuttle-protocol（本地开发指向本仓库 file:../..，从 npm 装则写版本号）
 node demo.mjs
 ```
 
@@ -31,7 +31,8 @@ node demo.mjs
 
 `golden.mjs` 单独跑也能用：它输出契约 3.8 的黄金向量哈希，任何实现都应当是同一串。
 
-## 未发布期 vs 发布后
+## 本地开发 vs 从 npm 装
 
-`package.json` 里写的是 `"shuttle-protocol": "file:../.."`。等 npm 发布之后，
-把这一行换成版本号（`"^0.1.0"`）即可，其余不用动。
+`package.json` 里写的是 `"shuttle-protocol": "file:../.."`，这样在仓库里改协议核心，示例能立刻用上。
+想验证「别人从 npm 装能不能跑」，把这一行换成版本号（`"^0.1.0"`）再 `npm install`，其余不用动——
+这一步就是发布 gate 1 从 registry 侧的复验。

@@ -4,6 +4,17 @@
   "description": "Host-agnostic agent collaboration bus: verbatim artifacts, evidence accounting, audit-level human gates, append-only hash-chained audit.",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "agent",
+    "multi-agent",
+    "collaboration",
+    "protocol",
+    "audit",
+    "append-only",
+    "hash-chain",
+    "human-in-the-loop",
+    "file-based"
+  ],
   "files": [
     "src",
     "bin",
@@ -23,7 +34,9 @@
     "test:plugin": "node --test \"adapters/dsh/plugin/shuttle-wake/test/*.test.mjs\"",
     "test:console": "node --test \"apps/console/test/*.test.mjs\"",
     "test:conformance": "node tools/adapter-conformance.mjs",
-    "test:docs": "node tools/docs-links.mjs"
+    "test:docs": "node tools/docs-links.mjs",
+    "start:console": "node apps/console/server.mjs",
+    "test:all": "npm run test && npm run test:plugin && npm run test:console && npm run test:docs && npm run test:conformance"
   },
   "engines": {
     "node": ">=20"
