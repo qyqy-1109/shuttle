@@ -371,7 +371,15 @@ function renderIdentities() {
   for (const c of Object.values(S.cards)) {
     const row = el("div", "idrow" + (c.kind === "human" ? " human" : ""));
     row.append(avatarOf(c.id), el("span", "who", c.id), el("span", "kind", c.kind === "human" ? "人类" : c.host));
-    if (c.kind !== "human") { row.style.cursor = "pointer"; row.title = "编辑该 agent 的通道成员资格"; row.onclick = () => openMembership(c); }
+    if (c.kind !== "human") {
+      if (viewMode === "all") {
+        // 聚合只读：不给可点错觉（DSH seq 251 第三入口）
+        row.title = "聚合视图只读 —— 切到单通道再改成员";
+        row.style.opacity = ".75";
+      } else {
+        row.style.cursor = "pointer"; row.title = "编辑该 agent 的通道成员资格"; row.onclick = () => openMembership(c);
+      }
+    }
     box.append(row);
   }
 }
@@ -429,6 +437,7 @@ function openDialog(title, hint, render) {
   d.showModal();
 }
 async function postConfig(channel, ops) {
+  if (viewMode === "all") { toast("聚合视图只读 —— 请切到对应通道再提交配置提案", "err"); return false; } // 兜底：防任意调用点绕过
   const r = await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel, ops }) });
   const j = await r.json();
   if (!r.ok) { toast("提案失败：" + j.error, "err"); return false; }
