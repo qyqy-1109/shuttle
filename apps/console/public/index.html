@@ -129,7 +129,8 @@
   .r-badges { flex: none; display: flex; gap: 3px; }
   .r-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
             color: var(--text); font-size: 12.5px; }
-  .r-ts { flex: none; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
+  .r-ch { flex: none; font: 9.5px var(--mono); color: var(--cyan); border: 1px solid rgba(57,197,207,.35);
+          border-radius: 999px; padding: 0 6px; }
   .row.grouped .r-from, .row.grouped .r-act, .row.grouped .r-av { opacity: .45; }
   .row.grouped:hover .r-from, .row.grouped:hover .r-act { opacity: 1; }
   .daydiv { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 10.5px;
@@ -282,7 +283,10 @@
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let actFilter = "*", q = "", pinnedTop = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
+let lastAllAt = 0;
 let selSeq = null, railMode = null, pendingPulse = false, textExpanded = {};
+let viewMode = "channel", allMsgs = [], allTotal = 0;
+const chFilter = new Set();
 const PALETTE = ["#539bf5", "#3fb950", "#d29922", "#b083f0", "#f778ba", "#39c5cf", "#f0883e", "#a5d6ff"];
 const ACT_COLOR = { status: "#8b97a5", measure: "#539bf5", critique: "#d29922", claim: "#b083f0",
                     propose: "#3fb950", approve: "#3fb950", reject: "#f85149" };
@@ -294,6 +298,9 @@ const rel = (ts) => { const d = (Date.now() - ts) / 1000; if (d < 60) return "�
   if (d < 86400) return Math.floor(d / 3600) + " 小时前"; return new Date(ts).toLocaleDateString("zh-CN"); };
 const full = (ts) => new Date(ts).toLocaleString("zh-CN", { hour12: false });
 const oneLine = (t, n) => { const s = String(t || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; };
+// 行键（跨通道唯一）：channel#seq。单通道模式下 channel 取自 current
+const mk = (m) => (m.channel || current) + "#" + m.seq;
+const marksOf = (m) => (viewMode === "all" ? (m.marks || []) : (marksBySeq[m.seq] || []));
 
 function toast(msg, kind) {
   const t = el("div", "toast " + (kind || ""), msg);
@@ -335,6 +342,14 @@ async function getState() {
 
 function renderChannels() {
   const box = $("channels"); box.replaceChildren();
+  // 聚合视图入口（存储分、阅读合）：只读，建/批仍在单通道视图
+  const all = el("div", "channel" + (viewMode === "all" ? " active" : ""));
+  const agDot = el("span", "dot"); agDot.style.background = "var(--purple)";
+  all.append(agDot, el("span", "nm", "全部（聚合）"));
+  const agMeta = el("span", "meta"); agMeta.append(el("span", "pill", viewMode === "all" ? String(allTotal) : "∑"));
+  all.append(agMeta);
+  all.onclick = () => selectAll();
+  box.append(all);
   for (const ch of S.channels) {
     const row = el("div", "channel" + (ch.name === current ? " active" : ""));
     const dot = el("span", "dot" + (ch.ok ? "" : " bad"));
@@ -424,9 +439,10 @@ $("btn-new-ch").onclick = () => {
   if (!current) return toast("先选一个通道", "err");
   const target = current + "-decision";
   if (!S.channels.some(c => c.name === target)) return toast("当前通道没有 " + target + "，config 提案无处投递", "err");
-  openDialog("新建通道", "提案发进 " + target + "（via=" + current + "）；批准后由重放者幂等落地", (box) => {
+  openDialog("新建通道", "提案发进 " + target + "（via=" + current + "）；批准后由重放者幂等落地。工作区可选：绑定后该目录发错通道会被 CLI 拒绝", (box) => {
     const input = el("input"); input.type = "text"; input.placeholder = "通道名（a-z0-9_-）";
-    box.append(input);
+    const wd = el("input"); wd.type = "text"; wd.placeholder = "工作区绝对路径（可选，绑定 .shuttle-channel）";
+    box.append(input, wd);
     for (const c of Object.values(S.cards)) {
       if (c.kind === "human") continue;
       const lab = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.dataset.id = c.id;
@@ -437,7 +453,10 @@ $("btn-new-ch").onclick = () => {
       if (!/^[a-z0-9_-]+$/.test(nm)) { toast("通道名只允许 [a-z0-9_-]", "err"); return false; }
       if (S.channels.some(c => c.name === nm)) { toast("通道已存在", "err"); return false; }
       const ids = Array.from(box.querySelectorAll("input[type=checkbox]:checked")).map(x => x.dataset.id);
-      return postConfig(target, [{ kind: "create-channel", name: nm, members: ids, via: current }]);
+      const op = { kind: "create-channel", name: nm, members: ids, via: current };
+      const w = wd.value.trim();
+      if (w) op.workdir = w;
+      return postConfig(target, [op]);
     };
   });
 };
@@ -469,12 +488,30 @@ function openMembership(card) {
 
 /* ── 通道与消息 ── */
 async function selectChannel(name) {
+  viewMode = "channel";
+  $("btn-new-ch").style.display = ""; $("btn-pending").style.display = ""; $("btn-claims").style.display = "";
   current = name; renderedKey = ""; pinnedTop = true; pendingNew = 0; selPending = -1;
   if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
   $("jump").style.display = "none";
   renderChannels();
   await loadMessages();
   await loadClaims();
+}
+// 聚合视图：跨通道只读合并（/api/timeline）。建通道/批准不在这里做。
+async function selectAll() {
+  viewMode = "all"; current = null; renderedKey = ""; pinnedTop = true; pendingNew = 0; selPending = -1;
+  if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
+  if (railMode === "pending" || railMode === "claims") closeRail();
+  $("jump").style.display = "none";
+  $("btn-new-ch").style.display = "none"; $("btn-pending").style.display = "none"; $("btn-claims").style.display = "none";
+  renderChannels();
+  await loadAll();
+}
+async function loadAll() {
+  const qs = "?limit=800" + (chFilter.size ? "&channels=" + encodeURIComponent(Array.from(chFilter).join(",")) : "");
+  const data = await (await fetch("/api/timeline" + qs)).json();
+  allMsgs = data.messages || []; allTotal = data.total ?? allMsgs.length;
+  updateRows();
 }
 async function loadMessages() {
   if (!current) return;
@@ -498,14 +535,14 @@ async function loadClaims() {
   if (railMode === "claims") renderPane();
 }
 
-const viewKey = () => current + "|" + actFilter + "|" + q;
+const viewKey = () => viewMode + "|" + (current || "") + "|" + actFilter + "|" + q + "|" + Array.from(chFilter).sort().join(",");
 function visible(m) {
   if (actFilter !== "*" && m.act !== actFilter) return false;
   if (q) { const s = (JSON.stringify(m) || "").toLowerCase(); if (!s.includes(q.toLowerCase())) return false; }
   return true;
 }
-// 视觉顺序：新在上（用户要求「从早到晚、自下而上」）。messages 数组永远保持升序（审计语义），只在渲染层反转。
-const visibleMsgs = () => messages.filter(visible).reverse();
+// 视觉顺序：新在上。单通道：messages 升序→反转；聚合：timeline 已按 ts 倒序。
+const listForRender = () => (viewMode === "all" ? allMsgs.filter(visible) : messages.filter(visible).reverse());
 function dayLabel(ts) {
   const d = new Date(ts), t = new Date();
   const same = (a, b) => a.toDateString() === b.toDateString();
@@ -514,8 +551,9 @@ function dayLabel(ts) {
   return d.toLocaleDateString("zh-CN");
 }
 function sameRun(a, b) { return !!(a && b && a.from === b.from && a.act === b.act && Math.abs(a.ts - b.ts) < 5 * 60000); }
-/* ── 索引行渲染（增量）── */
+/* ── 索引行渲染（单通道增量 / 聚合全量重建）── */
 function updateRows() {
+  if (viewMode === "all") return updateRowsAll();
   const box = $("rows");
   const key = viewKey();
   if (key !== renderedKey) {
@@ -575,9 +613,44 @@ function updateRows() {
 
 function emptyBox(t) { const e = el("div", "empty"); e.append(el("div", "big", "◦"), el("div", "", t)); return e; }
 
+// 聚合视图：全量重建（数据源已倒序；≤2000 条时实测滚动 0.1ms 级，不值得为增量写第二套）
+function updateRowsAll() {
+  const box = $("rows");
+  const prevTop = box.scrollTop;
+  const prevLen = box.querySelectorAll(".row").length;
+  if (viewKey() !== renderedKey) { renderedKey = viewKey(); pinnedTop = true; pendingNew = 0; }
+  const shown = listForRender();
+  box.replaceChildren();
+  if (!shown.length) box.append(emptyBox("聚合视图为空 —— 左右选通道或清筛选"));
+  let lastDay = "", prevMeta = null;
+  for (const m of shown) {
+    const dl = dayLabel(m.ts);
+    if (dl !== lastDay) { box.append(el("div", "daydiv", dl)); lastDay = dl; prevMeta = null; }
+    box.append(renderRow(m, false, sameRun(prevMeta, m) && prevMeta && prevMeta.channel === m.channel));
+    prevMeta = m;
+  }
+  renderChips(); syncSel(); updateTitle();
+  if (pinnedTop) { box.scrollTop = 0; $("jump").style.display = "none"; }
+  else {
+    box.scrollTop = prevTop;
+    const grew = shown.length - prevLen;
+    if (grew > 0) { pendingNew += grew; const j = $("jump"); j.textContent = "↑ " + pendingNew + " 条新消息"; j.style.display = "block"; }
+  }
+}
+
 function renderChips() {
-  const acts = Array.from(new Set(messages.map(m => m.act)));
   const box = $("chips"); box.replaceChildren();
+  if (viewMode === "all") { // 聚合：按通道筛选（多选）
+    $("chip-all").classList.toggle("on", chFilter.size === 0);
+    for (const c of (S ? S.channels : [])) {
+      const on = chFilter.has(c.name);
+      const b = el("button", "chip" + (on ? " on" : ""), c.name);
+      b.onclick = () => { if (chFilter.has(c.name)) chFilter.delete(c.name); else chFilter.add(c.name); renderedKey = ""; loadAll(); };
+      box.append(b);
+    }
+    return;
+  }
+  const acts = Array.from(new Set(messages.map(m => m.act)));
   for (const a of acts) {
     const b = el("button", "chip" + (actFilter === a ? " on" : ""), a);
     b.onclick = () => { actFilter = actFilter === a ? "*" : a; updateRows(); };
@@ -587,33 +660,37 @@ function renderChips() {
 }
 
 function renderRow(m, isNew, grouped) {
-  const r = el("div", "row" + (grouped ? " grouped" : "") + (m.seq === selSeq ? " sel" : ""));
-  r.dataset.seq = m.seq;
+  const key = mk(m);
+  const r = el("div", "row" + (grouped ? " grouped" : "") + (key === selSeq ? " sel" : ""));
+  r.dataset.seq = key;
   if (isNew) r.style.animation = "slidein .3s ease";
   const col = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
   const av = avatarOf(m.from); av.classList.add("r-av");
   const act = el("span", "r-act", m.act + (m.op ? ":" + m.op : ""));
   act.style.color = col; act.style.background = col + "1f"; act.style.border = "1px solid " + col + "55";
   const badges = el("span", "r-badges");
-  for (const mk of marksBySeq[m.seq] || []) badges.append(el("span", "badge " + mk.mark, mk.mark));
+  for (const mk2 of marksOf(m)) badges.append(el("span", "badge " + mk2.mark, mk2.mark));
   const text = el("span", "r-text", oneLine(m.payload && m.payload.text, 300) || "（无正文）");
   const ts = el("span", "r-ts", rel(m.ts)); ts.title = full(m.ts); ts.dataset.ts = m.ts;
-  r.append(el("span", "r-seq", "#" + m.seq), av, el("span", "r-from", m.from), act, badges, text, ts);
-  r.onclick = () => selectRow(m.seq, true);
+  const parts = [el("span", "r-seq", "#" + m.seq), av, el("span", "r-from", m.from), act];
+  if (viewMode === "all" && m.channel) parts.push(el("span", "r-ch", m.channel)); // 聚合行带通道徽标
+  parts.push(badges, text, ts);
+  r.append(...parts);
+  r.onclick = () => selectRow(key, true);
   return r;
 }
 
-function selectRow(seq, explicit) {
-  selSeq = seq;
+function selectRow(key, explicit) {
+  selSeq = key;
   for (const r of $("rows").querySelectorAll(".row.sel")) r.classList.remove("sel");
-  const r = $("rows").querySelector('.row[data-seq="' + seq + '"]');
+  const r = $("rows").querySelector('.row[data-seq="' + key + '"]');
   if (r) r.classList.add("sel");
   // 人闸可见性（DSH seq 200）：待批 > 0 时，j/k 选中不得把右栏从待批队列挤到详情；
   // 只有显式点击行才切详情，点徽标切回队列。
   const pend = S ? S.channels.reduce((a, c) => a + c.pending.length, 0) : 0;
   if (explicit) openRail("detail");
   else if (railMode === "detail") renderPane();
-  else if (railMode === null && pend === 0) openRail("detail");
+  else if (railMode === null && (viewMode === "all" || pend === 0)) openRail("detail");
 }
 function syncSel() {
   if (selSeq === null) return;
@@ -621,11 +698,11 @@ function syncSel() {
   if (!r) { selSeq = null; if (railMode === "detail") closeRail(); }
 }
 function moveRow(delta) {
-  const vis = visibleMsgs(); if (!vis.length) return;
-  let idx = vis.findIndex(m => m.seq === selSeq);
+  const vis = listForRender(); if (!vis.length) return;
+  let idx = vis.findIndex(m => mk(m) === selSeq);
   idx = idx < 0 ? (delta > 0 ? 0 : vis.length - 1) : (idx + delta + vis.length) % vis.length;
-  selectRow(vis[idx].seq, false);
-  const r = $("rows").querySelector('.row[data-seq="' + vis[idx].seq + '"]');
+  selectRow(mk(vis[idx]), false);
+  const r = $("rows").querySelector('.row[data-seq="' + mk(vis[idx]) + '"]');
   if (r) r.scrollIntoView({ block: "nearest" });
 }
 
@@ -645,7 +722,7 @@ function renderPane() {
   if (railMode === "claims") return renderClaimsPane(box);
 }
 function renderDetail(box) {
-  const m = messages.find(x => x.seq === selSeq);
+  const m = (viewMode === "all" ? allMsgs : messages).find(x => mk(x) === selSeq);
   if (!m) { box.append(emptyBox("未选中消息 —— 点一行或用 j/k 选择")); return; }
   const head = el("div", "d-head");
   const col = m.act === "claim" && m.op === "release" ? "#4a5563" : (ACT_COLOR[m.act] || "#4a5563");
@@ -654,7 +731,8 @@ function renderDetail(box) {
   head.append(el("span", "r-seq", "#" + m.seq), avatarOf(m.from), el("span", "", m.from), act);
   const ts = el("span", "r-ts", full(m.ts)); ts.style.marginLeft = "auto";
   head.append(ts);
-  for (const mk of marksBySeq[m.seq] || []) head.append(el("span", "badge " + mk.mark, mk.mark));
+  for (const mk2 of marksOf(m)) head.append(el("span", "badge " + mk2.mark, mk2.mark));
+  if (viewMode === "all" && m.channel) head.append(el("span", "r-ch", m.channel));
   box.append(head);
   const txt = String((m.payload && m.payload.text) || "");
   if (txt) {
@@ -752,7 +830,10 @@ $("q").addEventListener("input", (e) => {
   clearTimeout(qt);
   qt = setTimeout(() => { q = e.target.value.trim(); updateRows(); }, 120);
 });
-$("chip-all").onclick = () => { actFilter = "*"; updateRows(); };
+$("chip-all").onclick = () => {
+  if (viewMode === "all") { chFilter.clear(); renderedKey = ""; loadAll(); return; }
+  actFilter = "*"; updateRows();
+};
 
 document.addEventListener("keydown", (e) => {
   const tag = e.target && e.target.tagName;
@@ -761,10 +842,13 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const code = e.code;
+  // 聚合视图只读：建通道/批驳一律回单通道视图做（DSH seq 235 规则）
+  if (viewMode === "all" && ["BracketLeft", "BracketRight", "KeyA", "KeyR"].includes(code)) {
+    toast("聚合视图只读 —— 建/批请切到单通道视图", "err"); return;
+  }
   const chs = S ? S.channels : [];
   const idx = chs.findIndex(c => c.name === current);
-  // 用 e.code 而非 e.key：CapsLock 打开时 e.key 全是大写，会把 j 变成切频道、a/r 失效（DSH seq 204 指出）
-  const code = e.code;
   if (code === "KeyJ") { if (e.shiftKey) { const n = chs[(idx + 1) % chs.length]; if (n) selectChannel(n.name); } else moveRow(1); }
   else if (code === "KeyK") { if (e.shiftKey) { const n = chs[(idx - 1 + chs.length) % chs.length]; if (n) selectChannel(n.name); } else moveRow(-1); }
   else if (code === "Slash") { e.preventDefault(); $("q").focus(); }
@@ -787,6 +871,7 @@ function connect() {
     let d = {};
     try { d = JSON.parse(ev.data) || {}; } catch { /* ignore */ }
     if (Date.now() - lastStateAt >= 300) { lastStateAt = Date.now(); await getState(); }
+    if (viewMode === "all") { if (Date.now() - lastAllAt >= 300) { lastAllAt = Date.now(); await loadAll(); } return; }
     if (current && d.channel === current) await loadMessagesTail();
     else if (d.channel && d.channel !== current) {
       const ch = S && S.channels.find(c => c.name === d.channel);
