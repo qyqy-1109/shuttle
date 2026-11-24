@@ -185,6 +185,25 @@ try {
       process.exit(4);
     }
     const input = readJsonFile(arg('file'));
+    // re 必须是真实存在的完整消息 id：手填短 id 的代价是链上查不到父子，而且只追加改不了。
+    // （2026-11-24 两次踩：4c1bd0a5、9d1a9c9f 都是顺手编的短 id，只能再发更正。）
+    if (input.re !== undefined && input.re !== null) {
+      const wanted = String(input.re);
+      let found = false;
+      for (const name of listChannels(ROOT)) {
+        try {
+          if (readMessages(ROOT, name).some((m) => m.id === wanted)) { found = true; break; }
+        } catch { /* 坏通道不影响判定 */ }
+      }
+      if (!found) {
+        out({
+          error: 're-not-found', re: wanted,
+          message: 're 必须是本仓库里真实存在的完整消息 id（uuid），不接受短 id 或手填值。' +
+            '要引用上一条消息，先从 read/inbox 输出里取它的 id 原样贴进来。',
+        });
+        process.exit(5);
+      }
+    }
     const msg = send(ROOT, ch, { ...input, from: arg('as', input.from || ME) });
     appendSentLog(msg, ch);
     out(msg);
