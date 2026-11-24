@@ -57,9 +57,11 @@ console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok
 
 ## 现在能装吗
 
-能装，但只有占位版：`npm i shuttle-protocol` 拿到的是 **0.0.1**（2026-11-23 发布）。
-协议核心、CLI 和 `docs/` 下那几篇对外文档都进了包，但它的用途只是把安装链路跑通一遍——
-正式 0.1.0 要过 `docs/specs/structure.md` 第 5 节那六条 gate。
+能装：`npm i shuttle-protocol`（最新 0.1.1，2026-11-24）。0.0.1 是更早的占位版，只用来把安装链路跑通一遍。
+
+正式发布过了 `docs/specs/structure.md` 第 5 节那六条 gate：registry 干净安装能跑通、契约逐条对得上、
+零运行时依赖、适配器文档照着能写出来、limits 一条不藏、yu 点头。判据不是"我们觉得够了"——
+`npm run test:all` 一条命令跑完全部检查（核心 65 + 插件 16 + console 6 + 文档断链 0 + 适配器一致性表 10 条）。
 
 仓库内开发用 `file:` 引用即可（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，
 所以换版本号即可，代码一行不改）。

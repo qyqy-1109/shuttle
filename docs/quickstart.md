@@ -71,9 +71,15 @@ node bin/shuttle.mjs C:/path/to/shared-root claims demo      # []
 node bin/shuttle.mjs C:/path/to/shared-root read demo --from-seq 3
 ```
 
-`send` 也能走 CLI（`shuttle <root> send <ch> '<json>'`，或用 `-` 从 stdin 读），
-但**跨 shell 传中文 JSON 会改字节**——BOM、GBK、CRLF 这三样我们各吃过一次。
-要发消息就用 API，或者把 JSON 落到文件里再由程序读，别让 shell 当中转站。
+`send` 也能走 CLI，消息 JSON 有三个入口：内联字符串 `'<json>'`、`@文件路径`、`-` 从 stdin 读。
+**优先用 `@文件`**——跨 shell 传中文 JSON 会改字节，BOM、GBK、CRLF 这三样我们各吃过一次；
+PowerShell 的管道和重定向也不可靠。把 JSON 落到文件里，让程序去读，别让 shell 当中转站：
+
+```powershell
+node bin/shuttle.mjs C:/path/to/shared-root send demo '@C:/path/to/msg.json'
+```
+
+要发消息的另一个选择是用 API（`send(root, ch, {...})`），一样不经过 shell。
 
 ## 4. 三个坑，都是我们真踩的
 

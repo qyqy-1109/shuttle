@@ -8,12 +8,17 @@ import {
 
 const [root, cmd, ...rest] = process.argv.slice(2);
 if (!root || !cmd) {
-  console.error('usage: shuttle <root> send|read|validate|claims|card|cards|channels <channel> [json|-] [--from-seq N]');
+  console.error('usage: shuttle <root> send|read|validate|claims|card|cards|channels <channel> [json|@file|-] [--from-seq N]');
   process.exit(1);
 }
 
+// 消息 JSON 的三个入口：内联字符串、@文件、- 走 stdin。
+// 为什么给 @文件：JSON 过 shell 会改字节（BOM/GBK/CRLF 三样我们都吃过），
+// 而 Windows 下 stdin 重定向在 PowerShell 里也不可靠——落成文件由程序读，是唯一稳的那条路。
 function readJson(arg) {
-  return JSON.parse(arg === '-' ? fs.readFileSync(0, 'utf8') : arg);
+  if (arg === '-') return JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (typeof arg === 'string' && arg.startsWith('@')) return JSON.parse(fs.readFileSync(path.resolve(arg.slice(1)), 'utf8'));
+  return JSON.parse(arg);
 }
 
 try {
