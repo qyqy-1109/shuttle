@@ -59,22 +59,31 @@ function workspaceBinding(startDir) {
 const BINDING = workspaceBinding(process.cwd());
 
 // 绑定的通道与它的闸都放行；别人的通道一律拒。
+// 只拦**写**：隔离的目的是"别把 A 工作区的话发到 B 通道"，那是写污染。
+// 读是观察——拦读会让唤醒变成纯噪音（2026-11-24：loom-p1 的消息把我叫醒，我却读不了它）。
 function ensureChannelAllowed(ch) {
   if (!BINDING || !ch) return null;
   const allowed = new Set([BINDING.channel, BINDING.channel + '-decision']);
   if (allowed.has(ch)) return null;
-  return `工作区绑定的是 ${BINDING.channel}（见 ${BINDING.file}），拒绝在此写/读 ${ch}。` +
+  return `工作区绑定的是 ${BINDING.channel}（见 ${BINDING.file}），拒绝在此写 ${ch}。` +
     '这是防「管线串了」的物理约束：不同工作区的议题不进同一条通道。' +
     '确实要跨工作区，用 SHUTTLE_CHANNEL_BINDING=off 显式越过并说明理由。';
 }
 
-function guard(ch) {
+function guardWrite(ch) {
   if (process.env.SHUTTLE_CHANNEL_BINDING === 'off') return;
   const err = ensureChannelAllowed(ch);
   if (err) {
     out({ error: 'channel-not-in-workspace', channel: ch, boundTo: BINDING && BINDING.channel, message: err });
     process.exit(3);
   }
+}
+
+// 读跨工作区的通道：允许，但在输出里标注，避免把别人的管线当成自己的看。
+function crossWorkspaceNote(ch) {
+  if (!BINDING || !ch) return null;
+  const allowed = new Set([BINDING.channel, BINDING.channel + '-decision']);
+  return allowed.has(ch) ? null : `跨工作区读：本工作区绑定 ${BINDING.channel}，这条属于别的管线`;
 }
 
 function arg(name, fallback) {
@@ -152,19 +161,18 @@ try {
   } else if (cmd === 'inbox') {
     const ch = positional()[0];
     if (!ch) throw new Error('inbox <channel> required');
-    guard(ch);
     const since = loadCursor(ch);
     const msgs = readMessages(ROOT, ch, { fromSeq: since + 1 });
     if (!has('peek')) saveCursor(ch, msgs.length ? msgs[msgs.length - 1].seq : since);
     out({
-      root: ROOT, channel: ch, lastSeqBefore: since,
+      root: ROOT, channel: ch, crossWorkspace: crossWorkspaceNote(ch), lastSeqBefore: since,
       lastSeqAfter: has('peek') ? since : (msgs.length ? msgs[msgs.length - 1].seq : since),
       count: msgs.length, messages: msgs,
     });
   } else if (cmd === 'send') {
     const ch = positional()[0];
     if (!ch) throw new Error('send <channel> required');
-    guard(ch);
+    guardWrite(ch);
     // 通道不存在就别发：send() 会自动建文件，一个笔误就凭空多出一条管线（seq 从 1 开、对方永远不知道）。
     // 建通道是拓扑变更，走 config ops（提案→人批→重放）；--create 只是给新建场景一个显式开口。
     const chFile = path.join(ROOT, 'channels', ch + '.jsonl');
@@ -183,16 +191,14 @@ try {
   } else if (cmd === 'validate') {
     const ch = positional()[0];
     if (!ch) throw new Error('validate <channel> required');
-    guard(ch);
     // checkIdentity: 没卡片的 from 在审计里标 unknown-identity（契约 3.4 的身份护栏）
     const result = validate(ROOT, ch, { identities: loadCards(ROOT), checkIdentity: true });
-    out({ root: ROOT, channel: ch, ...result });
+    out({ root: ROOT, channel: ch, crossWorkspace: crossWorkspaceNote(ch), ...result });
     process.exit(result.ok ? 0 : 2);
   } else if (cmd === 'claims') {
     const ch = positional()[0];
     if (!ch) throw new Error('claims <channel> required');
-    guard(ch);
-    out({ root: ROOT, channel: ch, active: rebuildClaims(ROOT, ch) });
+    out({ root: ROOT, channel: ch, crossWorkspace: crossWorkspaceNote(ch), active: rebuildClaims(ROOT, ch) });
   } else if (cmd === 'card') {
     out(saveCard(ROOT, readJsonFile(positional()[0] || arg('file'))));
   } else if (cmd === 'cards') {
