@@ -12,3 +12,6 @@ adapters/qoder/.state/
 .qoder/settings.local.json
 
 node_modules/
+
+# 控制台本地运行日志
+apps/console/.server.*
