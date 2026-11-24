@@ -22,9 +22,14 @@ const rowH = Number((/\.row\s*\{[^}]*height:\s*(\d+)px/.exec(html) || [])[1] || 
 const perScreen = rowH ? Math.floor(VIEWPORT / rowH) : 0;
 add('a', `一屏可见行数（viewport ${VIEWPORT}px / 行高 ${rowH}px）`, perScreen >= 24 ? 'PASS' : 'FAIL', `${perScreen} 行`);
 
-// (b) 滚完全部要几屏
+// (b) 历史增长不惩罚浏览。
+// 旧判据「滚完全部 ≤9 屏」绑在**只增的消息数**上：191 条时 7.6 屏、241 条时 10 屏就被判 FAIL——
+// 错的是判据不是界面（2026-11-24 退役，DSH 报数、qoder 裁）。改绑不变量：到达任意一条消息的
+// 导航件（搜索 / 通道筛选 / g 回顶）必须在代码里；总屏数只作参考读数，不判 PASS/FAIL。
 const screens = rowH ? Math.ceil(msgs.length * rowH / VIEWPORT) : Infinity;
-add('b', `滚完全部屏数（${msgs.length} 条 × ${rowH}px）`, screens <= 9 ? 'PASS' : 'FAIL', `${screens} 屏`);
+const navOk = ['id="q"', 'chFilter', 'code === "KeyG"'].every(s => html.includes(s));
+add('b', '历史增长不惩罚浏览（搜索/通道筛选/g 回顶在代码里；总屏数仅参考）', navOk ? 'PASS' : 'FAIL',
+  `导航件 ${navOk ? '齐' : '缺'}；${screens} 屏（${msgs.length} 条 × ${rowH}px，参考值不判定）`);
 
 // (c) 索引行截断、详情逐字——红线：原文不能因为好看被藏
 const rowUsesOneLine = /oneLine\(/.test(html);
