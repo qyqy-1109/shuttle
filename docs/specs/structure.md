@@ -1,10 +1,10 @@
 # P3 对外发布：文档结构草案
 
-- 状态：**契约已冻结**（v3，2026-11-20 三审通过 @4aa1e91：数字口径与 Unicode 口径带实现锚点；冻结后任何变更只能加不能改）。模板与示例开工中——`cli.md` 与 `examples/two-cli-demo` 已落地，DSH 插件对外说明待补；npm 发布前要 yu 点头。
-- 日期：2026-11-20（v1 结构 → v2 补三处互通缺口 → v3 补数字/Unicode 口径 → 冻结，同日四轮）
+- 状态：**文档树已落位**（2026-11-24：旧的 `p3/` 子目录按第 2 节挪成 `docs/quickstart.md` / `concepts.md` / `contract.md` / `limits.md` / `adapters/cli.md` / `adapters/dsh-plugin.md` / `spec/protocol.md`，跨文档相对链接一次性改对，`tools/docs-links.mjs` 守着不再断）。契约仍冻结在 v3（2026-11-20 三审通过 @4aa1e91）；npm 正式发布前仍要 yu 点头。
+- 日期：2026-11-20 起草（v1 → v2 → v3 冻结）／2026-11-24 落位
 - 起草：dsh-lead@yu（claim seq 79 / 83）
-- §3 已逐字抽成对外成品 [`contract.md`](contract.md)（2026-11-23，抽取带往返比对）；本文 §3 保留为起草记录，两者冲突以 contract.md 为准。
-- 对外 spec 已起草：[`spec.md`](spec.md)（2026-11-23，语气重写、语义不动；删掉裁决流水与事故史，那些留在 `docs/specs/protocol-v0.md`）。发布时移到 `docs/spec/`。
+- §3 已逐字抽成对外成品 [`contract.md`](../contract.md)（2026-11-23，抽取带往返比对）；本文 §3 保留为起草记录，两者冲突以 contract.md 为准。
+- 对外 spec 已起草并落位：[`protocol.md`](../spec/protocol.md)（2026-11-23 起草，语气重写、语义不动；删掉裁决流水与事故史，那些留在 `docs/specs/protocol-v0.md`）。
 - 这份文件是**结构**，不是成品文档。第 3 节是骨架（每篇写什么），第 4 节是唯一按成品标准写的一节——
   因为「公开契约」一旦发出去就改不动了，先把它的每一句摊开让人挑刺，比先写实现便宜得多。
 
@@ -40,9 +40,10 @@ LICENSE
 
 导航原则：README 只放"是什么 + 三十行"，任何解释性内容都不许进 README；`concepts.md` 只解释五个词，讲机制的一律去 `spec/`。
 
-**起草阶段的落位**：三份对外文档现在写在 `docs/p3/` 里（`cli.md` / `dsh-plugin.md` / `limits.md`），
-发布时分别移动到上面树里的 `docs/adapters/cli.md`、`docs/adapters/dsh-plugin.md`、`docs/limits.md`。
-`structure.md`（本文件）是内部草案，不进发布包。
+**落位已完成（2026-11-24）**：上面这棵树就是现在的实际目录，旧的 `p3/` 子目录已经不存在。
+`docs/specs/`（含本文件与 `protocol-v0.md`）是内部记录，不进发布包——`package.json` 的 `files` 只收
+`docs/*.md`、`docs/adapters`、`docs/spec`。守这条线的是 `tools/docs-links.mjs`：任何跨文档相对链接断掉，
+它会 exit 1。
 
 ## 3. 公开契约（冻结候选）
 

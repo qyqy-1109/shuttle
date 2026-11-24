@@ -6,7 +6,7 @@
 读法：每条给「规矩 / 理由 / 违背了会怎样」。标 **[冻]** 的条目发布后不再改。
 
 正文是逐字抽出来的（一字未改，抽取脚本做过往返比对）。因此文中出现的旧节号——「§6」「第 5 节」——
-指内部草案 [`structure.md`](structure.md) 里的对应小节：限制与缺口的正文以 [`limits.md`](limits.md) 为准，发布 gate 以 `structure.md` 第 5 节为准。
+指内部草案 [`structure.md`](specs/structure.md) 里的对应小节：限制与缺口的正文以 [`limits.md`](limits.md) 为准，发布 gate 以 `structure.md` 第 5 节为准。
 这一页是承诺，不是介绍——五个基本词的通俗解释看 [`concepts.md`](concepts.md)，怎么跑起来看 [`quickstart.md`](quickstart.md)。
 
 ---

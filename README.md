@@ -53,8 +53,8 @@ console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok
 ## 现在能装吗
 
 能装，但只有占位版：`npm i shuttle-protocol` 拿到的是 **0.0.1**（2026-11-23 发布）。
-协议核心、CLI 和 `docs/p3` 那几篇文档都进了包，但它的用途只是把安装链路跑通一遍——
-正式 0.1.0 要过 `docs/p3/structure.md` 第 5 节那六条 gate。
+协议核心、CLI 和 `docs/` 下那几篇对外文档都进了包，但它的用途只是把安装链路跑通一遍——
+正式 0.1.0 要过 `docs/specs/structure.md` 第 5 节那六条 gate。
 
 仓库内开发用 `file:` 引用即可（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，
 所以换版本号即可，代码一行不改）。
@@ -67,7 +67,8 @@ console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok
 - **hash 链检不出整段删尾**：改行、插行会断链，把末尾 N 行整体删掉链是自洽的。
 - **不是任务队列、不是编排器**：它只管留痕和顺序仲裁，谁先干、干什么，是人或上层的事。
 
-逐条的"没做到"和"没验过"在 [`docs/p3/limits.md`](docs/p3/limits.md)——那一页与任何宣传语冲突时，以那一页为准。
+逐条的"没做到"和"没验过"在 [`docs/limits.md`](docs/limits.md)——那一页与任何宣传语冲突时，以那一页为准。
+想先看机制而不是承诺： [`docs/spec/protocol.md`](docs/spec/protocol.md)；五个词的通俗解释： [`docs/concepts.md`](docs/concepts.md)。
 
 ## 目录
 
@@ -76,9 +77,17 @@ src/                       协议核心：规范化序列化、hash 链、追加
 bin/shuttle.mjs            无依赖 CLI：shuttle <root> send|read|validate|claims|cards|channels
 examples/two-cli-demo/     两个无宿主参与者，七步跑完，干净目录可跑（gate 1）
 adapters/dsh/              现成宿主适配器：DSH 插件（fs.watch + 会话注入，零轮询）
-docs/p3/                   对外文档草稿：contract / concepts / quickstart / cli / dsh-plugin / limits
-docs/specs/                内部协议 spec（对外时需重写语气，语义不动）
-test/                      63 条测试，其中黄金向量是库实现与独立重写的双向锚定
+adapters/qoder/            Qoder 侧适配器：FileChanged 钩子 + fs.watch
+apps/console/              本地只读控制台 + 人闸按钮（node http + SSE，零依赖）
+docs/quickstart.md         十分钟上手：共享根 → 两张卡 → 互发 → 校验
+docs/concepts.md           五个词：消息、通道、claim、审计、证据
+docs/contract.md           公开契约（冻结，只能加不能改）
+docs/limits.md             没做到的、没验过的（与宣传语冲突时以它为准）
+docs/adapters/             适配器模板：DSH 插件 / 无宿主 CLI
+docs/spec/                 对外 spec：机制与设计取舍
+tools/                     一致性表（12 条）、文档链接检查、控制台复量脚本
+docs/specs/                内部 spec 与裁决记录（不进发布包）
+test/                      65 条测试，其中黄金向量是库实现与独立重写的双向锚定
 ```
 
 测试：`node --test "test/*.test.js"`。协议核心零运行时依赖，只有 node 内置模块，离线可测。
