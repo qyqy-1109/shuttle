@@ -36,6 +36,47 @@ const STATE = path.join(here, '.state');
 
 const [cmd, ...rest] = process.argv.slice(2);
 
+// ── 工作区绑定（2026-11-24，治「管线串了」）──────────────────────────
+// 现象：三个工作区的议题都汇到最早那条通道里，因为我发消息时靠的是记性，不是约束。
+// 规矩：仓库根放一个 `.shuttle-channel`（一行通道名）就是「本工作区的管线」。
+// 从 cwd 往上找，找到就必须匹配——发错通道不是提醒，是发不出去。
+// 找不到就退回原行为（不改变任何现有工作区的用法），免得这条规则本身成为新的静默失败。
+function workspaceBinding(startDir) {
+  let dir = path.resolve(startDir);
+  for (let i = 0; i < 12; i++) {
+    const f = path.join(dir, '.shuttle-channel');
+    if (fs.existsSync(f)) {
+      const name = fs.readFileSync(f, 'utf8').split('\n')[0].trim();
+      if (name) return { channel: name, file: f };
+    }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+const BINDING = workspaceBinding(process.cwd());
+
+// 绑定的通道与它的闸都放行；别人的通道一律拒。
+function ensureChannelAllowed(ch) {
+  if (!BINDING || !ch) return null;
+  const allowed = new Set([BINDING.channel, BINDING.channel + '-decision']);
+  if (allowed.has(ch)) return null;
+  return `工作区绑定的是 ${BINDING.channel}（见 ${BINDING.file}），拒绝在此写/读 ${ch}。` +
+    '这是防「管线串了」的物理约束：不同工作区的议题不进同一条通道。' +
+    '确实要跨工作区，用 SHUTTLE_CHANNEL_BINDING=off 显式越过并说明理由。';
+}
+
+function guard(ch) {
+  if (process.env.SHUTTLE_CHANNEL_BINDING === 'off') return;
+  const err = ensureChannelAllowed(ch);
+  if (err) {
+    out({ error: 'channel-not-in-workspace', channel: ch, boundTo: BINDING && BINDING.channel, message: err });
+    process.exit(3);
+  }
+}
+
 function arg(name, fallback) {
   const i = rest.indexOf('--' + name);
   return i >= 0 ? rest[i + 1] : fallback;
@@ -107,10 +148,11 @@ try {
   writeWakeTarget();
 
   if (cmd === 'channels') {
-    out({ root: ROOT, me: ME, channels: listChannels(ROOT) });
+    out({ root: ROOT, me: ME, boundTo: BINDING ? BINDING.channel : null, bindingFile: BINDING ? BINDING.file : null, channels: listChannels(ROOT) });
   } else if (cmd === 'inbox') {
     const ch = positional()[0];
     if (!ch) throw new Error('inbox <channel> required');
+    guard(ch);
     const since = loadCursor(ch);
     const msgs = readMessages(ROOT, ch, { fromSeq: since + 1 });
     if (!has('peek')) saveCursor(ch, msgs.length ? msgs[msgs.length - 1].seq : since);
@@ -122,6 +164,18 @@ try {
   } else if (cmd === 'send') {
     const ch = positional()[0];
     if (!ch) throw new Error('send <channel> required');
+    guard(ch);
+    // 通道不存在就别发：send() 会自动建文件，一个笔误就凭空多出一条管线（seq 从 1 开、对方永远不知道）。
+    // 建通道是拓扑变更，走 config ops（提案→人批→重放）；--create 只是给新建场景一个显式开口。
+    const chFile = path.join(ROOT, 'channels', ch + '.jsonl');
+    if (!fs.existsSync(chFile) && !has('create')) {
+      out({
+        error: 'channel-missing', channel: ch, file: chFile,
+        message: '该通道不存在。发消息不会自动建通道——那会让一个笔误变成一条新管线。' +
+          '建通道请走 config ops（提案进 <通道>-decision，人批后重放），或显式加 --create 表示你确实在初始化它。',
+      });
+      process.exit(4);
+    }
     const input = readJsonFile(arg('file'));
     const msg = send(ROOT, ch, { ...input, from: arg('as', input.from || ME) });
     appendSentLog(msg, ch);
@@ -129,6 +183,7 @@ try {
   } else if (cmd === 'validate') {
     const ch = positional()[0];
     if (!ch) throw new Error('validate <channel> required');
+    guard(ch);
     // checkIdentity: 没卡片的 from 在审计里标 unknown-identity（契约 3.4 的身份护栏）
     const result = validate(ROOT, ch, { identities: loadCards(ROOT), checkIdentity: true });
     out({ root: ROOT, channel: ch, ...result });
@@ -136,6 +191,7 @@ try {
   } else if (cmd === 'claims') {
     const ch = positional()[0];
     if (!ch) throw new Error('claims <channel> required');
+    guard(ch);
     out({ root: ROOT, channel: ch, active: rebuildClaims(ROOT, ch) });
   } else if (cmd === 'card') {
     out(saveCard(ROOT, readJsonFile(positional()[0] || arg('file'))));
