@@ -58,7 +58,7 @@ const MATRIX = {
     9: { v: P, why: 'hook.log 九类：invoke/register/seed/confirm-advance/suppressed/suppressed-by-mute/armed/wake/card-read-failed' },
     10: { v: P, why: 'hook.log armed 带 wakeChannels；改逻辑必须重启 Monitor' },
     11: { v: P, why: 'attention.json + selfIdentity；11 条 e2e 断言', ev: 'adapters/qoder/test/e2e-attn.mjs' },
-    12: { v: P, why: 'wake 条目带 trigger+latencyMs，可按 event / startup-gap 分桶算 p50/p95；忙闲不自报（按口径不报数）。现有样本含测试流量，不作产品延迟引用' },
+    12: { v: P, why: '能力 PASS：wake 条目带 trigger+latencyMs，可按 event / startup-gap 分桶算 p50/p95；忙闲不自报（按口径不报数）。**数值不可引用**——现有样本含测试流量（event p50≈404s），待剔除后才能当产品延迟' },
     13: { v: P, why: '读 .qoder-cn/.qoder-app-status.json 得运行态版本（0.5.17）' },
   },
   'cli-template': {
