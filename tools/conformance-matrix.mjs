@@ -1,0 +1,145 @@
+// 判据 × 宿主 的**矩阵**，不是一条条全局判据。
+//
+// 为什么要有它（DSH seq 283）：全局判据最阴的失败法是「新适配器因为没测而拿到 PASS」——
+// 表是绿的，但那一条压根没人在这个宿主上验过。所以这版反过来：
+//   1) 每一格都必须有结论 + 理由；**空格 = FAIL**（禁止缺省 PASS）
+//   2) 结论只有 PASS / FAIL / SKIP / NA；SKIP 与 NA 必须写理由，理由要能被人复核
+//   3) 每条判据要标它是「协议要求」（不做就不成立）还是「实现选择」（我们撞出来的）
+//      后者不判 FAIL——第三家可以用别的做法，只要有证据不丢东西
+//
+// 跑法：node tools/conformance-matrix.mjs
+// 退出码：任何 FAIL、任何空格、任何缺理由，都是 1。
+
+const P = 'PASS', F = 'FAIL', S = 'SKIP', NA = 'NA';
+
+// kind: 'req' = 协议要求（硬判据）；'impl' = 实现选择（写进说明，不判 FAIL）
+const CRITERIA = [
+  { id: 1, kind: 'req', name: '逐字往返（BOM/CRLF/中文/emoji）', ev: 'node --test test/*.test.js' },
+  { id: 2, kind: 'req', name: '追加不撕裂（并发由协议库保证）', ev: 'experiments/append-atomicity + 库内锁测试' },
+  { id: 3, kind: 'req', name: '游标不丢消息（至少一次）', ev: '适配器层测试 + 日志' },
+  { id: 4, kind: 'impl', name: '推(唤醒)与拉(收件箱)共用游标', ev: '避免重复叫醒' },
+  { id: 5, kind: 'req', name: '唤醒目标运行时自绑定（不写死会话 id）', ev: 'wake-log target-resolved / hook armed' },
+  { id: 6, kind: 'req', name: '多通道订阅 + <name>-decision 纳入', ev: 'armed.channels / wakeChannels' },
+  { id: 7, kind: 'req', name: '唤醒 act 白名单含 approve/reject', ev: '默认值 + 测试' },
+  { id: 8, kind: 'req', name: 'decision 只认 human 卡片的 approve/reject', ev: 'non-human-gate-suppressed / hook 抑制' },
+  { id: 9, kind: 'req', name: '失败可见：七类以上诊断事件', ev: '源码事件名 + 日志' },
+  { id: 10, kind: 'req', name: '装载态可观测（armed / 钩子日志）', ev: 'wake-log armed / hook.log armed' },
+  { id: 11, kind: 'req', name: '静音层：指针照推、不补投、focus 的 -decision 恒叫、只影响叫醒', ev: 'xv 探针 / e2e-attn' },
+  { id: 12, kind: 'impl', name: '唤醒延迟按路径分桶报 p50/p95', ev: '日志样本（忙闲需宿主自报）' },
+  { id: 13, kind: 'req', name: '结论绑宿主版本（版本变了自动失效）', ev: '宿主版本可读性' },
+];
+
+// 每格：{ v, why, ev? }。空格 = FAIL。SKIP/NA 必须有 why。
+const MATRIX = {
+  'dsh-plugin': {
+    1: { v: P, why: '核心库路径，插件只透传字节' },
+    2: { v: P, why: '追加全走协议库，插件不自己写通道' },
+    3: { v: P, why: 'no-live-agent 不推指针；游标抑制不重复叫' },
+    4: { v: P, why: '插件读 bus.mjs 的 cursorFile（{channel} 占位）' },
+    5: { v: P, why: 'wake-target.json 自绑定 + 配置兜底', ev: 'armed sessionId 候选列表' },
+    6: { v: P, why: 'channels 列表 + includeDecision 自动纳入' },
+    7: { v: P, why: 'wakeActs 含 approve/reject，有测试' },
+    8: { v: P, why: 'humanOnlyOnDecision + non-human-gate-suppressed' },
+    9: { v: P, why: '10 类事件（含 suppressed-by-mute / by-cursor / skipped-by-membership）' },
+    10: { v: P, why: 'armed 带 wakeChannels，判生效只看它' },
+    11: { v: P, why: 'mute 只影响叫醒；-decision 连坐；解除不补投', ev: 'xv-mute-behavior.mjs' },
+    12: { v: S, why: '样本来自宿主忙闲，DSH 侧无法自报 sessionBusy，暂不报数' },
+    13: { v: S, why: 'DSH 版本无程序化来源（exe 产品版本需人工登记）' },
+  },
+  'qoder-hook': {
+    1: { v: P, why: '同上，走核心库' },
+    2: { v: P, why: '同上' },
+    3: { v: P, why: '双指针：exit 2 只记 wakeSeq，确认后才推 cursor' },
+    4: { v: P, why: 'hook/watch/CLI inbox 共用 SHUTTLE_CURSOR_DIR' },
+    5: { v: P, why: 'CwdChanged 时 armed 记录目标，会话重建由 CLI 侧补' },
+    6: { v: P, why: 'watchPaths 全通道注册 + 注意力名单' },
+    7: { v: P, why: 'WAKE_ACTS 含 approve/reject' },
+    8: { v: P, why: 'isHumanApprove + nonHumanGate 计数' },
+    9: { v: P, why: 'hook.log 七类事件（含 suppressed-by-mute 带 seq）' },
+    10: { v: P, why: 'hook.log armed 带 wakeChannels；改逻辑必须重启 Monitor' },
+    11: { v: P, why: 'attention.json + selfIdentity；11 条 e2e 断言', ev: 'adapters/qoder/test/e2e-attn.mjs' },
+    12: { v: S, why: '有 latencyMs 分布，但 gap 分不出实时/补投，忙闲不可观测' },
+    13: { v: P, why: '读 .qoder-cn/.qoder-app-status.json 得运行态版本（0.5.17）' },
+  },
+  'cli-template': {
+    1: { v: P, why: '无宿主脚本，直接调库' },
+    2: { v: P, why: '同上' },
+    3: { v: P, why: 'inbox 写游标；无唤醒故无补投问题' },
+    4: { v: P, why: '只有一个拉入口，天然共用' },
+    5: { v: NA, why: '无唤醒，不存在唤醒目标' },
+    6: { v: NA, why: '无订阅，靠调用者指定通道' },
+    7: { v: NA, why: '无唤醒，白名单不适用' },
+    8: { v: NA, why: '不做人闸判定，approve 合法性由 validate 事后审计' },
+    9: { v: P, why: '错误直接返回 exit code + JSON error，不静默' },
+    10: { v: NA, why: '无常驻，无装载态' },
+    11: { v: NA, why: '无唤醒，注意力层不适用' },
+    12: { v: NA, why: '无唤醒' },
+    13: { v: P, why: '跑在用户 node 上，版本由 package.json engines 约束' },
+  },
+  'third-host(TODO)': Object.fromEntries(CRITERIA.map(c => [c.id, { v: S, why: '宿主未选定：等用户拍 Cursor / Codex CLI / Claude Code 之一' }])),
+};
+
+const VERDICTS = new Set([P, F, S, NA]);
+
+// 规则抽成函数，好让 --selftest 在变异的矩阵上跑同一套规则——
+// 「空格=FAIL」「SKIP 要理由」「FAIL 不许上线」这三条必须先见过它红，才允许它守门。
+function validate(matrix, criteria) {
+  const problems = [];
+  for (const [host, cells] of Object.entries(matrix)) {
+    for (const c of criteria) {
+      const cell = cells[c.id];
+      if (!cell) { problems.push(`${host} × #${c.id} ${c.name}：**空格**（禁止缺省 PASS）`); continue; }
+      if (!VERDICTS.has(cell.v)) problems.push(`${host} × #${c.id}：结论非法 ${cell.v}`);
+      if ((cell.v === S || cell.v === NA) && !(cell.why && cell.why.trim())) problems.push(`${host} × #${c.id}：${cell.v} 必须写理由`);
+      if (cell.v === F) problems.push(`${host} × #${c.id} ${c.name}：FAIL——不能上线`);
+      if (c.kind === 'impl' && cell.v === F) problems.push(`${host} × #${c.id}：impl 类不该判 FAIL（写进说明即可）`);
+    }
+  }
+  return problems;
+}
+
+if (process.argv.includes('--selftest')) {
+  const clone = (m) => JSON.parse(JSON.stringify(m));
+  const cases = [
+    ['删掉一格 → 必须报空格', () => { const m = clone(MATRIX); delete m['dsh-plugin'][5]; return m; }, /空格/],
+    ['放一个 FAIL → 必须报不能上线', () => { const m = clone(MATRIX); m['qoder-hook'][7] = { v: 'FAIL', why: 'x' }; return m; }, /FAIL——不能上线/],
+    ['SKIP 去掉理由 → 必须报缺理由', () => { const m = clone(MATRIX); m['dsh-plugin'][12] = { v: 'SKIP', why: '' }; return m; }, /必须写理由/],
+  ];
+  let bad = 0;
+  for (const [name, make, expect] of cases) {
+    const ps = validate(make(), CRITERIA);
+    const hit = ps.some(p => expect.test(p));
+    console.log((hit ? '✔ ' : '✘ ') + name + '  → ' + (hit ? ps[0] : '没报出来（规则失效）'));
+    if (!hit) bad++;
+  }
+  const clean = validate(MATRIX, CRITERIA);
+  console.log((clean.length === 0 ? '✔ ' : '✘ ') + '原矩阵应无问题  → ' + (clean.length === 0 ? '0 条' : clean[0]));
+  if (clean.length) bad++;
+  process.exit(bad ? 1 : 0);
+}
+
+const problems = validate(MATRIX, CRITERIA);
+
+const pad = (s, n) => String(s) + ' '.repeat(Math.max(0, n - [...String(s)].reduce((a, ch) => a + (ch.charCodeAt(0) > 255 ? 2 : 1), 0)));
+const hosts = Object.keys(MATRIX);
+console.log(pad('判据', 52) + hosts.map(h => pad(h, 20)).join(''));
+console.log('-'.repeat(52 + 20 * hosts.length));
+for (const c of CRITERIA) {
+  const row = hosts.map(h => pad(MATRIX[h][c.id] ? MATRIX[h][c.id].v : '（空）', 20)).join('');
+  console.log(pad(`#${c.id} ${c.kind === 'req' ? '[要]' : '[选]'} ${c.name}`, 52) + row);
+}
+
+const counts = {};
+for (const c of CRITERIA) for (const h of hosts) {
+  const v = MATRIX[h][c.id] && MATRIX[h][c.id].v;
+  counts[v] = (counts[v] || 0) + 1;
+}
+console.log(`\n${hosts.length} 宿主 × ${CRITERIA.length} 判据 = ${hosts.length * CRITERIA.length} 格：` +
+  Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' / '));
+
+if (problems.length) {
+  console.log('\n问题：');
+  for (const p of problems) console.log('  ✘ ' + p);
+  process.exit(1);
+}
+console.log('✔ 无空格、无 FAIL、SKIP/NA 均已给理由');

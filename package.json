@@ -34,9 +34,10 @@
     "test:plugin": "node --test \"adapters/dsh/plugin/shuttle-wake/test/*.test.mjs\"",
     "test:console": "node --test \"apps/console/test/*.test.mjs\"",
     "test:conformance": "node tools/adapter-conformance.mjs",
+    "test:matrix": "node tools/conformance-matrix.mjs",
     "test:docs": "node tools/docs-links.mjs",
     "start:console": "node apps/console/server.mjs",
-    "test:all": "npm run test && npm run test:plugin && npm run test:qoder && npm run test:console && npm run test:docs && npm run test:conformance",
+    "test:all": "npm run test && npm run test:plugin && npm run test:qoder && npm run test:console && npm run test:docs && npm run test:conformance && npm run test:matrix",
     "test:qoder": "node --test \"adapters/qoder/test/*.test.mjs\""
   },
   "engines": {
