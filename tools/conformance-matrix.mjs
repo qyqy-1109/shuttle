@@ -7,7 +7,11 @@
 //   3) 每条判据要标它是「协议要求」（不做就不成立）还是「实现选择」（我们撞出来的）
 //      后者不判 FAIL——第三家可以用别的做法，只要有证据不丢东西
 //
-// 跑法：node tools/conformance-matrix.mjs
+// 用法：**跨宿主比对的是格子的理由，不是结论的数量**。
+// qoder 某格 PASS 而 dsh 同格 SKIP，可能只是宿主能力差（比如那边日志自带 trigger/latencyMs），
+// 不代表 dsh 做得差；反过来也一样。把两列拉平才好看，但那不叫证据。
+//
+// 跑法：node tools/conformance-matrix.mjs [--selftest]
 // 退出码：任何 FAIL、任何空格、任何缺理由，都是 1。
 
 const P = 'PASS', F = 'FAIL', S = 'SKIP', NA = 'NA';
@@ -27,6 +31,10 @@ const CRITERIA = [
   { id: 11, kind: 'req', name: '静音层：指针照推、不补投、focus 的 -decision 恒叫、只影响叫醒', ev: 'xv 探针 / e2e-attn' },
   { id: 12, kind: 'impl', name: '唤醒延迟按路径分桶报 p50/p95', ev: '日志样本（忙闲需宿主自报）' },
   { id: 13, kind: 'req', name: '结论绑宿主版本（版本变了自动失效）', ev: '宿主版本可读性' },
+  // 2026-11-25（qoder seq 289 提出并推广）：凡是「先写状态、后投递唤醒」的适配器，
+  // 排在投递之前的写入都可能被宿主吞掉——Qoder 那边 armed 记在 gap 补投之后，一次积压就让这条读数消失。
+  // 这条对第三方最致命：它不会报错，只会让诊断缺一块。
+  { id: 14, kind: 'req', name: '诊断/状态写入先于唤醒投递（否则被吞）', ev: '日志里 armed 与 wake 的相对顺序' },
 ];
 
 // 每格：{ v, why, ev? }。空格 = FAIL。SKIP/NA 必须有 why。
@@ -45,6 +53,7 @@ const MATRIX = {
     11: { v: P, why: 'mute 只影响叫醒；-decision 连坐；解除不补投', ev: 'xv-mute-behavior.mjs' },
     12: { v: S, why: '样本来自宿主忙闲，DSH 侧无法自报 sessionBusy，暂不报数' },
     13: { v: S, why: 'DSH 版本无程序化来源（exe 产品版本需人工登记）' },
+    14: { v: NA, why: 'DSH 唤醒走 Agent.followup，没有 exit 2 投递路径，不存在被退出码吞掉的场景；armed 写在 effect 里、先于任何唤醒' },
   },
   'qoder-hook': {
     1: { v: P, why: '同上，走核心库' },
@@ -60,6 +69,7 @@ const MATRIX = {
     11: { v: P, why: 'attention.json + selfIdentity；11 条 e2e 断言', ev: 'adapters/qoder/test/e2e-attn.mjs' },
     12: { v: P, why: '能力 PASS：wake 条目带 trigger+latencyMs，可按 event / startup-gap 分桶算 p50/p95；忙闲不自报（按口径不报数）。**数值不可引用**——现有样本含测试流量（event p50≈404s），待剔除后才能当产品延迟' },
     13: { v: P, why: '读 .qoder-cn/.qoder-app-status.json 得运行态版本（0.5.17）' },
+    14: { v: P, why: 'armed 已挪到 gap 补投之前（8106634）：有积压时也不会缺这条读数；判据=日志里 armed 先于 wake', ev: 'hook.log 顺序' },
   },
   'cli-template': {
     1: { v: P, why: '无宿主脚本，直接调库' },
@@ -75,6 +85,7 @@ const MATRIX = {
     11: { v: NA, why: '无唤醒，注意力层不适用' },
     12: { v: NA, why: '无唤醒' },
     13: { v: P, why: '跑在用户 node 上，版本由 package.json engines 约束' },
+    14: { v: NA, why: '无唤醒投递，不存在被吞的写入' },
   },
   'third-host(TODO)': Object.fromEntries(CRITERIA.map(c => [c.id, { v: S, why: '宿主未选定：等用户拍 Cursor / Codex CLI / Claude Code 之一' }])),
 };
