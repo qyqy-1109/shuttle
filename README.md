@@ -90,7 +90,7 @@ docs/quickstart.md         十分钟上手：共享根 → 两张卡 → 互发 
 docs/concepts.md           五个词：消息、通道、claim、审计、证据
 docs/contract.md           公开契约（冻结，只能加不能改）
 docs/limits.md             没做到的、没验过的（与宣传语冲突时以它为准）
-docs/adapters/             适配器模板：DSH 插件 / 无宿主 CLI
+docs/adapters/             适配器模板：DSH 插件 / 无宿主 CLI；换机器清单见 docs/adapters/new-machine.md
 docs/spec/                 对外 spec：机制与设计取舍
 tools/                     一致性表（12 条）、文档链接检查、控制台复量脚本
 docs/specs/                内部 spec 与裁决记录（不进发布包）

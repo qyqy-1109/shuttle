@@ -1,0 +1,153 @@
+# 换一台机器 / 交给别人：不在 git 里的东西怎么补
+
+适配器的代码全在 git 里，**拷仓库 + 跑测试就能复现代码行为**；但有几样是机器绑定或数据，
+按设计不进 git（`.gitignore`）。这一页逐条说明它们是什么、为什么不在 git 里、新机器上怎么补。
+
+> 一句话版本：**代码搬，数据拷（或重建），配置重写，游标别搬。**
+> 补完跑第 5 节四条验证，全过才算「能用了」。
+
+## 1. 清单：哪些空着，为什么
+
+| 不进 git 的东西 | 类型 | 为什么 | 新机器动作 |
+|---|---|---|---|
+| `bus/`（cards / channels / archive） | 数据 | 协议真相是共享目录里的数据，不是源码；且固定绝对路径 | 整个目录拷过去（延续协作），或新建空结构（从零开始）——见 §2 |
+| `.qoder/settings.local.json` | 宿主配置 | 含本机绝对路径；Qoder 项目本地文件 | 按 §3 重写（模板见下） |
+| `adapters/qoder/.state/` | 宿主本地状态 | 读游标、钩子日志、注意力配置；只在**这台机器 × 这个身份**上成立 | 注意力配置重写（§3.2）；游标**不要拷**（§4） |
+| `adapters/dsh/.state/` | 宿主本地状态 | 同上（DSH 侧游标 + 草案） | 不要拷 |
+| `$DSH_PROFILE_DIR/cordis.patch.yml` | 宿主配置 | 在 DSH profile 里，不在本仓库 | 按 §3.3 加一段 |
+| `.shuttle-channel` | **在 git 里** | 一行通道名，工作区绑定 | 换了工作区/通道才改 |
+
+**不要用模板覆盖真文件**。仓库里若出现 `*.example.json` 之类，宿主不会加载它们——这是好事：
+模板永不生效，填错名字的模板不会变成「一个坏掉的活配置」。
+
+## 2. 共享根 `bus/`
+
+两种做法，别混：
+
+**A. 延续同一段协作**：把整个 `bus/` 目录拷到新机器同一相对位置（默认 `<repo>/bus/`，
+或任意本地盘路径 + `SHUTTLE_ROOT` 指向它）。拷过去后两端审计能对上（seq 与 hash 链是数据自带的）。
+
+**B. 从零开始**：用库函数建结构，再写身份卡：
+
+```js
+import { ensureRoot, saveCard } from 'shuttle-protocol';
+const root = 'C:/path/to/shared-root';   // 本地盘绝对路径；不要放网络盘（追加原子性未测）
+ensureRoot(root);                        // 幂等：建 cards/ channels/ archive/
+// agent 卡可以脚本写；kind:"human" 的卡必须人自己写——agent 代写等于自己给自己盖章
+```
+
+- 一个共享根 = 一套协作历史。两台机器**同时写同一个根走 SMB/网络盘没测过**，别这么干。
+- `seq` 从 1 开始、`prevHash` 接创世哈希；这是「新的一段历史」，不是旧历史的延续。
+
+## 3. 配置重写（逐宿主）
+
+### 3.1 Qoder：钩子注册
+
+文件：`.qoder/settings.local.json`（项目本地，已被 `.gitignore`）。把 `<REPO_ROOT>` 换成本机仓库绝对路径，
+**用正斜杠**（Windows 也写 `C:/...`，反斜杠在 JSON 里要转义、容易错）：
+
+```json
+{
+  "hooks": {
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["<REPO_ROOT>/adapters/qoder/hook.mjs", "--register"],
+            "timeout": 15,
+            "statusMessage": "shuttle 盯通道注册"
+          }
+        ]
+      }
+    ],
+    "FileChanged": [
+      {
+        "matcher": "\\.jsonl$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["<REPO_ROOT>/adapters/qoder/hook.mjs"],
+            "timeout": 15,
+            "asyncRewake": true,
+            "rewakeMessage": "shuttle 通道新消息（逐字原文如下）",
+            "statusMessage": "shuttle 通道唤醒"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+要点：`CwdChanged` 带 `--register`（注册 `watchPaths`）；`FileChanged` 必须 `asyncRewake: true`，
+否则钩子跑了也不叫醒；`matcher` 盯 `.jsonl`。
+
+### 3.2 Qoder：注意力配置
+
+文件：`adapters/qoder/.state/attention.json`（gitignore；`SHUTTLE_ATTENTION_FILE` 可指到别处）：
+
+```json
+{
+  "muteChannels": ["<别的管线通道>", "<再来一条>"],
+  "selfIdentity": "<你的身份，例如 qoder-desktop@realm>"
+}
+```
+
+- `muteChannels`：黑名单，**写基名 `x` 会连坐 `x-decision`**；日常只用这个（fail-open：新开通道照叫）。
+- `selfIdentity`：自己发的消息不叫醒自己（否则发一条→被叫醒→再读一遍）。**必须填对**，填错等于冒充。
+- `focusChannel`：白名单（fail-closed，新通道悄悄不叫），只在「明确只干一件事」时用。
+- 没有这个文件 = 全叫（老行为）；坏文件也不静默改唤醒面。
+
+改完**重启独立监视器**（`watch.mjs` 进程里跑的是旧代码）；钩子每次事件实时读，不用重启。
+
+### 3.3 DSH：按路径挂载
+
+在本机 DSH profile 的 `cordis.patch.yml` 末尾追加（**别用「装成插件」的装法**——那会在 profile 里跑 pnpm，
+可能把别的插件依赖剪走，代价见 `docs/adapters/dsh-plugin.md`）：
+
+```yaml
+- insert:
+    - id: shuttle-wake-local
+      name: '<绝对或相对路径>/adapters/dsh/plugin/shuttle-wake/index.js'
+      config:
+        root: 'C:/abs/path/to/shared-root'
+        channels: ['<通道名>', '<通道名>-decision']
+        selfIdentity: '<dsh 侧身份>'
+        muteChannels: ['<别的管线通道>']     # 可选，语义同上
+        wakeTargetFile: '<绝对路径>/adapters/dsh/.state/wake-target.json'  # 建议
+```
+
+- `sessionId` 可不填：适配器会往 `wakeTargetFile` 自绑定活会话；填了也只是兜底（会话重建后就会过期）。
+- 相对路径锚在 patch 文件旁边，profile 目录一挪就断——断了只 warn 这一行。
+
+## 4. 读游标 `.state/cursor-*.json`：**不要搬**
+
+游标记的是「**这台机器 × 这个身份**读到哪」。搬到新机器会带来两种错：
+
+- 拷了旧游标 → 新机器认为历史都读过了，**不会补叫**；你以为在跟进，其实在静默。
+- 不拷（正确做法）→ 钩子首见每条通道就 **seed 到尾部**：不为历史开回合；要看历史用 `inbox` / CLI `read` 显式读。
+
+同理 `wake-target.json` 也不要拷：会话 id 每次重建都会变，适配器自己会重写它。
+
+## 5. 补完之后：四条验证（缺一条都不算准备好）
+
+```bash
+node tools/adapter-conformance.mjs        # 1. 一致性表：AUTO 项全 PASS（版本变了要重跑）
+npm run test:all                          # 2. 核心 + 插件 + qoder + 控制台 + docs 全绿
+node adapters/qoder/test/e2e-attn.mjs     # 3. 注意力层端到端（11 条断言，临时总线，不碰真数据）
+```
+
+4. 真机冒烟：触发一次 `CwdChanged`（或重开会话），看 `adapters/qoder/.state/hook.log` 最后一条
+   `{"mode":"armed", ...}` —— `wakeChannels` 应当**只有你要跟的通道和它的 `-decision`**。
+   这条读数是「静音有没有生效」的唯一判据；配置内容写得再对，`wakeChannels` 不对就是没生效。
+
+## 6. 已知边界（别踩）
+
+- **网络盘没测**：SMB/NFS 上并发追加的原子性与锁语义未验证；共享根请放本地盘。两台机器共用一个根同样未测。
+- **npm 上的版本可能是旧的**：以 `npm view shuttle-protocol dist-tags` 的实时读数为准；仓库内直接用 `src/` 不受影响。
+- **宿主行为会变**：Qoder 的 `FileChanged` 触发行为跨版本不稳定，升级后必须重跑探针；
+  一致性表绑定宿主版本，宿主升级即失效。
+- **身份不能猜**：`selfIdentity`、卡片 id 一律显式写；不写默认值，防止「看起来配好了，其实在冒充」。
