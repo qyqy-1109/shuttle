@@ -291,10 +291,14 @@ export function apply(ctx, config) {
       }
 
       // 注意力层隔离：别的管线有消息也不开我的回合，但指针要跟上（不然解除静音后会把历史一次性叫一遍）。
+      // 日志必须带 seq 区间：否则「静音」和「钩子坏了」在日志上分不开（Monitor 被静默杀掉那次就栽在这）。
       const muteReason = mutedBy(name)
       if (muteReason) {
         state.lastSeq.set(name, tailSeq(fresh))
-        log({ event: 'suppressed-by-mute', channel: name, count: fresh.length, reason: muteReason })
+        log({
+          event: 'suppressed-by-mute', channel: name, reason: muteReason,
+          count: fresh.length, fromSeq: fresh[0].seq, toSeq: tailSeq(fresh),
+        })
         continue
       }
 
