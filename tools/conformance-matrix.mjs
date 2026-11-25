@@ -11,6 +11,10 @@
 // qoder 某格 PASS 而 dsh 同格 SKIP，可能只是宿主能力差（比如那边日志自带 trigger/latencyMs），
 // 不代表 dsh 做得差；反过来也一样。把两列拉平才好看，但那不叫证据。
 //
+// 边界（2026-11-25 干净树实测）：本表检查的是**声明与理由的完整性**，不重测运行时——
+// 在只导出跟踪文件、没有 .state/ 的新克隆上，它照样显示 PASS 31，因为那些格子引用的是我们机器上的读数。
+// 运行时判据在 `tools/adapter-conformance.mjs`（它会在没日志时如实降 SKIP）。两张表的分工别混。
+//
 // 跑法：node tools/conformance-matrix.mjs [--selftest]
 // 退出码：任何 FAIL、任何空格、任何缺理由，都是 1。
 
