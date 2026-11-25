@@ -10,6 +10,7 @@ import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveRoot } from '../dsh/root.js';
 import { ensureRoot, readMessages } from '../../src/index.js';
+import { loadAttention, mutedBy } from './attention.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -45,6 +46,13 @@ export function watchChannels(root, onMessages, { debounceMs = 30 } = {}) {
     const floor = sharedCursor(ch);
     if (floor !== null) msgs = msgs.filter(m => m.seq > floor);
     if (!msgs.length) return;
+    // 注意力层：静音通道照推游标、照常可读，只是不往 stdout（通知面）出。
+    // 留痕走 stderr：Monitor 只消费 stdout，stderr 不会被当成新事件；判静音照 hook.log 的 wakeChannels。
+    const reason = mutedBy(ch, loadAttention());
+    if (reason) {
+      console.error(JSON.stringify({ mode: 'suppressed-by-mute', channel: ch, reason, count: msgs.length, fromSeq: msgs[0].seq, toSeq: msgs[msgs.length - 1].seq }));
+      return;
+    }
     onMessages(ch, msgs);
   };
   return fs.watch(dir, (_eventType, filename) => {

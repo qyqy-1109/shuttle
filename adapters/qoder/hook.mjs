@@ -8,6 +8,9 @@
 //    唤醒器在推送前先尊重拉取位（lastSeq）——「推不能比拉更旧」，已拉过的不再叫醒。
 // #7 act 白名单：只叫 wakeActs；claim / release 不叫（对侧自己排的队）。
 // #8 decision 通道只认 human 卡片的 approve/reject（非 human 记 non-human-gate-suppressed）。
+// #9 注意力层（2026-11-25）：focusChannel 只叫它和它的 -decision，muteChannels 黑名单优先级更高；
+//    被压制 = 指针照推、hook.log 记 suppressed-by-mute（channel/reason/count/fromSeq/toSeq）、不补叫。
+//    静音只影响叫醒，不影响可读；谁开静音谁放弃那段的唤醒保证（docs/limits.md）。
 //
 // 投递语义（双指针，at-least-once）：lastSeq=已确认消费位（拉取或确认推进），wakeSeq=最近唤醒覆盖位。
 //   tail<=lastSeq → 无事；tail==wakeSeq>lastSeq → 视为已消费推进；否则构建唤醒（lastSeq+1..tail），
@@ -17,9 +20,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRoot } from '../dsh/root.js';
 import { readMessages, loadCards } from '../../src/index.js';
+import { loadAttention, mutedBy } from './attention.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const STATE = path.join(here, '.state');
+const STATE = process.env.SHUTTLE_STATE_DIR ? path.resolve(process.env.SHUTTLE_STATE_DIR) : path.join(here, '.state');
 const CURSOR_DIR = process.env.SHUTTLE_CURSOR_DIR || STATE; // #4：与 CLI inbox 共用
 const ROOT = resolveRoot(here);
 const register = process.argv.includes('--register');
@@ -89,6 +93,17 @@ function deliver(ch, st, eventName, trigger) {
     log({ mode: 'confirm-advance', channel: ch, cursor: st.wakeSeq });
     registerOut(eventName, `cursor=${st.wakeSeq}`);
   }
+  // 注意力层（2026-11-25，与 DSH 插件逐字同义）：静音只影响叫不叫醒，不影响可读。
+  // 指针必须照推——不推的话解除静音会把历史一次性叫一遍；推进即放弃这段的唤醒保证（at-least-once 的唯一例外，见 docs/limits.md）。
+  // 诊断只落 hook.log 不落 stdout：stdout 是喂给模型/宿主的唤醒载荷，写在那儿会被当成上下文，且会话一断就没了。
+  const att = loadAttention();
+  const muteReason = mutedBy(ch, att);
+  if (muteReason) {
+    const skipped = msgs.filter(m => m.seq > st.lastSeq);
+    saveState(ch, { lastSeq: tail, wakeSeq: tail });
+    log({ mode: 'suppressed-by-mute', channel: ch, reason: muteReason, count: skipped.length, fromSeq: skipped[0]?.seq ?? null, toSeq: tail, focusChannel: att.focusChannel || null, muteChannels: att.muteChannels });
+    return; // 不 exit：startup 的 gap 检查要接着看其它通道，事件路径由调用方收尾
+  }
   let fresh = msgs.filter(m => m.seq > st.lastSeq);
   // 已拉过的不再叫醒（推不能比拉旧）——拉取位在 st.lastSeq 里，天然满足；这里再挡一道 wakeSeq 之前的重放
   // #7 / #8 过滤
@@ -147,8 +162,13 @@ if (isStartup) {
     const tail = msgs.length ? msgs[msgs.length - 1].seq : 0;
     if (tail > st.lastSeq) deliver(ch, st, eventName, 'startup-gap');
   }
+  // 判「静音有没有生效」只看 wakeChannels，不用猜（与 DSH 插件 armed 同型）
+  const att0 = loadAttention();
+  const armedCh = channelFiles().map(f => path.basename(f).slice(0, -6));
+  log({ mode: 'armed', channels: armedCh, focusChannel: att0.focusChannel || null, muteChannels: att0.muteChannels, wakeChannels: armedCh.filter(c => !mutedBy(c, att0)) });
   registerOut(eventName, 'startup gap check done');
 }
 
 if (!touched) registerOut('FileChanged');
 deliver(touched, loadState(touched), 'FileChanged', 'event');
+registerOut('FileChanged', 'no wake (muted/focus-suppressed — see hook.log)');
