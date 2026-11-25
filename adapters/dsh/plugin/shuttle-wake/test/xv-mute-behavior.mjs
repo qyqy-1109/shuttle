@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ensureRoot, send } from '../../../../../src/index.js';
 import { apply } from '../index.js';
 
-const CHANNELS = ['shuttle-p1', 'shuttle-p1-decision', 'loom-p1', 'loom-p1-decision', 'demo-room', 'brand-new-pipeline'];
+const CHANNELS = ['shuttle-p1', 'shuttle-p1-decision', 'loom-p1', 'loom-p1-decision', 'demo-room', 'demo-room-decision', 'brand-new-pipeline'];
 const MUTE = ['loom-p1', 'demo-room'];
 
 const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'xv-')));
@@ -37,7 +37,7 @@ for (const c of calls) {
 }
 console.log('通道\t\t\tDSH 行为');
 for (const ch of CHANNELS) console.log(ch.padEnd(24), wokeSet.has(ch) ? '叫醒' : 'muted');
-console.log('\nwake 次数 =', calls.length, '（应叫醒 3 条：shuttle-p1 / shuttle-p1-decision / brand-new-pipeline）');
+console.log('\nwake 次数 =', calls.length, '（应叫醒 3 条：shuttle-p1 / shuttle-p1-decision / brand-new-pipeline；静音 4 条含 demo-room 的 -decision 连坐）');
 const log = fs.readFileSync(path.join(root, 'wake.log'), 'utf8');
 console.log('suppressed-by-mute 记录 =', (log.match(/suppressed-by-mute/g) || []).length);
 disposer && disposer();
