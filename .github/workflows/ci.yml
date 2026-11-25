@@ -1,0 +1,26 @@
+# CI：一条命令跑完全部检查。判据是读数，不是“应该能过”。
+# 新克隆没有 adapters/*/.state/（gitignore），一致性表会把依赖本地日志的判据标 SKIP——
+# SKIP ≠ 绿：它在说“这条还没在本机跑过”。CI 里这属于预期状态，不算失败。
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: node version (read runtime, not docs)
+        run: node --version
+      - name: test:all
+        run: npm run test:all

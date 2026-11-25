@@ -15,3 +15,6 @@ node_modules/
 
 # 控制台本地运行日志
 apps/console/.server.*
+
+# 消息草稿/临时产物（一律先落文件再入参）
+.tmp/

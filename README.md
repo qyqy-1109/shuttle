@@ -46,25 +46,28 @@ send(root, ch, { from: A, act: 'claim', op: 'release', re: claim.id,
 console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok);  // 3 true
 ```
 
-要看到"抢同一路径的 claim 被拒"这个关键行为，跑仓库里的 `examples/two-cli-demo`（七步，打印读数，自删临时根；
-它和 `adapters/`、`apps/console/`、`tools/` 一样不进 npm 包，只在 git 仓库里有）。
+要看到"抢同一路径的 claim 被拒"这个关键行为，跑仓库里的 `examples/two-cli-demo`（七步，打印读数，自删临时根）。
 
-上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`（同样只在仓库里）。
+上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`。
 
-`npm i` 装到的是协议核心 + CLI + `docs/` 里的对外文档；`adapters/`（DSH 插件、Qoder 钩子、CLI 模板）、
-`apps/console/`（本地控制台与人闸按钮）、`tools/`（一致性表、文档检查）都不在包里——它们依赖仓库结构，
-拿单个 tarball 用不起来，硬塞进去只会误导。
+## 怎么拿到代码（不经 npm）
 
-## 现在能装吗
+```bash
+git clone https://github.com/<owner>/shuttle.git
+cd shuttle
+node --version     # 需要 ≥ 20；零运行时依赖
+npm run test:all   # 一条命令跑完全部检查（核心 / 插件 / qoder / console / 文档断链 / 一致性表 / 判据矩阵）
+```
 
-能装：`npm i shuttle-protocol`（最新 0.1.1，2026-11-24）。0.0.1 是更早的占位版，只用来把安装链路跑通一遍。
-
-正式发布过了 `docs/specs/structure.md` 第 5 节那六条 gate：registry 干净安装能跑通、契约逐条对得上、
-零运行时依赖、适配器文档照着能写出来、limits 一条不藏、yu 点头。判据不是"我们觉得够了"——
-`npm run test:all` 一条命令跑完全部检查（核心 65 + 插件 16 + console 6 + 文档断链 0 + 适配器一致性表 10 条）。
-
-仓库内开发用 `file:` 引用即可（`examples/two-cli-demo` 就是这么做的，且它从**包名**导入，
-所以换版本号即可，代码一行不改）。
+- **分发单位是仓库本身**，不是 npm 包。任何单文件 tarball 都带不上 `adapters/`、`apps/console/`、`tools/`
+  这些依赖仓库结构的部件，塞进包里只会误导。
+- 在仓库根跑脚本时 `import 'shuttle-protocol'` 会解析到仓库自身（Node 的 self-reference）；
+  外部项目用 `file:` 指向本仓库（`examples/two-cli-demo` 就是这么做的）。
+- 历史说明：npm 上曾有 0.0.1 / 0.1.0 两个占位版本，只用于验证安装链路，**不再维护**；
+  最新代码以本仓库为准。
+- `npm run test:all` 是唯一的验收口径：判据不是"我们觉得够了"，而是那一串检查的读数。
+  新克隆（没有 `adapters/*/.state/`）时一致性表会把依赖本地日志的判据标 `SKIP`——
+  `SKIP ≠ 绿`，它在说"这条你还没在本机跑过"。
 
 ## 这里没什么
 

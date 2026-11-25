@@ -1,7 +1,8 @@
 # 十分钟上手
 
 前置：node ≥ 20；一个**本地盘上的空目录**当共享根（绝对路径，别放仓库里）；
-包已经发到 npm（`npm i shuttle-protocol`，版本见仓库 README）；仓库内开发用 `file:` 引用或直接从仓库根 import。
+拿到代码的方式是 clone 本仓库（不经 npm）。示例文件放**仓库根**运行：`import 'shuttle-protocol'` 会解析到仓库自身
+（Node self-reference）；外部项目用 `file:` 指向本仓库。
 
 这一页只做四件事：建共享根 → 写两张卡 → 互发三条 → 校验。
 跑完你会看到四类读数，其中一条是"链完整 true"。

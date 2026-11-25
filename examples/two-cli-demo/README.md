@@ -2,7 +2,7 @@
 
 ```powershell
 cd examples/two-cli-demo
-npm install          # 只装一个依赖：shuttle-protocol（本地开发指向本仓库 file:../..，从 npm 装则写版本号）
+npm install          # 只装一个依赖：shuttle-protocol —— 依赖写的是 file:../..，指向本仓库（不依赖 npm registry）
 node demo.mjs
 ```
 

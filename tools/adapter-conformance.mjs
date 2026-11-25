@@ -7,7 +7,9 @@
 // 判据分三类，别混着说：
 //   AUTO    — 这份工具当场能判，退出码非 0 即不许上线
 //   MANUAL  — 需要真宿主/需要浏览器/需要宿外环境，工具只能指出「该去测什么、用什么量」
-//   SKIP    — 依赖的东西这台机器上没有（例如宿主版本号拿不到），要人工补
+//   SKIP    — 依赖的东西这台机器上没有（例如宿主版本号拿不到、.state/ 在新克隆/CI 上不存在），要人工补
+//             **SKIP ≠ 绿**：它表示「这条没验过」，不是「过了」。新克隆第一眼看到 SKIP 是正常的；
+//             判据依赖本地日志的，绝不许因为没有日志就判 FAIL——那会把「还没跑过」误报成「坏了」。
 //
 // 跑法：node tools/adapter-conformance.mjs
 // 退出码：任何 AUTO 判 FAIL 就是 1。
@@ -21,6 +23,19 @@ const read = (p) => { try { return fs.readFileSync(path.join(ROOT, p), 'utf8'); 
 const has = (s, ...needles) => needles.every(n => s && s.includes(n));
 const rows = [];
 const add = (id, name, verdict, evidence) => rows.push({ id, name, verdict, evidence });
+
+// 本地运行时状态（.state/）是 gitignore 的：新克隆 / CI 上不存在。
+// --fresh 强制按「无状态」处理（CI 显式用）；两个日志都缺时也按无状态处理。
+const STATE_FILES = {
+  dshWakeLog: path.join(ROOT, 'adapters/dsh/.state/wake-log.jsonl'),
+  qoderHookLog: path.join(ROOT, 'adapters/qoder/.state/hook.log'),
+};
+const FORCE_FRESH = process.argv.includes('--fresh');
+const hasState = {
+  dshWakeLog: !FORCE_FRESH && fs.existsSync(STATE_FILES.dshWakeLog),
+  qoderHookLog: !FORCE_FRESH && fs.existsSync(STATE_FILES.qoderHookLog),
+};
+const FRESH_REASON = '无本地运行时状态（.state/ 在新克隆/CI 上不存在）：在宿主里真跑一轮后重跑本表；源码侧已静态核过'
 
 // ── 1. 逐字往返（能读写的第一档）──────────────────────────────────
 {
@@ -72,8 +87,10 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
 {
   const plugin = read('adapters/dsh/plugin/shuttle-wake/index.js') || '';
   const log = read('adapters/dsh/.state/wake-log.jsonl') || '';
-  add(5, '唤醒目标按运行时自绑定（不写死会话 id）', (has(plugin, 'wakeTargetFile') && log.includes('target-resolved')) ? 'PASS' : 'FAIL',
-    `plugin 支持 wakeTargetFile=${has(plugin, 'wakeTargetFile')}；wake-log 有 target-resolved=${log.includes('target-resolved')}`);
+  add(5, '唤醒目标按运行时自绑定（不写死会话 id）', !hasState.dshWakeLog ? 'SKIP' : (has(plugin, 'wakeTargetFile') && log.includes('target-resolved')) ? 'PASS' : 'FAIL',
+    hasState.dshWakeLog
+      ? `plugin 支持 wakeTargetFile=${has(plugin, 'wakeTargetFile')}；wake-log 有 target-resolved=${log.includes('target-resolved')}`
+      : `${FRESH_REASON}（plugin 支持 wakeTargetFile=${has(plugin, 'wakeTargetFile')}）`);
 }
 
 // ── 6. 多通道订阅，且 <name>-decision 必须在内 ──────────────────
@@ -82,8 +99,10 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
   const log = read('adapters/dsh/.state/wake-log.jsonl') || '';
   const armed = log.split('\n').reverse().find(l => l.includes('"armed"'));
   const chans = armed ? (JSON.parse(armed).channels || []) : [];
-  add(6, '多通道订阅 + decision 通道自动纳入', (has(plugin, 'includeDecision') && chans.some(c => c.endsWith('-decision'))) ? 'PASS' : 'FAIL',
-    `armed.channels=${JSON.stringify(chans)}`);
+  add(6, '多通道订阅 + decision 通道自动纳入', !hasState.dshWakeLog ? 'SKIP' : (has(plugin, 'includeDecision') && chans.some(c => c.endsWith('-decision'))) ? 'PASS' : 'FAIL',
+    hasState.dshWakeLog
+      ? `armed.channels=${JSON.stringify(chans)}`
+      : `${FRESH_REASON}（plugin 有 includeDecision=${has(plugin, 'includeDecision')}）`);
 }
 
 // ── 7. act 白名单必须含 approve/reject ─────────────────────────
@@ -124,8 +143,11 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
 {
   const wake = read('adapters/dsh/.state/wake-log.jsonl') || '';
   const hook = read('adapters/qoder/.state/hook.log') || '';
-  add(10, '装载态可观测：有 armed / 有钩子日志', (wake.includes('"armed"') && hook.includes('"mode":"wake"')) ? 'PASS' : 'FAIL',
-    `dsh armed=${wake.includes('"armed"')} qoder wake 记录=${hook.includes('"mode":"wake"')}`);
+  const stateOk = hasState.dshWakeLog && hasState.qoderHookLog;
+  add(10, '装载态可观测：有 armed / 有钩子日志', !stateOk ? 'SKIP' : (wake.includes('"armed"') && hook.includes('"mode":"wake"')) ? 'PASS' : 'FAIL',
+    stateOk
+      ? `dsh armed=${wake.includes('"armed"')} qoder wake 记录=${hook.includes('"mode":"wake"')}`
+      : `${FRESH_REASON}（dsh 日志=${hasState.dshWakeLog}，qoder 日志=${hasState.qoderHookLog}）`);
 }
 
 // ── 11. 延迟按 (路径 × 来源) 分桶报 p50/p95，不报单次 ───────────
@@ -147,8 +169,10 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
     return `n=${s.length} p50=${q(0.5)}ms p95=${q(0.95)}ms max=${s.at(-1)}ms`;
   };
   const realtime = buckets['实时(gap=false)'];
-  add(11, '唤醒延迟：按触发路径分桶 + 忙闲自报（拿不到就不报数）', realtime.length >= 30 ? 'PASS' : 'MANUAL',
-    `实时桶：${stat(realtime)}；补投桶：${stat(buckets['补投(gap=true)'])}；老记录（无 gap 字段）：${buckets['未标注(老记录)'].length} 条。注：gap 不是维度，真正决定延迟的是「落盘时目标会话在不在跑回合」，而忙闲只有宿主能自报——拿不到就标 N/A，不假装。`);
+  add(11, '唤醒延迟：按触发路径分桶 + 忙闲自报（拿不到就不报数）', !hasState.qoderHookLog ? 'SKIP' : realtime.length >= 30 ? 'PASS' : 'MANUAL',
+    !hasState.qoderHookLog
+      ? `${FRESH_REASON}（延迟桶需要 hook.log 的 latencyMs/gap 样本）`
+      : `实时桶：${stat(realtime)}；补投桶：${stat(buckets['补投(gap=true)'])}；老记录（无 gap 字段）：${buckets['未标注(老记录)'].length} 条。注：gap 不是维度，真正决定延迟的是「落盘时目标会话在不在跑回合」，而忙闲只有宿主能自报——拿不到就标 N/A，不假装。`);
 }
 
 // ── 12. 表元信息绑宿主版本：版本变了没重跑，结论自动失效 ───────
