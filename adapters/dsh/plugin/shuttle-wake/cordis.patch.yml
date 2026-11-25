@@ -8,15 +8,15 @@
     - id: shuttle-wake
       name: '@local/shuttle-wake'
       config:
-        root: 'C:/Users/Windows/Desktop/shuttle/bus'
+        root: '<repo>/bus'
         channels: [shuttle-p1]
         includeDecision: true
         humanOnlyOnDecision: true
         readCardChannels: true
-        wakeTargetFile: 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/wake-target.json'
-        cursorFile: 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/cursor-dsh-lead_yu--{channel}.json'
+        wakeTargetFile: '<repo>/adapters/dsh/.state/wake-target.json'
+        cursorFile: '<repo>/adapters/dsh/.state/cursor-dsh-lead_yu--{channel}.json'
         sessionId: 'session-3d2642c8-f71b-4a62-98cc-84175f3b51fd'
         selfIdentity: 'dsh-lead@yu'
         debounceMs: 400
         minWakeIntervalMs: 10000
-        wakeLog: 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/wake-log.jsonl'
+        wakeLog: '<repo>/adapters/dsh/.state/wake-log.jsonl'

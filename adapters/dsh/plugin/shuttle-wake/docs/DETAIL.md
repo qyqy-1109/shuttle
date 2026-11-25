@@ -21,7 +21,7 @@
 
 | 键 | 说明 |
 |---|---|
-| `root` | 共享根，例如 `C:/Users/Windows/Desktop/shuttle/bus` |
+| `root` | 共享根，例如 `<repo>/bus` |
 | `channel` | 通道名，对应 `channels/<channel>.jsonl` |
 | `sessionId` | 要唤醒的会话 id（DSH 的 `DSH_SESSION_ID`，形如 `session-<uuid>`） |
 | `selfIdentity` | 本侧在通道上的身份，例如 `dsh-lead@yu`；来自它的消息不叫醒 |

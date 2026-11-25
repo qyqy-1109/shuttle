@@ -6,7 +6,7 @@
 ## 1. 共享根：只有一条路径
 
 ```
-C:\Users\Windows\Desktop\shuttle\bus
+<repo>\bus      # 例：D:\work\shuttle\bus；绝对路径 + 本地盘，下文一律用 <repo> 指代仓库根
 ```
 
 - **三方同一绝对路径**，`SHUTTLE_ROOT` 可覆盖，缺省即上面这条。
@@ -154,7 +154,7 @@ adapters\dsh\tools\restore-profile-nm.cmd -Check     # 与最近清单比对，�
     - id: shuttle-wake-local
       name: '../../../Desktop/shuttle/adapters/dsh/plugin/shuttle-wake/index.js'
       config:
-        root: 'C:/Users/Windows/Desktop/shuttle/bus'
+        root: '<repo>/bus'
         channel: shuttle-p1
         sessionId: 'session-<uuid>'
         selfIdentity: 'dsh-lead@yu'

@@ -7,8 +7,11 @@ import path from 'node:path';
 import { ensureRoot, send, saveCard } from '../../../../../src/index.js';
 import { apply } from '../index.js';
 
-const REAL = 'C:/Users/Windows/Desktop/shuttle/bus';
-const TARGET = 'C:/Users/Windows/Desktop/shuttle/adapters/dsh/.state/wake-target.json';
+// 开源版：不再硬编码本机路径。REAL 默认取本仓库的 bus/，可用 SHUTTLE_BUS 覆盖；
+// TARGET 默认取本仓库的 .state/，可用 SHUTTLE_WAKE_TARGET 覆盖。
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../../../..');
+const REAL = process.env.SHUTTLE_BUS || path.join(REPO_ROOT, 'bus');
+const TARGET = process.env.SHUTTLE_WAKE_TARGET || path.join(REPO_ROOT, 'adapters', 'dsh', '.state', 'wake-target.json');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-smoke-'));
 ensureRoot(root);
