@@ -27,6 +27,9 @@ const STATE = process.env.SHUTTLE_STATE_DIR ? path.resolve(process.env.SHUTTLE_S
 const CURSOR_DIR = process.env.SHUTTLE_CURSOR_DIR || STATE; // #4：与 CLI inbox 共用
 const ROOT = resolveRoot(here);
 const register = process.argv.includes('--register');
+// --log-only：只记账不唤醒（exit 0）。用于诊断期临时关掉注入，指针照推避免积压；
+// 与 asyncRewake=false 配套——否则 exit 2 在非 async 钩子里会变成阻断错误。
+const LOG_ONLY = process.argv.includes('--log-only');
 const WAKE_ACTS = ['status', 'propose', 'critique', 'measure', 'approve', 'reject']; // #7
 const GAP_POINTER_THRESHOLD = 20;
 
@@ -104,7 +107,13 @@ function deliver(ch, st, eventName, trigger) {
     log({ mode: 'suppressed-by-mute', channel: ch, reason: muteReason, count: skipped.length, fromSeq: skipped[0]?.seq ?? null, toSeq: tail, focusChannel: att.focusChannel || null, muteChannels: att.muteChannels });
     return; // 不 exit：startup 的 gap 检查要接着看其它通道，事件路径由调用方收尾
   }
-  let fresh = msgs.filter(m => m.seq > st.lastSeq);
+  // 重复投递修复（2026-11-25，用户报「唤醒串线」）：已宣布过的消息以 wakeSeq 为界**不再重发**。
+  // 旧逻辑从 lastSeq+1 重算，而 lastSeq 只在「安静事件」时才推进；通道一直有流量时它永远追不上，
+  // 于是每个事件都把 240 起的整段历史重新叫一遍（hook.log 实测同一 count=23 的 wake 重复出现）。
+  // 语义：wakeSeq = 已宣布位；lastSeq = 已确认消费位。两者取大做投递下界——
+  // 没宣布过的照投（不丢唤醒），宣布过的不再重复（不串线）。
+  const announced = Math.max(st.lastSeq ?? 0, st.wakeSeq ?? 0);
+  let fresh = msgs.filter(m => m.seq > announced);
   // 已拉过的不再叫醒（推不能比拉旧）——拉取位在 st.lastSeq 里，天然满足；这里再挡一道 wakeSeq 之前的重放
   // #7 / #8 过滤
   let suppressedAct = 0, suppressedHuman = 0, suppressedSelf = 0;
@@ -131,7 +140,11 @@ function deliver(ch, st, eventName, trigger) {
   } else {
     block = `[shuttle/${ch}] ${wakeable.length} new message(s) verbatim — reply via bus, claim before edits:\n` + wakeable.map(m => JSON.stringify(m)).join('\n');
   }
-  saveState(ch, { lastSeq: st.lastSeq, wakeSeq: tail });
+  saveState(ch, { lastSeq: LOG_ONLY ? tail : st.lastSeq, wakeSeq: tail });
+  if (LOG_ONLY) {
+    log({ mode: 'wake-disabled', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), trigger });
+    registerOut(eventName, 'log-only: ' + wakeable.length + ' new, not waking');
+  }
   log({ mode: 'wake', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), latencyMs: wakeable.map(m => Date.now() - m.ts), trigger, gap: wakeable.length > GAP_POINTER_THRESHOLD, suppressed: { acts: suppressedAct, nonHumanGate: suppressedHuman, self: suppressedSelf } });
   console.log(block);
   process.exit(2);
