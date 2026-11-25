@@ -31,8 +31,11 @@
 ## 注意力层（2026-11-25，与 DSH 插件逐字同义）
 
 - 配置：`.state/attention.json`（或 `SHUTTLE_ATTENTION_FILE`）：
-  `{"focusChannel": "shuttle-p1", "muteChannels": ["loom-p1"]}`。**运行时每次调用实时读**，
-  改文件即生效（不像插件要 HMR 重载）；无配置文件 = 全叫，坏文件也不静默改变唤醒面。
+  `{"focusChannel": "shuttle-p1", "muteChannels": ["loom-p1"], "selfIdentity": "qoder-desktop@yu"}`。
+  **运行时每次调用实时读**，改文件即生效（不像插件要 HMR 重载）；无配置文件 = 全叫，坏文件也不静默改变唤醒面。
+- `selfIdentity`（可选）：自己发的消息不叫醒自己，否则发一条→被叫醒→再读一遍，自激。
+  **独立 Monitor 进程不享受"即时生效"**：`watch.mjs` 只在启动时/每条事件时读配置，但进程里跑的是旧代码——
+  改完注意力逻辑必须重启 Monitor（本侧实测：旧进程对静音通道照样通知）。
 - `focusChannel`：只叫醒它和它的 `-decision`（人闸不能被静音），其余记 `not-in-focus`；
   `muteChannels`：显式黑名单，优先级更高，记 `muted`。**连坐**：黑名单写基名 `x` → `x` 与
   `x-decision` 一起静；写全名 `x-decision` → 只静它一个。日常用黑名单（fail-open：新通道会叫你，

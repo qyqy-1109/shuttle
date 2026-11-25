@@ -8,7 +8,8 @@
 //   这是 at-least-once 的唯一例外，谁开 mute 谁放弃那段的唤醒保证（见 docs/limits.md）。
 //
 // 配置来源：SHUTTLE_ATTENTION_FILE 指向的 JSON，缺省 .state/attention.json。
-// 形状：{ "focusChannel": "shuttle-p1", "muteChannels": ["loom-p1"] }
+// 形状：{ "focusChannel": "shuttle-p1", "muteChannels": ["loom-p1"], "selfIdentity": "qoder-desktop@yu" }
+// selfIdentity（可选）：自己发的消息不叫醒自己，否则发一条→被叫醒→再读一遍，自激。
 // 运行时读、不缓存：改文件即生效，与 .shuttle-channel 同类——判定只读配置，不扫路径猜归属。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,10 +23,11 @@ export function loadAttention(file = process.env.SHUTTLE_ATTENTION_FILE || DEFAU
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     const focus = typeof raw.focusChannel === 'string' ? raw.focusChannel.trim() : '';
     const mute = Array.isArray(raw.muteChannels) ? raw.muteChannels.filter(x => typeof x === 'string' && x) : [];
-    return { focusChannel: focus, muteChannels: mute, file };
+    const self = typeof raw.selfIdentity === 'string' ? raw.selfIdentity.trim() : '';
+    return { focusChannel: focus, muteChannels: mute, selfIdentity: self, file };
   } catch {
     // 无配置 = 全叫（老行为），坏文件不静默改变唤醒面
-    return { focusChannel: '', muteChannels: [], file };
+    return { focusChannel: '', muteChannels: [], selfIdentity: '', file };
   }
 }
 

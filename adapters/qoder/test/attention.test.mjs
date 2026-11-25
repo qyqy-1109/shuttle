@@ -117,6 +117,26 @@ test('mute 连坐：写基名 `d` → `d-decision` 一起静；写全名 `e-deci
   } finally { fs.rmSync(h.root, { recursive: true, force: true }); }
 });
 
+test('selfIdentity：自己发的消息不叫醒自己（自激），别人的照叫；全自发表 → 不叫只推进', () => {
+  const h = harness({ selfIdentity: ME });
+  try {
+    send(h.root, 'c', status('基线'));
+    h.startup();
+
+    send(h.root, 'c', status('我自己发的'));
+    const r1 = h.onChannel('c');
+    assert.equal(r1.status, 0, '只有自己的消息时不该叫醒自己');
+    assert.match(h.hookLog(), /"self":1/);
+
+    send(h.root, 'c', status('我自己发的2'));
+    send(h.root, 'c', { from: 'third@t', act: 'status', payload: { text: '别人发的', artifacts: [] } });
+    const r2 = h.onChannel('c');
+    assert.equal(r2.status, 2, '别人的消息照叫');
+    assert.match(r2.stdout, /别人发的/);
+    assert.doesNotMatch(r2.stdout, /我自己发的2/, '同一批里自己的消息不进唤醒载荷');
+  } finally { fs.rmSync(h.root, { recursive: true, force: true }); }
+});
+
 test('mute 只影响叫醒，不影响可读：被压制的消息仍在通道里（inbox/read 照常）', () => {
   const h = harness({ muteChannels: ['d'] });
   try {

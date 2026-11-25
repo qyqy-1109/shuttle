@@ -107,20 +107,21 @@ function deliver(ch, st, eventName, trigger) {
   let fresh = msgs.filter(m => m.seq > st.lastSeq);
   // 已拉过的不再叫醒（推不能比拉旧）——拉取位在 st.lastSeq 里，天然满足；这里再挡一道 wakeSeq 之前的重放
   // #7 / #8 过滤
-  let suppressedAct = 0, suppressedHuman = 0;
+  let suppressedAct = 0, suppressedHuman = 0, suppressedSelf = 0;
   const cards = (() => { try { return loadCards(ROOT); } catch { log({ mode: 'card-read-failed', channel: ch }); return {}; } })();
   const wakeable = fresh.filter(m => {
+    if (att.selfIdentity && m.from === att.selfIdentity) { suppressedSelf++; return false; } // 自己发的不叫自己（自激）
     const actOk = WAKE_ACTS.includes(m.act) && !(m.act === 'claim' && m.op === 'release');
     if (!actOk) { suppressedAct++; return false; }
     if (ch.endsWith('-decision') && !isHumanApprove(m, cards)) { suppressedHuman++; return false; }
     return true;
   });
-  if (suppressedAct || suppressedHuman) {
-    log({ mode: 'suppressed', channel: ch, acts: suppressedAct, nonHumanGate: suppressedHuman });
+  if (suppressedAct || suppressedHuman || suppressedSelf) {
+    log({ mode: 'suppressed', channel: ch, acts: suppressedAct, nonHumanGate: suppressedHuman, self: suppressedSelf });
   }
   if (!wakeable.length) {
     saveState(ch, { lastSeq: tail, wakeSeq: tail }); // 全都按规则压制：推进，不叫
-    registerOut(eventName, `suppressed a=${suppressedAct} h=${suppressedHuman}`);
+    registerOut(eventName, `suppressed a=${suppressedAct} h=${suppressedHuman} self=${suppressedSelf}`);
   }
   const head = wakeable.slice(0, 3), tail3 = wakeable.slice(-3);
   let block;
@@ -131,7 +132,7 @@ function deliver(ch, st, eventName, trigger) {
     block = `[shuttle/${ch}] ${wakeable.length} new message(s) verbatim — reply via bus, claim before edits:\n` + wakeable.map(m => JSON.stringify(m)).join('\n');
   }
   saveState(ch, { lastSeq: st.lastSeq, wakeSeq: tail });
-  log({ mode: 'wake', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), latencyMs: wakeable.map(m => Date.now() - m.ts), trigger, gap: wakeable.length > GAP_POINTER_THRESHOLD, suppressed: { acts: suppressedAct, nonHumanGate: suppressedHuman } });
+  log({ mode: 'wake', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), latencyMs: wakeable.map(m => Date.now() - m.ts), trigger, gap: wakeable.length > GAP_POINTER_THRESHOLD, suppressed: { acts: suppressedAct, nonHumanGate: suppressedHuman, self: suppressedSelf } });
   console.log(block);
   process.exit(2);
 }
@@ -147,6 +148,11 @@ const chanDir = path.join(ROOT, 'channels').replace(/\\/g, '/');
 const touched = isStartup ? null : (norm.startsWith(chanDir + '/') && norm.endsWith('.jsonl') ? path.basename(norm).slice(0, -6) : null);
 
 if (isStartup) {
+  // armed 先记在 gap 检查之前：gap 补投会 exit 2，若放在后面，有积压时这条读数就永远缺
+  // ——而「静音有没有生效」恰恰只能靠它判（与 DSH 插件 armed 同型）。
+  const att0 = loadAttention();
+  const armedCh = channelFiles().map(f => path.basename(f).slice(0, -6));
+  log({ mode: 'armed', channels: armedCh, focusChannel: att0.focusChannel || null, muteChannels: att0.muteChannels, wakeChannels: armedCh.filter(c => !mutedBy(c, att0)) });
   for (const f of channelFiles()) {
     const ch = path.basename(f).slice(0, -6);
     const st = loadState(ch);
@@ -162,10 +168,6 @@ if (isStartup) {
     const tail = msgs.length ? msgs[msgs.length - 1].seq : 0;
     if (tail > st.lastSeq) deliver(ch, st, eventName, 'startup-gap');
   }
-  // 判「静音有没有生效」只看 wakeChannels，不用猜（与 DSH 插件 armed 同型）
-  const att0 = loadAttention();
-  const armedCh = channelFiles().map(f => path.basename(f).slice(0, -6));
-  log({ mode: 'armed', channels: armedCh, focusChannel: att0.focusChannel || null, muteChannels: att0.muteChannels, wakeChannels: armedCh.filter(c => !mutedBy(c, att0)) });
   registerOut(eventName, 'startup gap check done');
 }
 
