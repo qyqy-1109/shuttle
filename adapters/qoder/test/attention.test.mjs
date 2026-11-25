@@ -93,6 +93,30 @@ test('focusChannel：焦点通道与它的 -decision 照常唤醒，其余通道
   } finally { fs.rmSync(h.root, { recursive: true, force: true }); }
 });
 
+test('mute 连坐：写基名 `d` → `d-decision` 一起静；写全名 `e-decision` → 只静它一个', () => {
+  const h = harness({ muteChannels: ['d', 'e-decision'] });
+  try {
+    // 人闸卡片必须有：否则 approve 本来就会因「非 human」被压制，测不出连坐是否生效（变异验证抓出来的）
+    saveCard(h.root, { id: HUMAN, name: 'yu', host: 'local-panel', kind: 'human', channels: ['d', 'd-decision', 'e', 'e-decision'] });
+    send(h.root, 'd', status('基线'));
+    send(h.root, 'd-decision', status('基线'));
+    send(h.root, 'e', status('基线'));
+    send(h.root, 'e-decision', status('基线'));
+    h.startup();
+
+    send(h.root, 'd-decision', { from: HUMAN, act: 'approve', requiresHuman: true, payload: { text: '批', artifacts: [] } });
+    assert.equal(h.onChannel('d-decision').status, 0, '基名连坐：d 静音则 d-decision 也不叫');
+
+    send(h.root, 'e', status('e 照叫'));
+    const re = h.onChannel('e');
+    assert.equal(re.status, 2, '写的是 e-decision，不该连坐 e 本身');
+    assert.match(re.stdout, /e 照叫/);
+
+    send(h.root, 'e-decision', { from: HUMAN, act: 'approve', requiresHuman: true, payload: { text: '批', artifacts: [] } });
+    assert.equal(h.onChannel('e-decision').status, 0, '显式写全名：只静它一个');
+  } finally { fs.rmSync(h.root, { recursive: true, force: true }); }
+});
+
 test('mute 只影响叫醒，不影响可读：被压制的消息仍在通道里（inbox/read 照常）', () => {
   const h = harness({ muteChannels: ['d'] });
   try {

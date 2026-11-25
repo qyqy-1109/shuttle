@@ -34,7 +34,10 @@
   `{"focusChannel": "shuttle-p1", "muteChannels": ["loom-p1"]}`。**运行时每次调用实时读**，
   改文件即生效（不像插件要 HMR 重载）；无配置文件 = 全叫，坏文件也不静默改变唤醒面。
 - `focusChannel`：只叫醒它和它的 `-decision`（人闸不能被静音），其余记 `not-in-focus`；
-  `muteChannels`：显式黑名单，优先级更高，记 `muted`。
+  `muteChannels`：显式黑名单，优先级更高，记 `muted`。**连坐**：黑名单写基名 `x` → `x` 与
+  `x-decision` 一起静；写全名 `x-decision` → 只静它一个。日常用黑名单（fail-open：新通道会叫你，
+  最坏多叫一次）；`focusChannel` 是白名单（fail-closed：新通道默认不叫且没人提醒漏了）——只留给
+  「我明确只干这一件事」的场合。
 - 被压制 = 指针照推 + `hook.log` 记 `suppressed-by-mute {channel, reason, count, fromSeq, toSeq}`
   + 不补叫（解除静音不重放历史）。**诊断只落 hook.log 不落 stdout**——stdout 是喂给宿主的唤醒载荷。
 - `watch.mjs` 同样吃这份配置：静音通道照推游标、照常可读，不往 stdout 出，留痕走 stderr。

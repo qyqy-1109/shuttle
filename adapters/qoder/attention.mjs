@@ -30,8 +30,11 @@ export function loadAttention(file = process.env.SHUTTLE_ATTENTION_FILE || DEFAU
 }
 
 // 返回压制原因（'muted' / 'not-in-focus'），该叫醒则 null
+// 连坐规则（2026-11-25，与 DSH 插件同型）：mute 写基名 `x` → `x` 与 `x-decision` 一起静；
+// 写全名 `x-decision` → 只静它一个。人闸通道不该因为「忘了写第二遍」而叫醒整条管线的回合。
 export function mutedBy(ch, att = loadAttention()) {
   if (att.muteChannels.includes(ch)) return 'muted';
+  if (ch.endsWith('-decision') && att.muteChannels.includes(ch.slice(0, -'-decision'.length))) return 'muted';
   if (att.focusChannel) {
     const allowed = new Set([att.focusChannel, att.focusChannel + '-decision']);
     if (!allowed.has(ch)) return 'not-in-focus';
