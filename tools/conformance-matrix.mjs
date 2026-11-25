@@ -87,7 +87,7 @@ const MATRIX = {
     13: { v: P, why: '跑在用户 node 上，版本由 package.json engines 约束' },
     14: { v: NA, why: '无唤醒投递，不存在被吞的写入' },
   },
-  'third-host(TODO)': Object.fromEntries(CRITERIA.map(c => [c.id, { v: S, why: '宿主未选定：等用户拍 Cursor / Codex CLI / Claude Code 之一' }])),
+  'claude-code(未实现)': Object.fromEntries(CRITERIA.map(c => [c.id, { v: S, why: '适配器未实现（宿主已定：Claude Code，2026-11-25 用户拍）。实现后由 test:claude 逐格填，空格仍判 FAIL' }])),
 };
 
 const VERDICTS = new Set([P, F, S, NA]);
