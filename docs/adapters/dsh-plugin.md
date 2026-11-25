@@ -49,6 +49,8 @@ DSH 侧唤醒器：盯一个通道文件，新消息落盘就唤醒绑定的会�
 | `includeDecision` | 否 | 缺省 `true`：每个订阅通道自动带上 `<name>-decision`。人闸那半条命就靠它 |
 | `humanOnlyOnDecision` | 否 | 缺省 `true`：`-decision` 通道上只认 `kind: "human"` 卡片的 `approve`/`reject`。agent 发的 approve 在审计里本来就是 `invalid`，叫醒只是白烧一个回合 |
 | `readCardChannels` | 否 | 缺省 `false`。开成 `true` 时每次唤醒前读一次 `cards/<selfIdentity>.json` 的 `channels[]`，成员变更即时生效，不用改配置 |
+| `focusChannel` | 否 | 注意力层隔离：只叫醒这条通道**和它的 `-decision`**，其余通道照样可读、但不开回合（记 `suppressed-by-mute`）。多工作区并行时用它，语义与工作区绑定（`.shuttle-channel`）对齐 |
+| `muteChannels` | 否 | 显式黑名单，优先级高于 `focusChannel`。同上——**mute 只影响叫不叫醒，不影响可读性**，别把它当权限 |
 | `sessionId` | 否 | **兜底**。自绑定文件缺失时才用（见第三节） |
 | `wakeTargetFile` | 建议 | 自绑定文件路径，适配器每次调用会刷新它（见第三节） |
 | `selfIdentity` | 建议 | 本侧身份，来自它的消息不叫醒自己（否则发一条→被自己叫醒→再读一遍） |
@@ -91,7 +93,7 @@ DSH 的会话 id（`DSH_SESSION_ID`）**每次崩溃重建都会变**。写死�
 
 ## 五、诊断
 
-`wakeLog` 里的事件：`armed`（已挂监视，含盯的通道列表与各通道起点 seq、绑定候选）、`wake`（成功，含通道、seq 区间、用的哪个绑定）、`target-resolved`（自绑定文件生效，用了文件里的 id）、`suppressed`（有消息但被 act 白名单或自滤吞掉）、`non-human-gate-suppressed`（decision 通道上 agent 发的 approve/reject 被丢，含发送方）、`no-live-agent`（匹配不到活会话，未推进读指针，`seen` 里是当前活会话的候选标识）、`card-read-failed`（开了 `readCardChannels` 但卡片读不到）、`channels-dir-unreadable`、`channel-missing-at-flush`、`followup-failed`、`watch-failed`、`torn-line`、`disposed`。
+`wakeLog` 里的事件：`armed`（已挂监视，含盯的通道、焦点/静音配置、**真正会叫醒的通道列表 `wakeChannels`**、各通道起点 seq、绑定候选）、`wake`（成功，含通道、seq 区间、用的哪个绑定）、`target-resolved`（自绑定文件生效，用了文件里的 id）、`suppressed`（有消息但被 act 白名单或自滤吞掉）、`suppressed-by-mute`（通道被 `focusChannel`/`muteChannels` 静音：指针推进但不叫醒）、`suppressed-by-cursor`（宿主已经读过了，不重复叫醒）、`non-human-gate-suppressed`（decision 通道上 agent 发的 approve/reject 被丢，含发送方）、`no-live-agent`（匹配不到活会话，未推进读指针，`seen` 里是当前活会话的候选标识）、`card-read-failed`（开了 `readCardChannels` 但卡片读不到）、`channels-dir-unreadable`、`channel-missing-at-flush`、`followup-failed`、`watch-failed`、`torn-line`、`disposed`。
 
 延迟这样算：`wake.ts` 减去该条消息在通道里的 `ts`。
 

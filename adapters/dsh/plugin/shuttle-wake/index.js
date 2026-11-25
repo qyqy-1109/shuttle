@@ -37,6 +37,12 @@ const DEFAULTS = {
   wakeTargetFile: '',     // 适配器写的自绑定文件（bus.mjs 每次调用都会刷新）
   cursorFile: '',         // 宿主本地读游标（与 bus.mjs inbox 同一份）——推和拉共用真相，见下
   selfIdentity: '',
+  // 注意力层隔离（2026-11-25）：多工作区多管线时，数据/写/读都分开了，只剩"叫醒"还混着。
+  // focusChannel 是"我现在只在哪个工作区干活"——它和它的 -decision 照常叫醒，其余只更新指针不叫醒。
+  // muteChannels 是显式黑名单，优先级高于 focus。
+  // 两者的语义都只有一条：**只影响叫不叫醒，不影响可读性**（inbox / 控制台照常读得到）。
+  focusChannel: '',
+  muteChannels: [],
   debounceMs: 400,
   minWakeIntervalMs: 10000,
   wakeLog: '',
@@ -99,6 +105,17 @@ export function apply(ctx, config) {
       for (const n of [...names]) if (!n.endsWith('-decision')) names.add(n + '-decision')
     }
     return [...names].sort()
+  }
+
+  // 注意力层：这条通道该不该叫醒我。只看配置，不猜——猜错了会漏掉该叫的。
+  function mutedBy(channelName) {
+    const muted = Array.isArray(cfg.muteChannels) ? cfg.muteChannels : []
+    if (muted.includes(channelName)) return 'muted'
+    if (cfg.focusChannel) {
+      const allowed = new Set([cfg.focusChannel, cfg.focusChannel + '-decision'])
+      if (!allowed.has(channelName)) return 'not-in-focus'
+    }
+    return null
   }
 
   function readAll(name) {
@@ -273,6 +290,14 @@ export function apply(ctx, config) {
         continue
       }
 
+      // 注意力层隔离：别的管线有消息也不开我的回合，但指针要跟上（不然解除静音后会把历史一次性叫一遍）。
+      const muteReason = mutedBy(name)
+      if (muteReason) {
+        state.lastSeq.set(name, tailSeq(fresh))
+        log({ event: 'suppressed-by-mute', channel: name, count: fresh.length, reason: muteReason })
+        continue
+      }
+
       // 自己发的消息不叫醒自己，否则自激：发一条 → 被叫醒 → 再读一遍
       const others = cfg.selfIdentity ? fresh.filter(m => m.from !== cfg.selfIdentity) : fresh
       // act 过滤：claim / release 这类对侧自己排队的动作不叫醒（见 DEFAULTS.wakeActs）
@@ -355,6 +380,9 @@ export function apply(ctx, config) {
       event: 'armed',
       dir,
       channels: subscribed(),
+      focusChannel: cfg.focusChannel || null,
+      muteChannels: Array.isArray(cfg.muteChannels) ? cfg.muteChannels : [],
+      wakeChannels: subscribed().filter(c => !mutedBy(c)),
       startSeq: Object.fromEntries(state.lastSeq),
       sessionId: targetCandidates().map(c => c.src + '=' + c.id).join(',') || '(none)',
       watching: Boolean(watcher),

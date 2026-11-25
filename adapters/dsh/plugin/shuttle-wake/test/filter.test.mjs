@@ -183,6 +183,52 @@ test('readCardChannels：卡片里新加的通道不必改配置就能收', asyn
   } finally { h.dispose(); }
 });
 
+// ── 2026-11-25：注意力层隔离（别的管线不叫醒我）────────────────────
+
+test('muteChannels：静音通道有消息也不叫醒，但指针跟上、日志留痕', async () => {
+  const h = harness({ cfg: { channel: null, channels: ['c', 'd'], muteChannels: ['d'] } });
+  try {
+    send(h.root, 'd', status(OTHER, '别的管线的活'));
+    await settle();
+    assert.equal(h.calls.length, 0, '静音通道不该叫醒');
+    assert.match(h.log(), /"event":"suppressed-by-mute"/);
+    // 指针跟上：再解除静音也不会把这条历史叫一遍
+    send(h.root, 'c', status(OTHER, '本管线的活'));
+    await settle();
+    assert.equal(h.calls.length, 1);
+    assert.match(h.calls[0].content[0].text, /通道 c /);
+  } finally { h.dispose(); }
+});
+
+test('focusChannel：只叫当前工作区的通道和它的闸', async () => {
+  const h = harness({ cfg: { channel: null, channels: ['c', 'd'], focusChannel: 'c', includeDecision: true } });
+  try {
+    send(h.root, 'd', status(OTHER, '不在焦点上'));
+    await settle();
+    assert.equal(h.calls.length, 0, '非焦点通道静音');
+    send(h.root, 'c', status(OTHER, '在焦点上'));
+    await settle();
+    assert.equal(h.calls.length, 1, '焦点通道照常叫醒');
+    send(h.root, 'c-decision', { from: HUMAN, act: 'approve', requiresHuman: true, payload: { text: '批', artifacts: [] } });
+    await settle();
+    assert.equal(h.calls.length, 2, '焦点通道的闸也必须叫醒——人闸不能被静音');
+  } finally { h.dispose(); }
+});
+
+test('mute 只影响叫醒，不影响可读（inbox 照常能读到）', async () => {
+  const h = harness({ cfg: { channel: null, channels: ['c', 'd'], muteChannels: ['d'] } });
+  try {
+    send(h.root, 'd', status(OTHER, '静音但可读'));
+    await settle();
+    assert.equal(h.calls.length, 0);
+    // 直接读通道：静音不改变存储，消息还在
+    const { readMessages } = await import('../../../../../src/index.js');
+    const msgs = readMessages(h.root, 'd');
+    assert.ok(msgs.some(m => m.payload.text === '静音但可读'), '静音不等于丢消息');
+  } finally { h.dispose(); }
+});
+
+
 // ── 2026-11-23：推(唤醒)与拉(收件箱)共用游标 ─────────────────────
 
 test('宿主已经读过的消息不再叫醒（推拉共用游标，防「叫醒我去读我刚读过的」）', async () => {
