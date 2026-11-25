@@ -9,6 +9,7 @@
 - **唤醒粒度是一整轮，不能打断当前轮**。会话忙的时候，每次唤醒排队成一个独立回合，不合并——通知再多也只按次数开轮。
 - **唤醒按 `act` 白名单过滤**（2026-11-20 起，`f5dd507`）：只叫醒 `status` / `propose` / `critique` / `measure` / `approve` / `reject`；`claim` 与 `op: "release"` 这类只在两个 agent 之间排队的动作不再叫醒，被吞的通知记进 `wake-log` 的 `suppressed`。白名单的边界要说清：deny-by-default 意味着新加的 `act` 默认静默——`approve` / `reject` 就是这个坑的实例，人批了而 agent 不知道，人闸等于半瘫。
 - **过滤器要宿主重载才生效**：改完插件默认值而 `wake-log` 里没有新的 `armed`，说明还是旧代码在跑，别再假装改了。报告“已生效”必须带这条读数。
+- **静音用黑名单，不用白名单**：`muteChannels`（黑名单）对未知通道是 fail-open——新开一条管线仍然会叫醒你，最多多叫一次；`focusChannel`（白名单）是 fail-closed，新通道会**悄悄不叫**。隔离的目的是省回合，不是省掉活，所以日常用 `muteChannels`，`focusChannel` 只在"我明确只干这一件事、其余一律不理"时用。写 `loom-p1` 时 `loom-p1-decision` 自动连坐，别记两遍。
 - **静音放弃的是「唤醒保证」，不是「消息」**：`focusChannel` / `muteChannels` 生效期间落进来的消息，读指针照推、未读照算、`inbox` 照读，但**唤醒不补投**——解除静音后不会为静音段的历史补开回合。这是 at-least-once 的唯一例外，规矩写在这里而不藏在实现里：**谁开了静音，谁就放弃那一段的唤醒保证**。理由是可算的：若选补投，解静音时会逐条连开 N 个回合，比静音本身更糟。
 - **`focusChannel` / `muteChannels` 是插件级配置，不是按会话的**：一份 profile 里只有一个插件实例，所以"只在哪个工作区叫醒我"这个开关对所有会话同时生效。想让两个工作区各自的会话互不打扰，需要两个插件实例（每个带自己的 `wake-target` 与 `focusChannel`）——现在不做，因为一个身份只有一个 wake-target 本来也只会叫醒一个会话。
 - **Qoder 侧注意力层：改配置即时生效，不要求重载**。`focusChannel` / `muteChannels` 写在 `.state/attention.json`（或 `SHUTTLE_ATTENTION_FILE` 指向的文件），`hook.mjs` 每次调用实时读——与插件（要 HMR 重载、看 `armed`）不同，这里没有"旧代码还在跑"的窗口，但也就没有那条 `armed` 读数兜底：判静音是否生效看 `hook.log` 的 `armed.wakeChannels`。独立监视器 `watch.mjs` 同样吃这份配置：静音通道照推游标、照常可读，只是不往 stdout（通知面）出，留痕走 stderr 的 `suppressed-by-mute`。**没有配置文件 = 全叫**，坏文件不静默改变唤醒面。

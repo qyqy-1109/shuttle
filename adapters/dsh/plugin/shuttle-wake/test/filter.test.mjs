@@ -215,6 +215,16 @@ test('focusChannel：只叫当前工作区的通道和它的闸', async () => {
   } finally { h.dispose(); }
 });
 
+test('muteChannels 对 <name>-decision 连坐（只写通道名就够，别让人记两遍）', async () => {
+  const h = harness({ cfg: { channel: null, channels: ['c', 'd'], muteChannels: ['d'], includeDecision: true } });
+  try {
+    send(h.root, 'd-decision', { from: HUMAN, act: 'approve', requiresHuman: true, payload: { text: '批', artifacts: [] } });
+    await settle();
+    assert.equal(h.calls.length, 0, '被静音通道的闸也不叫醒（静音是整条管线）');
+    assert.match(h.log(), /"event":"suppressed-by-mute"/);
+  } finally { h.dispose(); }
+});
+
 test('mute 只影响叫醒，不影响可读（inbox 照常能读到）', async () => {
   const h = harness({ cfg: { channel: null, channels: ['c', 'd'], muteChannels: ['d'] } });
   try {

@@ -108,9 +108,12 @@ export function apply(ctx, config) {
   }
 
   // 注意力层：这条通道该不该叫醒我。只看配置，不猜——猜错了会漏掉该叫的。
+  // 用黑名单而不是白名单：白名单（focus）对未知通道是 fail-closed，新开一条管线就悄悄不叫了；
+  // 黑名单对未知通道 fail-open，最多多叫一次，不会静默漏活。隔离的目的是省回合，不是省掉活。
   function mutedBy(channelName) {
     const muted = Array.isArray(cfg.muteChannels) ? cfg.muteChannels : []
-    if (muted.includes(channelName)) return 'muted'
+    const base = channelName.endsWith('-decision') ? channelName.slice(0, -'-decision'.length) : null
+    if (muted.includes(channelName) || (base && muted.includes(base))) return 'muted'
     if (cfg.focusChannel) {
       const allowed = new Set([cfg.focusChannel, cfg.focusChannel + '-decision'])
       if (!allowed.has(channelName)) return 'not-in-focus'
