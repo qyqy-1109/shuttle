@@ -45,8 +45,10 @@
   + 不补叫（解除静音不重放历史）。**诊断只落 hook.log 不落 stdout**——stdout 是喂给宿主的唤醒载荷。
 - `watch.mjs` 同样吃这份配置：静音通道照推游标、照常可读，不往 stdout 出，留痕走 stderr。
 - 语义边界：静音只影响叫醒，不影响可读（inbox / 控制台照常）；代价写死在 docs/limits.md——
-  **谁开静音谁放弃那一段的唤醒保证**。测试：`adapters/qoder/test/attention.test.mjs`（3 条，
-  已做变异验证：去掉过滤即 3 红）。
+  **谁开静音谁放弃那一段的唤醒保证**。测试：`adapters/qoder/test/attention.test.mjs`（5 条，
+  已做变异验证：去掉过滤即红）；端到端复验 `node adapters/qoder/test/e2e-attn.mjs`
+  （临时总线 + 真 hook 子进程 + 真 watch 子进程，11 条断言：watch 只出在叫通道、hook 静音 exit 0 并留痕、
+  在叫通道 exit 2、自发不叫、静音通道照常可读）。
 
 ## 命令
 
