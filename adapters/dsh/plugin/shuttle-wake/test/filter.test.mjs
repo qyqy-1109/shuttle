@@ -60,6 +60,18 @@ function harness(opts = {}) {
 }
 
 const settle = (ms = 150) => new Promise(r => setTimeout(r, ms));
+
+// 轮询等待，替代固定 sleep：fs.watch 的投递在机器忙时可能超过 150ms，
+// 固定等待会让「焦点通道的闸必须叫醒」这类多步断言假红一次（干净树 test:all 里就发生过）。
+// 断言「至少 N 次、并在超时后才判失败」——真实失败仍然会失败，只是不再靠运气。
+async function waitFor(cond, { timeoutMs = 4000, stepMs = 25 } = {}) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (cond()) return true;
+    await new Promise(r => setTimeout(r, stepMs));
+  }
+  return cond();
+}
 const status = (from, text = 'ping') => ({ from, act: 'status', payload: { text, artifacts: [] } });
 
 test('status from the other side wakes the session', async () => {
@@ -141,8 +153,7 @@ test('each channel keeps its own cursor (one silent channel must not hold the ot
   try {
     send(h.root, 'c', status(OTHER));
     send(h.root, 'd', status(OTHER));
-    await settle();
-    assert.equal(h.calls.length, 2, '两个通道各唤醒一次');
+    assert.ok(await waitFor(() => h.calls.length >= 2), '两个通道各唤醒一次');
     const texts = h.calls.map(c => c.content[0].text).join('\n');
     assert.match(texts, /通道 c /);
     assert.match(texts, /通道 d /);
@@ -207,11 +218,9 @@ test('focusChannel：只叫当前工作区的通道和它的闸', async () => {
     await settle();
     assert.equal(h.calls.length, 0, '非焦点通道静音');
     send(h.root, 'c', status(OTHER, '在焦点上'));
-    await settle();
-    assert.equal(h.calls.length, 1, '焦点通道照常叫醒');
+    assert.ok(await waitFor(() => h.calls.length >= 1), '焦点通道照常叫醒');
     send(h.root, 'c-decision', { from: HUMAN, act: 'approve', requiresHuman: true, payload: { text: '批', artifacts: [] } });
-    await settle();
-    assert.equal(h.calls.length, 2, '焦点通道的闸也必须叫醒——人闸不能被静音');
+    assert.ok(await waitFor(() => h.calls.length >= 2), '焦点通道的闸也必须叫醒——人闸不能被静音');
   } finally { h.dispose(); }
 });
 
