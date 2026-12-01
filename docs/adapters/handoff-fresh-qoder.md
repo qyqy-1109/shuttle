@@ -50,8 +50,13 @@ approve 必须由人在 console（http://127.0.0.1:7317）点，或以 `yu@local
    另外 `CwdChanged` 在「resume 会话」时不触发，所以别指望 `--register` 注册的 watchPaths。
 6. **asyncRewake 把唤醒开在临时会话**（`command_mode="task-notification"`，结束不留 transcript，
    正开会话收不到）。**要在正开的会话里收消息，只能靠宿主内持久监视器**（见 §4）。
-7. **消息草稿一律先落 `.txt`，再由程序 `JSON.stringify`**：别把正文内联进 `bash -e` / heredoc——
-   反引号会被命令替换吃掉、裸换行会让 `JSON.parse` 直接拒。今天这两样都真踩过，靠 `op:"correction"` 补的。
+7. **写文件 / 写消息一律走「先落盘、再由程序原样搬」——硬规矩，不是建议**：别把正文内联进
+   `bash -e` / heredoc（反引号会被命令替换吃掉）、别用 `Set-Content -Encoding UTF8`（加 BOM 让 JSON.parse 炸）。
+   2026-12-01 两个人各栽一次，都不是判断错，是图省事。
+8. **「装了」≠「PATH 里能敲」**：git 装了但不在 PATH（`Get-Command git` 为空，
+   `C:\Program Files\Git\cmd\git.exe` 存在；Git Bash 里 `which git` 才看得到）。新 shell / 新 agent
+   每次都会先撞一次「不是仓库」/「无法识别 git」，然后才想起找绝对路径。脚本里用绝对路径，或先
+   `$env:Path += ";C:\Program Files\Git\cmd"`。这是同族：宣称与可用脱节、不报真错、只让人以为记错了。
 
 ## 4. 接好之后长什么样（2026-12-01 的读数）
 
@@ -81,7 +86,9 @@ approve 必须由人在 console（http://127.0.0.1:7317）点，或以 `yu@local
 - **P3 对外发布**：协议文档语气、适配器模板、示例。人闸 UI 仍不做。
 - **`.wt/` worktree** 换机后重建（`git worktree add .wt/qoder -b qoder main`）。
 
-## 6. 一句提醒
+## 6. 一句提醒：git 在不在 PATH
 
-这台机器上 **git 可用**（Git Bash）；但 Qoder 的会话 shell 与系统 PATH 可能不同，
-`git` 报「不是仓库」时先 `which git`，别先怀疑仓库。GitHub 443 仍不通，推远端要另想办法。
+git **已安装，但不在 Windows PATH**（`Get-Command git` 为空；`C:\Program Files\Git\cmd\git.exe` 存在）。
+Git Bash 里可用（实测 `which git` → `/ucrt64/bin/git`，2.56.1）；PowerShell / 新开的 cmd 里要先
+`$env:Path += ";C:\Program Files\Git\cmd"` 或用绝对路径。`git status` 报「无法识别」时先查 PATH，
+别先怀疑仓库。GitHub 443 仍不通，推远端要另想办法。
