@@ -182,6 +182,16 @@ if (process.argv.includes('--selftest')) {
     const shown = expect === null ? (hit ? '按登记表归入 KNOWN-RED' : `${hard[0] && hard[0].key} ${info.problems[0] || ''}`) : (info.problems.find(p => expect.test(p)) || (hard[0] && `${hard[0].key}：FAIL——不能上线`));    console.log((hit ? '✔ ' : '✘ ') + name + '  → ' + (hit ? shown : '没报出来（规则失效）'));
     if (!hit) bad++;
   }
+  // ⑤ banner 不许把 SKIP / NA 算成 PASS（qoder 347 抓到的 bug：59/60 PASS 里混着 18 SKIP + 10 NA）
+  {
+    const b = gateBanner(MATRIX, new Set());
+    let realPass = 0;
+    for (const cells of Object.values(MATRIX)) for (const c of CRITERIA) if (cells[c.id] && cells[c.id].v === P) realPass++;
+    const shown = /(\d+) PASS/.exec(b);
+    const ok = !!(shown && Number(shown[1]) === realPass && /SKIP/.test(b) && /NA/.test(b));
+    console.log((ok ? '✔ ' : '✘ ') + '⑤ banner 拆开写：PASS 数 == 真实 PASS 格数（' + realPass + '），SKIP/NA 单列  → ' + b);
+    if (!ok) bad++;
+  }
   process.exit(bad ? 1 : 0);
 }
 
@@ -270,6 +280,25 @@ export function checkKnownReds(matrix, deps = {}) {
   return { entries, knownKeys, problems };
 }
 
+// banner 是豁免唯一敢批的前提，所以它自己不许「看起来通了」：
+// SKIP 不是 PASS，NA 不是 PASS，KNOWN-RED 也不是 PASS——四个数分开写，一个都不许折进 PASS。
+export function gateBanner(matrix, knownKeys = new Set()) {
+  const countsOf = (v) => {
+    let n = 0;
+    for (const [host, cells] of Object.entries(matrix)) for (const c of CRITERIA) {
+      const cell = cells[c.id];
+      if (!cell || cell.v !== v) continue;
+      if (v === F && knownKeys.has(host + '#' + c.id)) continue; // 已知红单列，不混进 FAIL
+      n++;
+    }
+    return n;
+  };
+  const total = Object.keys(matrix).length * CRITERIA.length;
+  const kn = knownKeys.size;
+  return `GATE: ${countsOf(P)} PASS / ${countsOf(S)} SKIP / ${countsOf(NA)} NA / ${countsOf(F)} FAIL`
+    + (kn ? ` / ${kn} KNOWN-RED` : '') + `（共 ${total} 格）`;
+}
+
 const problems = validate(MATRIX, CRITERIA);
 
 const pad = (s, n) => String(s) + ' '.repeat(Math.max(0, n - [...String(s)].reduce((a, ch) => a + (ch.charCodeAt(0) > 255 ? 2 : 1), 0)));
@@ -297,10 +326,8 @@ for (const r of reds) {
   const e = redInfo.entries.find(x => x.host + '#' + x.criterion === r.key) || {};
   console.log(`  ⚠ KNOWN-RED ${r.key}「${r.name}」since ${e.since}，重验条件 ${JSON.stringify(e.recheckWhen)}，人批 ${e.approvedRe}`);
 }
-const passCount = CRITERIA.length * hosts.length - failsAll.length;
-// banner 是给「退 0」看的那一眼：人必须一眼看出现在有几条已知红，不许退 0 退得静悄悄
-console.log(`\nGATE: ${passCount}/${hosts.length * CRITERIA.length} PASS` +
-  (reds.length ? `, ${reds.length} KNOWN-RED (${reds.map(r => r.key).join(', ')})` : ', 0 KNOWN-RED'));
+// banner 是给「退 0」看的那一眼：人必须一眼看出现在有几条已知红，且 SKIP/NA 不许被算成 PASS
+console.log('\n' + gateBanner(MATRIX, redInfo.knownKeys));
 
 const allProblems = problems.concat(redInfo.problems);
 if (allProblems.length) {
