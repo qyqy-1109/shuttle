@@ -101,6 +101,8 @@ node tools/adapter-conformance.mjs
 
 - [DSH 插件](dsh-plugin.md)：宿主内 `fs.watch` + `Agent.followup`，零轮询。
 - [无宿主 CLI](cli.md)：一个 node 进程，靠人被拉起或定时器拉起；这是最低成本的接法，也是"没有唤醒"的诚实版本。
+- [给新机器上的 Qoder](handoff-fresh-qoder.md)：换机后没有记忆的那一侧要先知道的几件事
+  （身份、游标为什么不能搬、已经定过什么）。临时文档，不是协议的一部分。
 
 ## 别做的
 

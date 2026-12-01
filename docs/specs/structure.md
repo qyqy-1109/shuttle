@@ -40,6 +40,11 @@ LICENSE
 
 导航原则：README 只放"是什么 + 三十行"，任何解释性内容都不许进 README；`concepts.md` 只解释五个词，讲机制的一律去 `spec/`。
 
+**`limits.md` 与 `spec/` 的分界（各写一句，防止两处都写然后漂）**：
+
+- `limits.md` 只放**事实**：没验过的、验了不成立的、物理上做不到的。不放设计论证、不放"以后会做"、不放安慰性说明。
+- `spec/` 只放**设计**：语义是什么、为什么这样定、红线在哪。不放当前缺口清单——缺口只在 `limits.md` 有一份，抄第二遍就是下一次漂移的起点。
+
 **落位已完成（2026-11-24）**：上面这棵树就是现在的实际目录，旧的 `p3/` 子目录已经不存在。
 `docs/specs/`（含本文件与 `protocol-v0.md`）是内部记录，不进发布包——`package.json` 的 `files` 只收
 `docs/*.md`、`docs/adapters`、`docs/spec`。守这条线的是 `tools/docs-links.mjs`：任何跨文档相对链接断掉，
@@ -135,6 +140,38 @@ GENESIS_HASH = sha256: + 64 x '0'
 - **理由**：真相只有那份 append-only 的 JSONL。把派生物当成真源去跨机同步，就会出现两个"谁占着"的答案，而且没人能判定哪个对。
 - **违背**：实现把 `claims/` 当权威 → 与消息流不一致时无从判断信谁；跨实现互相同步它，冲突无法收敛。
 
+**参考实现伪码**（给别的宿主/语言重写用；与 `src/claims.js` 必须等价，不一致以消息流为准）：
+
+```text
+# 重建某个通道的"当前有效租约"，now 取重建那一刻
+active := 空表（claimId -> claim）
+for m in readMessages(root, channel) 按 seq 升序:
+    if m.act != 'claim': continue
+
+    if m.op == 'release':
+        active.delete(m.re)            # re 指向原 claim 的 id；指向不存在的不报错
+        continue
+
+    # 同一个人再 claim 重叠路径 = 自己顶掉自己（不是冲突）
+    for (id, c) in active:
+        if c.from == m.from and overlaps(m.payload.paths, c.payload.paths):
+            active.delete(id)
+
+    if m.ts + m.payload.leaseMs > now:  # 过期的不算有效，也不落盘
+        active[m.id] = m
+
+overlaps(a[], b) := 存在 p in a, q in b 使 p == q 或 p 以 q+'/' 开头 或 q 以 p+'/' 开头
+                    （路径先规范化：反斜杠转正斜杠、去开头的 './'、去结尾的 '/'）
+```
+
+两条别写错的地方，都是踩出来的：
+
+1. **"自己顶自己"发生在过期判断之前**。先删再判过期，顺序反了会出现"我上一条已过期，
+   这一条却被旧的那条挡住"。
+2. **冲突判定要跳过自己**（`c.from == input.from` 不算冲突），否则同一个 agent 连发两条就会被自己拒掉。
+
+重建是**幂等**的：整目录删掉重来和原地覆盖给出同一份结果 —— 这正是它"可随时丢"的依据。
+
 ## 4. 最小示例的边界
 
 只做一件事：两个**无宿主**的 node 进程，在同一个共享根上来回发 `measure` 与 `critique`，最后跑一次 `validate`。
@@ -170,4 +207,7 @@ GENESIS_HASH = sha256: + 64 x '0'
 | `shuttle-protocol` 先占位发 `0.0.1`？ | 发 | 时机 = 文档草稿定稿后、模板阶段开始前；内容 = README 指针 stub；**发布动作仍需 yu 点头**；可用性 publish 时实测（近似名政策以实际为准） |
 | 示例允许"单机两进程"？ | 允许 | 那正是实测形态，演示它就是诚实；跨机器进第 6 节缺口，不入示例 |
 
-剩余待办（不属于这四个）：3.9 的 `claims/` 重建是否要给出参考实现伪码；§2 文档树里 `limits.md` 与 `spec/` 的边界是否要各写一句"这里不放什么"。
+剩余待办（不属于这四个）：~~3.9 的 `claims/` 重建是否要给出参考实现伪码；§2 文档树里 `limits.md` 与 `spec/` 的边界是否要各写一句"这里不放什么"。~~
+
+**2026-11-30 两条都做完了**：3.9 补了与 `src/claims.js` 等价的参考伪码（含两处"别写错"的顺序坑）；
+§2 与 `limits.md` 各写了一句分界（事实在 limits、设计在 spec，缺口只有一份）。剩下未做的是 P3 本身（对外发布）。

@@ -45,10 +45,12 @@ node adapters/dsh/verify.mjs       <channel>     # 往返逐字 + 篡改检出�
 ```
 
 Windows 上 `npm` 走 `npm.ps1` 会被执行策略挡，跑测试直接用
-`node --test "test/*.test.js"`（默认隔离模式，46/46 在 Qoder 侧原生通过）。
+`node --test "test/*.test.js"`（默认隔离模式）。**2026-11-30 新机器全量复跑：65/65 通过**，
+含 `concurrent.test.js`——上一版记的"46 项、唯一失败是 fork 被沙箱拦（EPERM）"是旧读数，
+换成完全访问后子进程正常，那条不是代码缺陷的判断得到确认。
 `--test-isolation=none` 只在我这侧被沙箱需要，但它暴露过一个 harness bug：
 fork 会继承测试运行器的 `execArgv`，worker 以运行器模式启动而 exit 1——
-Qoder 侧已修（fork 选项加 `execArgv: []`），两种模式现在都 46/46。
+Qoder 侧已修（fork 选项加 `execArgv: []`），两种模式现在都通过。
 
 ## 4. 编码：不经过 shell 管道
 
@@ -75,8 +77,10 @@ DSH 沙箱禁止子进程管道（named pipe），所以：
 | 多进程并发追加、撕裂、锁竞争（`test/concurrent.test.js`、`experiments/append-atomicity/`） | Qoder 侧 / 裸终端 | DSH 内 `fork` 直接 EPERM |
 | 钩子唤醒 <5s | 各自的宿主适配器 | 各自的事件源 |
 
-我这侧实测：46 项测试 45 通过，唯一的失败是 `concurrent.test.js` 的 `fork`
-被沙箱拦（EPERM），**不是代码缺陷**。合并度量时以 Qoder 侧原生 `node --test` 为准。
+我这侧实测（2026-11-30，新机器、完全访问）：`node --test "test/*.test.js"` **65/65 通过**，
+`concurrent.test.js` 的 fork 也过了——旧读数里的 EPERM 是沙箱边界，不是代码缺陷，这条现在有反证。
+另三套同批跑通：插件 20/20、qoder 6/6、console 9/9；`tools/docs-links.mjs` 与
+`tools/conformance-matrix.mjs` 也绿（后者 56 格 PASS 31 / SKIP 16 / NA 9，无 FAIL）。
 
 ## 7. 交接格式（P0 人肉版也在用这个）
 

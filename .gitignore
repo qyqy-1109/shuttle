@@ -18,3 +18,6 @@ apps/console/.server.*
 
 # 消息草稿/临时产物（一律先落文件再入参）
 .tmp/
+
+# 换机资料（本机 settings 参考，含机器特定绝对路径，不进仓库）
+_machine-local-reference/
