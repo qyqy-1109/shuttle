@@ -26,11 +26,15 @@ import {
   ensureRoot, listChannels, send, readMessages, validate,
   rebuildClaims, saveCard, loadCards, ClaimConflictError,
 } from '../../src/index.js';
-import { resolveRoot } from './root.js';
+import { resolveRoot, mainWorktreeRoot } from './root.js';
+import { decideBinding } from './wake-target.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // 共享根解析见 root.js：worktree 里不能用 here/../.. 推，否则静默分叉一条空通道。
 const ROOT = resolveRoot(here);
+// 仓库根（不是当前目录）：唤醒绑定要跟"这个仓库的工作区"比，不是跟 cwd 比——
+// 事故里 cwd 恰恰是对的（在 shuttle 里跑的命令），错的是跑命令的那个会话。
+const REPO_ROOT = mainWorktreeRoot(here);
 const ME = process.env.SHUTTLE_ME || 'dsh-lead@yu';
 const STATE = path.join(here, '.state');
 
@@ -138,14 +142,43 @@ function appendSentLog(msg, ch) {
 // 写死在插件配置里必然过期——插件记 no-live-agent、pending 一路涨，消息不丢但一次也没叫醒过。
 // 所以由「正在用总线的这一侧」每次调用时刷一次，插件唤醒前读它；没有 DSH_SESSION_ID 就不写（非 DSH 环境）。
 // 先写临时文件再 rename：插件可能正好在读，读到半截 JSON 就会被当成失效——这跟「静默改字节」是同一类坑。
+// 2026-12-01 加的第二道门：只许绑"本仓库工作区里的会话"。
+// 起因：DSH_SESSION_ID 跟着 shell 环境走，从别的会话里跑本仓库的 bus.mjs 就把唤醒目标绑走了
+// ——实测 shuttle 通道的消息一直去叫醒 yu-migration-pack 工作区那个会话，本工作区的会话从没醒过。
+// 反查见 wake-target.mjs（读 DSH 自己的 workspace.json）。未知归属不拦，只出声一次。
 function writeWakeTarget() {
   const sid = process.env.DSH_SESSION_ID;
   if (!sid) return;
   const file = process.env.SHUTTLE_WAKE_TARGET || path.join(STATE, 'wake-target.json');
+  const verdict = decideBinding({
+    sessionId: sid,
+    repoRoot: REPO_ROOT,
+    allowForeign: process.env.SHUTTLE_WAKE_TARGET_ALLOW_FOREIGN === '1',
+  });
+  if (!verdict.bind) {
+    // 出声，不能静默：拒写之后唤醒目标还是上一次那个（可能是别的会话，也可能是死的）。
+    process.stderr.write(
+      `[shuttle] 拒绝写唤醒绑定 ${file}：当前会话 ${sid} 属于工作区 ${verdict.workspace}，` +
+      `不是本仓库 ${REPO_ROOT}。\n` +
+      '  唤醒目标只能绑本工作区里的会话——绑到别的工作区，这条通道的消息会去叫醒错的会话' +
+      '（它 cwd 是另一棵树，照着消息改的就是错的仓库）。\n' +
+      '  要在本仓库干活，请在 DSH 里用本工作区开一个会话；确认要越过，用 SHUTTLE_WAKE_TARGET_ALLOW_FOREIGN=1。\n',
+    );
+    try {
+      fs.mkdirSync(STATE, { recursive: true });
+      fs.appendFileSync(
+        path.join(STATE, 'wake-target.refused.log'),
+        JSON.stringify({ at: Date.now(), sessionId: sid, workspace: verdict.workspace, repoRoot: REPO_ROOT, target: file }) + '\n',
+        'utf8',
+      );
+    } catch { /* 记账失败不影响判定 */ }
+    return;
+  }
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = file + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify({ sessionId: sid, identity: ME, at: Date.now() }, null, 2) + '\n', 'utf8');
+    const body = { sessionId: sid, identity: ME, workspace: verdict.workspace, at: Date.now() };
+    fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n', 'utf8');
     fs.renameSync(tmp, file);
   } catch {
     // 绑定写不进去不影响本命令；插件会退回配置里的 sessionId

@@ -80,6 +80,8 @@ DSH 的会话 id（`DSH_SESSION_ID`）**每次崩溃重建都会变**。写死�
 
 两个候选都试，谁先匹配上活会话就用谁——文件可能是上一次会话留下的死 id，所以不能只信它。
 
+**绑之前先问一句“这个会话属于哪个工作区”（2026-12-01 加）**：`DSH_SESSION_ID` 跟着 shell 环境走、不跟着 `cwd` 走——从 yu-migration-pack 工作区的会话里跑本仓库的 `bus.mjs`，唤醒目标就被绑到那个会话上：shuttle 通道的消息一直去叫醒另一个工作区的我，本工作区的会话从头到尾不醒（实测 `wake-log` 两次 `wake` 的 `sessionId` 都是 `session-76b748a3…`，而那行的 `cwd` 是 `…\Desktop\yu-migration-pack-2026-11-29`）。绑错不是提醒级别的事：被叫醒的一方 cwd 是另一棵树，它照着这条通道的消息去改文件，改的就是错的仓库。所以自绑定前用 DSH 自己的 `<DSH_HOME>/storages/workspace.json`（`<工作区路径> ↔ sessionIds` 一张表）反查会话归属，**跨工作区就拒写**：stderr 出声一段、记 `.state/wake-target.refused.log`、不覆盖原绑定；两路径相同或互为祖先算同一棵树（`repo/sub` 里开会话不拦）。归属查不到（注册表缺失、格式变了、会话刚建还没登记）**不拦**——宁可漏拦一次，也别因为反查失败把唤醒彻底关掉。要显式越过用 `SHUTTLE_WAKE_TARGET_ALLOW_FOREIGN=1`；绑定文件里多写一个 `workspace` 字段，便于事后对账。实现与测试：`adapters/dsh/wake-target.mjs` + `adapters/dsh/test/wake-target.test.mjs`。
+
 ## 四、边界（都是实测出来的，不是推测）
 
 1. **只对活着的会话成立**。DSH 关着或会话没开，registry 里没有 agent 可叫，没人被唤醒。但**消息不会丢**：找不到活会话时实现不推进读指针，会话回来会补读。
@@ -90,6 +92,7 @@ DSH 的会话 id（`DSH_SESSION_ID`）**每次崩溃重建都会变**。写死�
 6. **DSH 沙箱会挡住部分验证手段**：子进程管道受限（`fork` 一类曾直接 EPERM）、本地 `git clone` 起不来（named pipe）。查 checkout/EOL 类效果用临时 `git worktree` 代替 clone。
 7. **多通道是订阅关系，不是成员表**（2026-11-23 修）：`channels` 列表或 `readCardChannels` 决定盯哪些文件，`<name>-decision` 自动纳入，各通道读指针独立。残余边界：`fs.watch` 盯的是目录，卡片成员变更**只在下次有事件时**才被读到——不会立刻生效，但没有轮询。
 8. **加入一个新通道不会把历史叫一遍**：起点取插件激活那一刻的通道位置；激活后才订阅的通道也从那一刻起算。代价是：**激活前就在通道里的消息，永远不会靠自己叫醒你**，得靠另一条新消息把它们一起带出来。
+9. **唤醒目标不许跨工作区，但守卫只在适配器这一侧**（2026-12-01）：`bus.mjs` 会拒写指向别的工作区会话的绑定；**已经写在文件里的外来 id 仍然会被叫醒**——插件侧不校验归属。所以历史遗留的错绑只能靠跑一次 `bus.mjs` 把文件刷回本工作区的会话，判据是 `.state/wake-target.json` 里的 `workspace` 是不是本仓库。
 
 ## 五、诊断
 
@@ -104,3 +107,4 @@ DSH 的会话 id（`DSH_SESSION_ID`）**每次崩溃重建都会变**。写死�
 3. 有没有 `suppressed` / `non-human-gate-suppressed`？前者是 `act` 不在白名单（`claim`/`release` 属正常吞掉），后者是 decision 通道上的 agent 身份 approve（审计里本来就是 `invalid`，不该叫醒）。
 4. 什么都没记？先看是不是自己发的（自滤不写日志），再看那个通道在不在 `armed.channels` 里。
 5. 通道在列表里、也没有任何日志？查 `fs.watch` 是否还活着（`disposed` 之后没有 `armed`），以及是否有第二个实例在盯同一个通道文件。
+6. **醒了，但醒在别的工作区**（2026-12-01 的新形态）：`wake-log` 里有 `target-resolved`、`wake` 计数也正常，可被叫醒的不是你以为的那个会话——查 `.state/wake-target.json` 的 `workspace` 字段。成因是另一个工作区的会话在这个仓库里跑过 `bus.mjs`，把绑定拿走了；现在这种写入会被拒（见第三节），遗留的错绑跑一次 `bus.mjs` 就刷回来。
