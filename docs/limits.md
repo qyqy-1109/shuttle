@@ -99,6 +99,8 @@
   `session=a5e0c0bc-…`、`command_mode="task-notification"` 跑一轮，结束后不留 transcript；用户正开的会话（6dac5eb2）
   收不到任何注入。即 hook.log 有 `invoke FileChanged` 与 `wake trigger=event`（#10 成立），但「叫醒当前会话」不成立。
   要在正开的会话里收消息，只能用宿主内的持久监视器（`adapters/qoder/watch.mjs`）。宿主升级后重验。
+- **`ensureRoot` 会建空的 `adapters/`**：所以「没有宿主写过」在真 root 上表现为「目录在、里面空」，不是「目录不存在」。
+  读端与文档别把二者混为一谈。
 - 宿主升级或换成 CLI/IDE 后，本节全部作废、必须重验——上面每一条都是某个具体构建的行为。
 
 ## 十、看起来通了：宣称与实现脱节（2026-12-01 收口）
