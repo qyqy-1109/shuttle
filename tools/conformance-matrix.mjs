@@ -71,7 +71,7 @@ const MATRIX = {
     12: { v: S, why: '样本来自宿主忙闲，DSH 侧无法自报 sessionBusy，暂不报数' },
     13: { v: S, why: 'DSH 版本无程序化来源（exe 产品版本需人工登记）' },
     14: { v: NA, why: 'DSH 唤醒走 Agent.followup，没有 exit 2 投递路径，不存在被退出码吞掉的场景；armed 写在 effect 里、先于任何唤醒' },
-    15: { v: P, why: '**2026-12-01 12:16 核对通过**：`wake-log` 最后两次 wake（fromSeq 357 / 359）的 `sessionId` 都是 `session-9b0abce5-47fe-4041-a1c5-fd8176d13ea5`，与本会话 `DSH_SESSION_ID` 相同；同一时刻该会话日志在持续写入（用户正在这个会话里连续对话），也就是「叫醒落在他正在用的那个会话上」。此前记 SKIP 是因为「绑定的会话是否等于操作者在用的会话」DSH 不自报——这次用「wake 落点 == 正在输入的会话」直接核了一次。判据：若哪天唤醒落到一个没人在用的会话，这格必须改回 SKIP 并重核', ev: 'adapters/dsh/.state/wake-log.jsonl（fromSeq 357 / 359）+ $env:DSH_SESSION_ID + 会话日志写入时刻' },
+    15: { v: P, why: '**2026-12-01 12:16 核对**，三件读数：① `wake-log` 最后两次 wake（fromSeq 357 / 359）的 `sessionId` = `session-9b0abce5-47fe-4041-a1c5-fd8176d13ea5`；② 本会话 `DSH_SESSION_ID` 是同一个值；③ 该会话日志在同一时刻持续写入——**第 ③ 件是间接支撑**（「有人在用这个会话」由写入活动推出，不是直接观测），前两件可复跑。合起来才判「叫醒落在操作者正在用的那个会话上」。此前记 SKIP 是因为 DSH 不自报「操作者在用哪个会话」；现在换成这个可复跑的核法。反向条件：若哪天唤醒落到一个没人在用的会话，这格必须改回 SKIP 并重核', ev: 'adapters/dsh/.state/wake-log.jsonl（fromSeq 357 / 359）+ $env:DSH_SESSION_ID + 会话日志写入时刻' },
   },
   'qoder-hook': {
     1: { v: P, why: '同上，走核心库' },
