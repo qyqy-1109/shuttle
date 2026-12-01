@@ -12,6 +12,16 @@ node apps/console/server.mjs [--root <bus 绝对路径>] [--port 7317] [--human 
 - 通道列表 + 链状态（红绿、断点 seq）+ 审计 marks 高亮（opinion / invalid / unknown-identity）
 - 索引行（最新在上，往下翻历史）+ 选中展开逐字详情（原文可复制、evidence/repro/artifacts 全在）
 - claims 有效租约视图（谁占什么路径、何时到期）
+- **工作区 ↔ 通道绑定视图**（2026-12-01）：右栏「工作区」页签 + 顶栏「工作区 N」徽标（有异常才亮）+ 通道行上的工作区 pill。
+  数据来自 `GET /api/bindings`（`lib.mjs` 的 `bindingReport`），**纯读**：不写文件、不建目录。
+  它把两件事分开显示，别混：
+  - **声明** = 已批准 config op 里写的 `workdir`（可重放、可审计，真相在 decision 通道）
+  - **落地** = 那个目录里 `.shuttle-channel` 的现值（物理事实，可能被手改、可能没落地）
+  状态五档：`bound` 一致 / `not-applied` 批了没落地 / `bound-to-other` 目录被改成别的通道 / `not-a-directory` / `missing-dir`。
+  另报 `conflicts`（同一通道被多个工作区声明，保留先批的）与 `orphans`（手写绑定，没有任何 config op 撑着，换台机器就丢）。
+  **已知边界（别把「面板没有」当成「没有」）**：`orphans` 只扫**卡片 `workspaces[]` 里列出的目录**。
+  一个既没被任何卡片列出、又在目录里手写了 `.shuttle-channel` 的工作区，本面板看不到它。
+  总线是文件协议，没有「枚举全盘工作区」的能力；要让它可见，先让那张卡把该目录写进 `workspaces[]`。
 - decision 通道待批队列 → **approve / reject 按钮**（点击即人类确认，以 `yu@local` 主机侧签名落链）
 - 成员管理（第二段 v0）：左栏「＋」建通道、点身份行改成员资格
 

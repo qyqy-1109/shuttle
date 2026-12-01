@@ -881,7 +881,7 @@ const BIND_STATUS = {
 };
 function renderBindingPane(box) {
   box.append(el("div", "cfg-hint",
-    "声明 = 已批准 config op 里的工作区；落地 = 该目录里 .shuttle-channel 的现值。两者不一致就是「说了没做到」。改绑仍走 config 提案（＋新建通道填路径），这里只读。"));
+    "声明 = 已批准 config op 里的工作区；落地 = 该目录里 .shuttle-channel 的现值。两者不一致就是「说了没做到」。改绑仍走 config 提案（＋新建通道填路径），这里只读。手写绑定只覆盖卡片 workspaces[] 里列过的目录——没列过的目录不会出现在这里，别把「面板没有」当成「没有」。"));
   if (!BINDINGS) { box.append(emptyBox("绑定状态还没读到")); return; }
   const rows = BINDINGS.rows || [];
   if (!rows.length) box.append(emptyBox("还没有任何已批准的工作区绑定"));
