@@ -18,6 +18,11 @@
 // 跑法：node tools/conformance-matrix.mjs [--selftest]
 // 退出码：任何 FAIL、任何空格、任何缺理由，都是 1。
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readMessages, loadCards, listChannels } from '../src/index.js';
+
 const P = 'PASS', F = 'FAIL', S = 'SKIP', NA = 'NA';
 
 // kind: 'req' = 协议要求（硬判据）；'impl' = 实现选择（写进说明，不判 FAIL）
@@ -146,7 +151,123 @@ if (process.argv.includes('--selftest')) {
   console.log((clean.length === 0 ? '✔ ' : '✘ ') + '原矩阵规则自检（FAIL 格单列，不算规则失效）  → '
     + (clean.length === 0 ? `0 条；已知红 ${knownRed.length} 条` : clean[0]));
   if (clean.length) bad++;
+
+  // 登记表那套规则也要先见过它红，才允许它守门（qoder 346 critique 的四条）
+  const fakeCards = { 'yu@local': { id: 'yu@local', kind: 'human' }, 'a@t': { id: 'a@t', kind: 'agent' } };
+  const deps = { cards: fakeCards, decisionChannels: ['x-decision'], approvals: new Set(['appr-1']) };
+  const base = [{ host: 'qoder-hook', criterion: 7, since: '2026-12-01', reason: '已量、确认错', measuredAt: '2026-12-01T00:00Z', reading: 'node tools/adapter-conformance.mjs #7', recheckWhen: { versionChangedFrom: '0.5.21' }, approvedBy: 'yu@local', approvedRe: 'appr-1' }];
+  // 造一个 FAIL 格子来测，别依赖真矩阵里恰好有哪一格是红的（#15 修好之后这些用例还要能跑）。
+  // 顺手把真矩阵里现有的红格抹成 PASS，保证每个用例只针对它自己注入的那一格。
+  const withFakeFail = () => {
+    const m = clone(MATRIX);
+    for (const [h, cells] of Object.entries(m)) for (const [id, cell] of Object.entries(cells)) if (cell.v === F) cells[id] = { v: P, why: 'selftest 基线' };
+    m['qoder-hook'][7] = { v: F, why: 'selftest 注入' };
+    return m;
+  };
+  const redCases = [
+    ['① 未登记的 FAIL → 必须还要退 1', () => ({ m: withFakeFail(), entries: [] }), /不能上线/],
+    ['①b 同一格登记后就归入 KNOWN-RED（不再算硬 FAIL）', () => ({ m: withFakeFail(), entries: base }), null],
+    ['③ 登记项对应的格子已不是 FAIL → stale-entry', () => ({ m: clone(MATRIX), entries: base }), /stale-entry/],
+    ['③b 格子变成 SKIP 也算 stale（不许把已知错重分类洗白）', () => { const m = clone(MATRIX); m['qoder-hook'][7] = { v: S, why: 'x' }; return { m, entries: base }; }, /stale-entry/],
+    ['④ recheckWhen 写成自由文本 → 拒收', () => ({ m: withFakeFail(), entries: [{ ...base[0], recheckWhen: '以后再说' }] }), /recheckWhen 必须是/],
+    ['④b 缺 approvedRe（agent 自开豁免）→ 拒收', () => ({ m: withFakeFail(), entries: [{ ...base[0], approvedRe: undefined }] }), /approvedRe/],
+    ['④c approvedRe 核不到人批 → 拒收', () => ({ m: withFakeFail(), entries: [{ ...base[0], approvedRe: 'nope' }] }), /核不到/],
+    ['④d reason 写成「未测」→ 拒收（豁免只给已量确认错）', () => ({ m: withFakeFail(), entries: [{ ...base[0], reason: '未测' }] }), /未测/],
+  ];
+  for (const [name, make, expect] of redCases) {
+    const { m, entries } = make();
+    const info = checkKnownReds(m, { ...deps, entries });
+    const hard = hardFailsOf(m).filter(f => !info.knownKeys.has(f.key));
+    const hit = expect === null ? (hard.length === 0 && info.problems.length === 0) : (hard.length > 0 || info.problems.some(p => expect.test(p)));
+    const shown = expect === null ? (hit ? '按登记表归入 KNOWN-RED' : `${hard[0] && hard[0].key} ${info.problems[0] || ''}`) : (info.problems.find(p => expect.test(p)) || (hard[0] && `${hard[0].key}：FAIL——不能上线`));    console.log((hit ? '✔ ' : '✘ ') + name + '  → ' + (hit ? shown : '没报出来（规则失效）'));
+    if (!hit) bad++;
+  }
   process.exit(bad ? 1 : 0);
+}
+
+/* ── 已知红灯登记表（2026-12-01，propose 345 / critique 346）────────
+ * 不是为了把红洗白，是为了不让一条平台限制把闸门永久钉死。四条硬规则：
+ *   ① 豁免必须人批：每项要 approvedBy + approvedRe，且能在某个 *-decision 通道里核到一条 human 卡签的 approve；
+ *   ② 退 0 必须刺眼：banner 写明几条 KNOWN-RED；每项要 measuredAt + reading，reason 不许写「未测」；
+ *   ③ stale 双向：登记项对应格子变成 PASS / SKIP / NA 都要退 1；
+ *   ④ recheckWhen 只收结构（{versionChangedFrom} 或 {by:YYYY-MM-DD}），自由文本一律不收。
+ * 红照显：输出里那些格子仍然是 FAIL，只是机器不再被它挡住。
+ */
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BUS = process.env.SHUTTLE_ROOT ? path.resolve(process.env.SHUTTLE_ROOT) : path.join(path.resolve(HERE, '..'), 'bus');
+const KNOWN_REDS_PATH = path.join(HERE, 'known-reds.json');
+
+function loadKnownReds(file = KNOWN_REDS_PATH) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(j) ? j : [];
+  } catch { return []; }
+}
+
+export function recheckProblem(rw) {
+  const hint = 'recheckWhen 必须是 {versionChangedFrom:"x.y.z"}（宿主版本变了就重验）或 {by:"YYYY-MM-DD"}（到这个日期必须重验）；自由文本不收，因为「以后再说」不是条件';
+  if (!rw) return '缺 recheckWhen：' + hint;
+  if (typeof rw !== 'object') return hint;
+  if (typeof rw.versionChangedFrom === 'string' && rw.versionChangedFrom.trim()) return null;
+  if (typeof rw.by === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rw.by)) return null;
+  return hint;
+}
+
+function hardFailsOf(matrix) {
+  const out = [];
+  for (const [host, cells] of Object.entries(matrix)) {
+    for (const c of CRITERIA) {
+      const cell = cells[c.id];
+      if (cell && cell.v === F) out.push({ host, id: c.id, name: c.name, key: host + '#' + c.id });
+    }
+  }
+  return out;
+}
+
+// deps 可注入：自检要用假卡片/假通道/假 approval 集合跑同一套规则
+export function checkKnownReds(matrix, deps = {}) {
+  const entries = deps.entries ?? loadKnownReds();
+  let cards = deps.cards, channels = deps.decisionChannels, approvals = deps.approvals;
+  if (!cards || !channels) {
+    try { cards = cards || loadCards(BUS); } catch { cards = {}; }
+    try { channels = channels || listChannels(BUS).filter(c => c.endsWith('-decision')); } catch { channels = []; }
+  }
+  if (!approvals) {
+    approvals = new Set();
+    for (const ch of channels) {
+      let msgs = [];
+      try { msgs = readMessages(BUS, ch); } catch { continue; }
+      for (const m of msgs) {
+        const from = m.from && cards[m.from];
+        if (m.act === 'approve' && from && from.kind === 'human') approvals.add(m.id);
+      }
+    }
+  }
+  const problems = [];
+  const knownKeys = new Set();
+  for (const e of Array.isArray(entries) ? entries : []) {
+    const key = e.host + '#' + e.criterion;
+    if (knownKeys.has(key) && e.ok !== false) problems.push(`登记重复：${key}（一条格子只该有一条登记）`);
+    const cell = matrix[e.host] && matrix[e.host][e.criterion];
+    if (!cell) { problems.push(`stale-entry：${key} 指向的格子不存在——删掉这条登记`); continue; }
+    if (cell.v !== F) {
+      problems.push(`stale-entry：${key} 现在是 ${cell.v}，不是 FAIL——修好了、或改分类了，都必须删登记（不许把「已知错」重分类成 SKIP 洗白）`);
+      continue;
+    }
+    if (!e.since) problems.push(`登记项缺 since：${key}`);
+    if (!e.reason || !String(e.reason).trim()) problems.push(`登记项缺 reason：${key}`);
+    else if (/未测|没测|未量|没量|未验证/.test(String(e.reason))) problems.push(`登记项 ${key}：reason 写成「未测」——豁免只给「已量、确认错」，不给「懒得测」`);
+    if (!e.measuredAt) problems.push(`登记项缺 measuredAt：${key}（什么时候量的）`);
+    if (!e.reading || !String(e.reading).trim()) problems.push(`登记项缺 reading：${key}（用哪条命令量出这个读数的）`);
+    const rp = recheckProblem(e.recheckWhen);
+    if (rp) problems.push(`登记项 ${key}：${rp}`);
+    if (!e.approvedBy) problems.push(`登记项 ${key}：缺 approvedBy——豁免必须人批，agent 不得自开`);
+    else if (!cards[e.approvedBy] || cards[e.approvedBy].kind !== 'human') problems.push(`登记项 ${key}：approvedBy=${e.approvedBy} 不是 human 卡`);
+    if (!e.approvedRe) problems.push(`登记项 ${key}：缺 approvedRe——要指向 decision 通道里那条 approve 的 id`);
+    else if (!approvals.has(e.approvedRe)) problems.push(`登记项 ${key}：approvedRe=${e.approvedRe} 核不到——decision 通道里没有 human 卡的这条 approve`);
+    knownKeys.add(key);
+  }
+  return { entries, knownKeys, problems };
 }
 
 const problems = validate(MATRIX, CRITERIA);
@@ -168,9 +289,28 @@ for (const c of CRITERIA) for (const h of hosts) {
 console.log(`\n${hosts.length} 宿主 × ${CRITERIA.length} 判据 = ${hosts.length * CRITERIA.length} 格：` +
   Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' / '));
 
-if (problems.length) {
+const redInfo = checkKnownReds(MATRIX);
+const failsAll = hardFailsOf(MATRIX);
+const reds = failsAll.filter(f => redInfo.knownKeys.has(f.key));
+const hardFails = failsAll.filter(f => !redInfo.knownKeys.has(f.key));
+for (const r of reds) {
+  const e = redInfo.entries.find(x => x.host + '#' + x.criterion === r.key) || {};
+  console.log(`  ⚠ KNOWN-RED ${r.key}「${r.name}」since ${e.since}，重验条件 ${JSON.stringify(e.recheckWhen)}，人批 ${e.approvedRe}`);
+}
+const passCount = CRITERIA.length * hosts.length - failsAll.length;
+// banner 是给「退 0」看的那一眼：人必须一眼看出现在有几条已知红，不许退 0 退得静悄悄
+console.log(`\nGATE: ${passCount}/${hosts.length * CRITERIA.length} PASS` +
+  (reds.length ? `, ${reds.length} KNOWN-RED (${reds.map(r => r.key).join(', ')})` : ', 0 KNOWN-RED'));
+
+const allProblems = problems.concat(redInfo.problems);
+if (allProblems.length) {
   console.log('\n问题：');
-  for (const p of problems) console.log('  ✘ ' + p);
+  for (const p of allProblems) console.log('  ✘ ' + p);
   process.exit(1);
 }
-console.log('✔ 无空格、无 FAIL、SKIP/NA 均已给理由');
+if (hardFails.length) {
+  console.log('\n问题：');
+  for (const f of hardFails) console.log(`  ✘ ${f.key} ${f.name}：FAIL——不能上线（未登记为 KNOWN-RED）`);
+  process.exit(1);
+}
+console.log('✔ 无空格、无未登记的 FAIL、SKIP/NA 均已给理由' + (reds.length ? `；${reds.length} 条 KNOWN-RED 已人批登记（红仍在，机器不挡）` : ''));
