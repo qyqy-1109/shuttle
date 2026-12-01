@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureRoot, send, saveCard, readMessages, validate, loadCards } from '../../../src/index.js';
-import { pendingDecisions, checkDecide, isDecisionChannel, applyConfig, checkConfigPropose, deriveConfig } from '../lib.mjs';
+import { pendingDecisions, checkDecide, isDecisionChannel, applyConfig, checkConfigPropose, deriveConfig, bindingReport } from '../lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -221,4 +221,98 @@ test('server end-to-end: state → decide → audit clean → resolved', async (
     child.kill();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+/* ── 工作区绑定视图（2026-12-01）──────────────────────────────────
+ * 要钉住的是「声明与落地分开」这件事：只显示声明，就会把「提案批了但没落地」
+ * 显示成正常——那正是今天那一串「看起来通了」的同一族。 */
+function approvedCreateWithWorkdir(root, channel, workdir) {
+  saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human' });
+  saveCard(root, { id: 'a@t', name: 'a', host: 't' });
+  const p = send(root, 'x-decision', {
+    from: 'yu@local', act: 'propose', requiresHuman: true,
+    payload: { acceptance: 'replay ok', ops: [{ kind: 'create-channel', name: channel, members: ['a@t'], via: 'x', workdir }] },
+  });
+  send(root, 'x-decision', { from: 'yu@local', act: 'approve', requiresHuman: true, re: p.id, payload: { text: 'ok' } });
+  return p;
+}
+
+test('bindingReport: 声明与落地一致 → bound', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind-')));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-ok-'));
+  approvedCreateWithWorkdir(root, 'team1', ws);
+  fs.writeFileSync(path.join(ws, '.shuttle-channel'), 'team1\n', 'utf8');
+
+  const rep = bindingReport(root);
+  assert.deepEqual(rep.rows.map(r => [r.channel, r.status, r.actual]), [['team1', 'bound', 'team1']]);
+  assert.deepEqual(rep.conflicts, []);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(ws, { recursive: true, force: true });
+});
+
+test('bindingReport: 目录被手改成别的通道 → bound-to-other 且说清现值', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind2-')));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-other-'));
+  approvedCreateWithWorkdir(root, 'team2', ws);
+  fs.writeFileSync(path.join(ws, '.shuttle-channel'), 'other-room\n', 'utf8');
+
+  const rep = bindingReport(root);
+  assert.equal(rep.rows[0].status, 'bound-to-other');
+  assert.equal(rep.rows[0].actual, 'other-room');
+  assert.match(rep.rows[0].reason, /声明与落地不一致/);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(ws, { recursive: true, force: true });
+});
+
+test('bindingReport: 批了但没落地 → not-applied；路径不存在 → missing-dir', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind3-')));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-empty-'));
+  approvedCreateWithWorkdir(root, 'team3', ws);
+  assert.equal(bindingReport(root).rows[0].status, 'not-applied');
+
+  const gone = path.join(os.tmpdir(), 'ws-gone-' + process.pid + '-' + Date.now());
+  const root2 = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind3b-')));
+  approvedCreateWithWorkdir(root2, 'team4', gone);
+  assert.equal(bindingReport(root2).rows[0].status, 'missing-dir');
+
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root2, { recursive: true, force: true });
+  fs.rmSync(ws, { recursive: true, force: true });
+});
+
+test('bindingReport: 同通道被两个工作区声明 → conflicts 记下保留/忽略', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind4-')));
+  const w1 = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-a-'));
+  const w2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-b-'));
+  saveCard(root, { id: 'yu@local', name: 'yu', host: 'local', kind: 'human' });
+  saveCard(root, { id: 'a@t', name: 'a', host: 't' });
+  for (const w of [w1, w2]) {
+    const p = send(root, 'x-decision', {
+      from: 'yu@local', act: 'propose', requiresHuman: true,
+      payload: { acceptance: 'ok', ops: [{ kind: 'create-channel', name: 'team5', members: ['a@t'], via: 'x', workdir: w }] },
+    });
+    send(root, 'x-decision', { from: 'yu@local', act: 'approve', requiresHuman: true, re: p.id, payload: { text: 'ok' } });
+  }
+  const rep = bindingReport(root);
+  assert.equal(rep.conflicts.length, 1);
+  assert.equal(rep.conflicts[0].channel, 'team5');
+  assert.equal(rep.conflicts[0].kept, w1);
+  assert.equal(rep.conflicts[0].ignored, w2);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(w1, { recursive: true, force: true });
+  fs.rmSync(w2, { recursive: true, force: true });
+});
+
+test('bindingReport: 卡片声明的工作区里手写的绑定 → orphans', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'bind5-')));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-hand-'));
+  saveCard(root, { id: 'agent@t', name: 'a', host: 't', workspaces: [ws] });
+  fs.writeFileSync(path.join(ws, '.shuttle-channel'), 'handmade\n', 'utf8');
+
+  const rep = bindingReport(root);
+  assert.equal(rep.rows.length, 0, '没有任何 config op 声明');
+  assert.equal(rep.orphans.length, 1);
+  assert.deepEqual([rep.orphans[0].workdir, rep.orphans[0].channel], [ws, 'handmade']);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(ws, { recursive: true, force: true });
 });

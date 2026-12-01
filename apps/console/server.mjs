@@ -12,7 +12,7 @@ import {
   ensureRoot, listChannels, readMessages, validate, loadCards, rebuildClaims, send,
 } from '../../src/index.js';
 import { resolveRoot } from '../../adapters/dsh/root.js';
-import { pendingDecisions, isDecisionChannel, checkDecide, checkConfigPropose, applyConfig } from './lib.mjs';
+import { pendingDecisions, isDecisionChannel, checkDecide, checkConfigPropose, applyConfig, bindingReport } from './lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -125,6 +125,9 @@ const server = http.createServer(async (req, res) => {
       res.end(fs.readFileSync(path.join(here, 'public', 'index.html')));
     } else if (url.pathname === '/api/state') {
       json(res, 200, state());
+    } else if (url.pathname === '/api/bindings') {
+      // 工作区 ↔ 通道：声明（已批准的 config op）与落地（.shuttle-channel 现值）分开报，只读不写。
+      json(res, 200, { root: ROOT, ...bindingReport(ROOT) });
     } else if (url.pathname === '/api/messages') {
       const ch = url.searchParams.get('channel');
       const fromSeq = Number(url.searchParams.get('fromSeq') || 1);

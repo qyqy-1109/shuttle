@@ -190,3 +190,62 @@ export function applyConfig(root) {
   }
   return { createdChannels, changedCards, boundWorkspaces, bindingSkipped, bindingConflicts };
 }
+
+/* ── 工作区绑定视图（2026-12-01）──────────────────────────────────
+ * 为什么要有它：绑定只在「新建通道」的对话框里填一次，填完界面上就再也不出现。
+ * 于是「这个工作区的议题发到哪条通道」这件决定项目走向的事，界面上是隐形的——
+ * 它只能靠人去某个仓库根 `cat .shuttle-channel` 才知道。这是可见性缺口，不是数据缺口。
+ *
+ * 两件事必须分开显示，别混：
+ *   声明（declared）= 已批准的 config op 里写的 workdir —— 可重放、可审计，真相在 decision 通道；
+ *   落地（actual）  = 那个目录里 `.shuttle-channel` 现在的值 —— 物理事实，可能被手改、可能压根没落地。
+ * 两者不一致就是「说了但没做到」，这正是今天那串「看起来通了」的同一族，必须显示出来。
+ * 只读：本函数不写任何文件，也不创建目录（applyConfig 才写，且仍只在 config 闸之后）。
+ */
+export function bindingReport(root) {
+  const { bindings, bindingConflicts } = deriveConfig(root);
+  const rows = [];
+  for (const [channel, workdir] of bindings) {
+    const row = { channel, workdir, actual: null, status: 'unknown', reason: null };
+    try {
+      if (!fs.statSync(workdir).isDirectory()) {
+        row.status = 'not-a-directory';
+        row.reason = '声明里的路径不是目录';
+      } else {
+        try {
+          row.actual = (fs.readFileSync(path.join(workdir, '.shuttle-channel'), 'utf8') || '').trim() || null;
+        } catch { row.actual = null; }
+        if (row.actual === channel) row.status = 'bound';
+        else if (row.actual) {
+          row.status = 'bound-to-other';
+          row.reason = `目录里写的是「${row.actual}」——声明与落地不一致`;
+        } else {
+          row.status = 'not-applied';
+          row.reason = '目录里没有 .shuttle-channel：重放没落地，或被人删了';
+        }
+      }
+    } catch {
+      row.status = 'missing-dir';
+      row.reason = '声明里的路径不存在';
+    }
+    rows.push(row);
+  }
+
+  // 反向：卡片声明的工作区里，有没有人绑了一条没有任何 config op 声明过的通道。
+  // 这类绑定是纯手写的，ops 历史里查不到——不显示出来，换台机器就丢了。
+  const declared = new Set(bindings.keys());
+  const orphans = [];
+  const seen = new Set();
+  for (const card of Object.values(loadCards(root))) {
+    for (const w of card.workspaces || []) {
+      if (typeof w !== 'string' || !w || seen.has(w)) continue;
+      seen.add(w);
+      let local = null;
+      try { local = (fs.readFileSync(path.join(w, '.shuttle-channel'), 'utf8') || '').trim() || null; } catch { /* 读不到就是没绑 */ }
+      if (local && !declared.has(local)) {
+        orphans.push({ workdir: w, channel: local, reason: '这条绑定没有对应的已批准 config op（手写的，或早于 ops 机制）' });
+      }
+    }
+  }
+  return { rows, conflicts: bindingConflicts, orphans };
+}

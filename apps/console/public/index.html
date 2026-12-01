@@ -92,6 +92,7 @@
           border: 1px solid var(--border2); color: var(--muted); font-family: var(--mono); }
   .pill.warn { color: var(--amber); border-color: rgba(210,153,34,.4); background: rgba(210,153,34,.08); }
   .pill.bad { color: var(--red); border-color: rgba(248,81,73,.4); background: rgba(248,81,73,.08); }
+  .pill.ok { color: var(--green); border-color: rgba(63,185,80,.4); background: rgba(63,185,80,.08); }
 
   .idrow { display: flex; align-items: center; gap: 8px; margin: 1px 10px; padding: 4px 8px; border-radius: 6px; }
   .idrow:hover { background: var(--hover); }
@@ -227,6 +228,7 @@
     <span class="stat" id="stats"></span>
     <button class="hbtn" id="btn-pending">待批 <b id="n-pending">0</b></button>
     <button class="hbtn" id="btn-claims">租约 <b id="n-claims">0</b></button>
+    <button class="hbtn" id="btn-binding" title="工作区 ↔ 通道绑定（声明 vs 落地）">工作区 <b id="n-bind">0</b></button>
     <span id="live"><span class="pulse"></span><span id="live-t">未连接</span></span>
   </header>
 
@@ -252,6 +254,7 @@
       <button data-mode="detail">详情</button>
       <button data-mode="pending">待批 <b id="n-pending2">0</b></button>
       <button data-mode="claims">租约</button>
+      <button data-mode="binding">工作区</button>
       <button class="pane-close" id="pane-close" title="关闭">×</button>
     </div>
     <div id="pane-body"></div>
@@ -281,6 +284,7 @@
 <script>
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
+let BINDINGS = null;   // 工作区 ↔ 通道：声明（config op）与落地（.shuttle-channel）分开报
 let actFilter = "*", q = "", pinnedTop = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
 let lastAllAt = 0;
@@ -337,6 +341,7 @@ async function getState() {
   const ch = S.channels.find(c => c.name === current);
   if (ch) for (const mk of ch.marks) (marksBySeq[mk.seq] ||= []).push(mk);
   renderChannels(); renderIdentities(); updateTitle();
+  await loadBindings();   // 绑定/落地状态常驻：别等人点开右栏才发现「说的和做的不是一回事」
   if (railMode) renderPane();
 }
 
@@ -359,6 +364,12 @@ function renderChannels() {
     if (!ch.ok) meta.append(el("span", "pill bad", "断"));
     if (ch.marks.length) meta.append(el("span", "pill warn", "标" + ch.marks.length));
     if (ch.pending.length) meta.append(el("span", "pill warn", "批" + ch.pending.length));
+    const bd = bindingOf(ch.name);
+    if (bd) {
+      const p = el("span", "pill " + (bd.status === "bound" ? "ok" : "bad"), baseName(bd.workdir));
+      p.title = "工作区 " + bd.workdir + (bd.status === "bound" ? "（声明与落地一致）" : "（" + (bd.reason || bd.status) + "）");
+      meta.append(p);
+    }
     meta.append(el("span", "pill", String(ch.count)));
     row.append(meta);
     row.onclick = () => selectChannel(ch.name);
@@ -500,7 +511,7 @@ function openMembership(card) {
 /* ── 通道与消息 ── */
 async function selectChannel(name) {
   viewMode = "channel";
-  $("btn-new-ch").style.display = ""; $("btn-pending").style.display = ""; $("btn-claims").style.display = "";
+  $("btn-new-ch").style.display = ""; $("btn-pending").style.display = ""; $("btn-claims").style.display = ""; $("btn-binding").style.display = "";
   current = name; renderedKey = ""; pinnedTop = true; pendingNew = 0; selPending = -1;
   if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
   $("jump").style.display = "none";
@@ -514,7 +525,7 @@ async function selectAll() {
   if (selSeq !== null) { selSeq = null; if (railMode === "detail") closeRail(); }
   if (railMode === "pending" || railMode === "claims") closeRail();
   $("jump").style.display = "none";
-  $("btn-new-ch").style.display = "none"; $("btn-pending").style.display = "none"; $("btn-claims").style.display = "none";
+  $("btn-new-ch").style.display = "none"; $("btn-pending").style.display = "none"; $("btn-claims").style.display = "none"; $("btn-binding").style.display = "none";
   renderChannels();
   await loadAll();
 }
@@ -544,6 +555,27 @@ async function loadClaims() {
   claims = (await (await fetch("/api/claims?channel=" + encodeURIComponent(current))).json()).active;
   $("n-claims").textContent = claims.length;
   if (railMode === "claims") renderPane();
+}
+// 工作区 ↔ 通道：声明（已批准 config op 里的 workdir）与落地（目录里 .shuttle-channel 现值）分开读。
+// 之所以要两栏对照：只显示声明，就会把「提案批了但没落地」显示成正常——那正是「看起来通了」。
+async function loadBindings() {
+  try {
+    BINDINGS = await (await fetch("/api/bindings")).json();
+  } catch { BINDINGS = null; }
+  const n = bindingTrouble();
+  const badge = $("n-bind");
+  if (badge) badge.textContent = n;
+  const btn = $("btn-binding");
+  if (btn) { btn.classList.toggle("warn", n > 0); btn.title = n ? (n + " 处需要看：声明与落地不一致 / 冲突 / 手写绑定") : "工作区绑定全部一致"; }
+  renderChannels();
+  if (railMode === "binding") renderPane();
+}
+const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || String(p || "");
+const bindingOf = (channel) => (BINDINGS && BINDINGS.rows ? BINDINGS.rows.find(r => r.channel === channel) : null);
+function bindingTrouble() {
+  if (!BINDINGS) return 0;
+  const rows = (BINDINGS.rows || []).filter(r => r.status !== "bound").length;
+  return rows + (BINDINGS.conflicts || []).length + (BINDINGS.orphans || []).length;
 }
 
 const viewKey = () => viewMode + "|" + (current || "") + "|" + actFilter + "|" + q + "|" + Array.from(chFilter).sort().join(",");
@@ -731,6 +763,7 @@ function renderPane() {
   if (railMode === "detail") return renderDetail(box);
   if (railMode === "pending") return renderPendingPane(box);
   if (railMode === "claims") return renderClaimsPane(box);
+  if (railMode === "binding") return renderBindingPane(box);
 }
 function renderDetail(box) {
   const m = (viewMode === "all" ? allMsgs : messages).find(x => mk(x) === selSeq);
@@ -836,6 +869,53 @@ function renderClaimsPane(box) {
   }
 }
 
+/* ── 工作区 ↔ 通道（2026-12-01）──
+ * 三块：声明与落地的对照、同通道被多个工作区声明的冲突、没有 config op 支撑的手写绑定。
+ * 第三块是「换台机器就丢」的那部分，不显示出来等于它不存在。 */
+const BIND_STATUS = {
+  bound:             { cls: "ok",   label: "一致" },
+  "not-applied":     { cls: "warn", label: "未落地" },
+  "bound-to-other":  { cls: "bad",  label: "不一致" },
+  "not-a-directory": { cls: "bad",  label: "不是目录" },
+  "missing-dir":     { cls: "bad",  label: "路径不存在" },
+};
+function renderBindingPane(box) {
+  box.append(el("div", "cfg-hint",
+    "声明 = 已批准 config op 里的工作区；落地 = 该目录里 .shuttle-channel 的现值。两者不一致就是「说了没做到」。改绑仍走 config 提案（＋新建通道填路径），这里只读。"));
+  if (!BINDINGS) { box.append(emptyBox("绑定状态还没读到")); return; }
+  const rows = BINDINGS.rows || [];
+  if (!rows.length) box.append(emptyBox("还没有任何已批准的工作区绑定"));
+  for (const r of rows) {
+    const st = BIND_STATUS[r.status] || { cls: "warn", label: String(r.status) };
+    const card = el("div", "claim");
+    const head = el("div", "row1");
+    head.append(el("span", "paths", r.channel), el("span", "pill " + st.cls, st.label));
+    card.append(head);
+    card.append(el("div", "intent", r.workdir + (r.actual && r.actual !== r.channel ? "\n现值：" + r.actual : "")));
+    if (r.reason) card.append(el("div", "left", r.reason));
+    box.append(card);
+  }
+  const conflicts = BINDINGS.conflicts || [];
+  if (conflicts.length) {
+    box.append(sec("同一通道被多个工作区声明", "保留先批准的，后来的忽略"));
+    for (const c of conflicts) {
+      const card = el("div", "claim");
+      card.append(el("div", "intent", c.channel + "\n保留：" + c.kept + "\n忽略：" + c.ignored));
+      box.append(card);
+    }
+  }
+  const orphans = BINDINGS.orphans || [];
+  if (orphans.length) {
+    box.append(sec("没有 config op 支撑的手写绑定", "换台机器就丢；补一条 config 提案才算数"));
+    for (const o of orphans) {
+      const card = el("div", "claim");
+      card.append(el("div", "intent", o.workdir + " → " + o.channel + "\n" + o.reason));
+      box.append(card);
+    }
+  }
+  box.append(sec("唤醒 ↔ 会话", "本机私有，不在共享视图：见 adapters/dsh/.state/wake-target.json 的 workspace 字段"));
+}
+
 /* ── 交互绑定 ── */
 $("rows").addEventListener("scroll", () => {
   const b = $("rows");
@@ -848,6 +928,7 @@ $("jump").onclick = () => {
 };
 $("btn-pending").onclick = () => openRail("pending");
 $("btn-claims").onclick = () => openRail("claims");
+$("btn-binding").onclick = () => openRail("binding");
 $("pane-close").onclick = closeRail;
 for (const b of document.querySelectorAll(".pane-tabs button[data-mode]")) b.onclick = () => openRail(b.dataset.mode);
 
