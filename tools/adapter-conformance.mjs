@@ -83,13 +83,36 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
     `dsh: 插件读 cursorFile=${src.dshPush.includes('cursorFile')} / bus.mjs 写 cursor-*=${src.dshPull.includes('cursor-')}；qoder: hook 与 watch 共用 SHUTTLE_CURSOR_DIR=${qoder}`);
 }
 
-// ── 5. 唤醒目标自绑定（会话 id 会变）────────────────────────────
+// ── 5. 唤醒目标自绑定（会话 id 会变）+ 必须醒在本仓库工作区 ─────────
+// 2026-12-01 事故：`target-resolved` 有、`wake` n=1 也有，但醒的是**另一个工作区的会话**
+// （yu-migration-pack），本工作区的会话从头到尾没醒。只量「叫醒成功」的判据漏了这一类。
+// 所以第 5 条要两条同时成立：① 自绑定生效；② 醒的地方是本仓库。第 ② 条要双证：
+//   自证 = wake-target.json 的 `workspace` 字段（适配器自己写的）
+//   旁证 = DSH 自己的 storages/workspace.json 反查同一个 sessionId（宿主写的，我们改不了）
+// 两处对得上才算——只信自己写的那个字段，等于自己给自己发合格证。
 {
   const plugin = read('adapters/dsh/plugin/shuttle-wake/index.js') || '';
   const log = read('adapters/dsh/.state/wake-log.jsonl') || '';
-  add(5, '唤醒目标按运行时自绑定（不写死会话 id）', !hasState.dshWakeLog ? 'SKIP' : (has(plugin, 'wakeTargetFile') && log.includes('target-resolved')) ? 'PASS' : 'FAIL',
+  const { workspaceOfSession, sameTree } = await import(new URL('../adapters/dsh/wake-target.mjs', import.meta.url));
+  const lastWakeLine = log.split('\n').filter(l => l.includes('"event":"wake"')).pop();
+  let wakeSid = '';
+  try { wakeSid = lastWakeLine ? (JSON.parse(lastWakeLine).sessionId || '') : ''; } catch { wakeSid = ''; }
+  let target = null;
+  try { target = JSON.parse(read('adapters/dsh/.state/wake-target.json') || 'null'); } catch { target = null; }
+  const targetSid = target && typeof target.sessionId === 'string' ? target.sessionId : '';
+  const selfBind = has(plugin, 'wakeTargetFile') && log.includes('target-resolved');
+  const sameSid = !!wakeSid && wakeSid === targetSid;
+  const selfProof = !!(target && target.workspace) && sameTree(target.workspace, ROOT);
+  const hostWs = targetSid ? workspaceOfSession(targetSid) : null;
+  const hostProof = !!hostWs && sameTree(hostWs, ROOT);
+  const ok = selfBind && sameSid && selfProof && hostProof;
+  add(5, '唤醒目标按运行时自绑定（不写死会话 id）且醒在本仓库工作区',
+    !hasState.dshWakeLog ? 'SKIP' : ok ? 'PASS' : 'FAIL',
     hasState.dshWakeLog
-      ? `plugin 支持 wakeTargetFile=${has(plugin, 'wakeTargetFile')}；wake-log 有 target-resolved=${log.includes('target-resolved')}`
+      ? `自绑定=${selfBind}（target-resolved=${log.includes('target-resolved')}）；` +
+        `最近一次 wake 的会话=${wakeSid || '(无)'}、与 wake-target 的 sessionId ${sameSid ? '一致' : '不一致'}；` +
+        `自证 wake-target.workspace=${(target && target.workspace) || '(缺失)'} → 本仓库=${selfProof}；` +
+        `旁证 DSH workspace.json 反查=${hostWs || '(查不到)'} → 本仓库=${hostProof}`
       : `${FRESH_REASON}（plugin 支持 wakeTargetFile=${has(plugin, 'wakeTargetFile')}）`);
 }
 
@@ -140,13 +163,28 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
 }
 
 // ── 10. 装载态可观测（armed / 心跳）────────────────────────────
+// 2026-12-01 收紧：「有 wake 记录」不等于「钩子真被宿主调起」。两类绿不算：
+//   ① trigger=startup-gap 的 wake——那是适配器自己补的启动缺口，宿主压根没调用；
+//   ② 探针文件（.tmp/*.jsonl）触发的 invoke——那是守着 cwd 守卫的人在自测。
+// 要的是「真实通道文件上的 FileChanged 调用 + trigger=event 的 wake」。
+// 这不是我单方面的口径：qoder 在 317 里自己主张「手动模拟/误触发的绿不算，以宿主真调用那次为准」，
+// 这条把它落成代码。
 {
   const wake = read('adapters/dsh/.state/wake-log.jsonl') || '';
   const hook = read('adapters/qoder/.state/hook.log') || '';
+  const hookLines = hook.split('\n').filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  const realInvoke = hookLines.some(x => x.mode === 'invoke' && x.event === 'FileChanged'
+    && typeof x.file === 'string' && /[\\/]bus[\\/]channels[\\/]/.test(x.file));
+  const realWake = hookLines.some(x => x.mode === 'wake' && x.trigger === 'event');
+  const anyWake = hookLines.some(x => x.mode === 'wake');
+  const gapOnly = anyWake && !realWake;
   const stateOk = hasState.dshWakeLog && hasState.qoderHookLog;
-  add(10, '装载态可观测：有 armed / 有钩子日志', !stateOk ? 'SKIP' : (wake.includes('"armed"') && hook.includes('"mode":"wake"')) ? 'PASS' : 'FAIL',
+  add(10, '装载态可观测：有 armed / 钩子真被宿主调起（trigger=event）',
+    !stateOk ? 'SKIP' : (wake.includes('"armed"') && realInvoke && realWake) ? 'PASS' : 'FAIL',
     stateOk
-      ? `dsh armed=${wake.includes('"armed"')} qoder wake 记录=${hook.includes('"mode":"wake"')}`
+      ? `dsh armed=${wake.includes('"armed"')}；qoder 真实通道上的 FileChanged 调用=${realInvoke}、trigger=event 的 wake=${realWake}` +
+        (gapOnly ? '（日志里只有 startup-gap 补投的 wake，按口径不算）' : '')
       : `${FRESH_REASON}（dsh 日志=${hasState.dshWakeLog}，qoder 日志=${hasState.qoderHookLog}）`);
 }
 
