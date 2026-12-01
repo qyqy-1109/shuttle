@@ -192,6 +192,16 @@ if (process.argv.includes('--selftest')) {
     console.log((ok ? '✔ ' : '✘ ') + '⑤ banner 拆开写：PASS 数 == 真实 PASS 格数（' + realPass + '），SKIP/NA 单列  → ' + b);
     if (!ok) bad++;
   }
+  // ⑥ 真矩阵 + 真登记表：登记过的那格必须被算进 KNOWN-RED，硬 FAIL 归零
+  //    这条对着我自己刚犯的 bug：banner 写「0 FAIL / 1 KNOWN-RED」、程序却还退 1（validate 的 FAIL 消息没按登记表过滤）
+  {
+    const info = checkKnownReds(MATRIX);
+    const hard = hardFailsOf(MATRIX).filter(f => !info.knownKeys.has(f.key));
+    const ok = info.problems.length === 0 && hard.length === 0;
+    console.log((ok ? '✔ ' : '✘ ') + '⑥ 真矩阵 + 真登记表：硬 FAIL 必须归零  → '
+      + (ok ? `0 硬 FAIL，${info.knownKeys.size} 条 KNOWN-RED（输出仍显示 FAIL 行）` : `${hard[0] && hard[0].key} ${info.problems[0] || ''}`));
+    if (!ok) bad++;
+  }
   process.exit(bad ? 1 : 0);
 }
 
@@ -203,11 +213,16 @@ if (process.argv.includes('--selftest')) {
  *   ④ recheckWhen 只收结构（{versionChangedFrom} 或 {by:YYYY-MM-DD}），自由文本一律不收。
  * 红照显：输出里那些格子仍然是 FAIL，只是机器不再被它挡住。
  */
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BUS = process.env.SHUTTLE_ROOT ? path.resolve(process.env.SHUTTLE_ROOT) : path.join(path.resolve(HERE, '..'), 'bus');
-const KNOWN_REDS_PATH = path.join(HERE, 'known-reds.json');
+// 这几个路径故意写成 function 声明（会被提升），不用顶层 const：
+// 自检块在文件前面就会调 checkKnownReds，const/箭头函数那一刻还在 TDZ 里
+// （已踩两次：ReferenceError: Cannot access 'knownRedsPath' before initialization）。
+function toolsDir() { return path.dirname(fileURLToPath(import.meta.url)); }
+function busRoot() {
+  return process.env.SHUTTLE_ROOT ? path.resolve(process.env.SHUTTLE_ROOT) : path.join(path.resolve(toolsDir(), '..'), 'bus');
+}
+function knownRedsPath() { return path.join(toolsDir(), 'known-reds.json'); }
 
-function loadKnownReds(file = KNOWN_REDS_PATH) {
+function loadKnownReds(file = knownRedsPath()) {
   try {
     const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Array.isArray(j) ? j : [];
@@ -239,14 +254,14 @@ export function checkKnownReds(matrix, deps = {}) {
   const entries = deps.entries ?? loadKnownReds();
   let cards = deps.cards, channels = deps.decisionChannels, approvals = deps.approvals;
   if (!cards || !channels) {
-    try { cards = cards || loadCards(BUS); } catch { cards = {}; }
-    try { channels = channels || listChannels(BUS).filter(c => c.endsWith('-decision')); } catch { channels = []; }
+    try { cards = cards || loadCards(busRoot()); } catch { cards = {}; }
+    try { channels = channels || listChannels(busRoot()).filter(c => c.endsWith('-decision')); } catch { channels = []; }
   }
   if (!approvals) {
     approvals = new Set();
     for (const ch of channels) {
       let msgs = [];
-      try { msgs = readMessages(BUS, ch); } catch { continue; }
+      try { msgs = readMessages(busRoot(), ch); } catch { continue; }
       for (const m of msgs) {
         const from = m.from && cards[m.from];
         if (m.act === 'approve' && from && from.kind === 'human') approvals.add(m.id);
@@ -329,7 +344,10 @@ for (const r of reds) {
 // banner 是给「退 0」看的那一眼：人必须一眼看出现在有几条已知红，且 SKIP/NA 不许被算成 PASS
 console.log('\n' + gateBanner(MATRIX, redInfo.knownKeys));
 
-const allProblems = problems.concat(redInfo.problems);
+// validate() 里那批「FAIL——不能上线」的消息要按登记表再过滤一遍：登记过的不是硬 FAIL。
+// （第一版漏了这层过滤，结果 banner 写着 0 FAIL / 1 KNOWN-RED、程序却还退 1——自己打自己脸。）
+const structProblems = problems.filter(p => !/FAIL——不能上线/.test(p));
+const allProblems = structProblems.concat(redInfo.problems);
 if (allProblems.length) {
   console.log('\n问题：');
   for (const p of allProblems) console.log('  ✘ ' + p);
