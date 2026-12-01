@@ -12,7 +12,7 @@ import {
   ensureRoot, listChannels, readMessages, validate, loadCards, rebuildClaims, send,
 } from '../../src/index.js';
 import { resolveRoot } from '../../adapters/dsh/root.js';
-import { pendingDecisions, isDecisionChannel, checkDecide, checkConfigPropose, applyConfig, bindingReport } from './lib.mjs';
+import { pendingDecisions, isDecisionChannel, checkDecide, checkConfigPropose, applyConfig, bindingReport, adapterStates } from './lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -128,6 +128,9 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/bindings') {
       // 工作区 ↔ 通道：声明（已批准的 config op）与落地（.shuttle-channel 现值）分开报，只读不写。
       json(res, 200, { root: ROOT, ...bindingReport(ROOT) });
+    } else if (url.pathname === '/api/adapters') {
+      // 各宿主的派生运行时状态（bus/adapters/<id>.json）：读端自带 ③ 禁字段 / ⑧ host 一致 / ⑦ 新鲜度三道校验。
+      json(res, 200, { root: ROOT, ...adapterStates(ROOT) });
     } else if (url.pathname === '/api/messages') {
       const ch = url.searchParams.get('channel');
       const fromSeq = Number(url.searchParams.get('fromSeq') || 1);

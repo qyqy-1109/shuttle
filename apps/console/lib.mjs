@@ -249,3 +249,72 @@ export function bindingReport(root) {
   }
   return { rows, conflicts: bindingConflicts, orphans };
 }
+
+/* ── 适配器派生状态（2026-12-01，契约 decision seq 11 批过）─────────────
+ * 读 `bus/adapters/<id>.json`：各宿主自己的运行时状态（哪个工作区、绑哪条通道、最近一次唤醒）。
+ * 它不是账本、不进哈希链、可整目录删——丢了由适配器重写，所以这里一律「读不到就当没有」，不报错。
+ *
+ * 读端必须自己再验三件事（写端验过不算，因为文件是共享根里的普通 JSON，谁都能改）：
+ *   ③ 含完整 sessionId → invalid（只允许 sessionFingerprint 那种 12 位指纹）
+ *   ⑧ host 与身份卡的 host 不一致 → invalid（否则 A 宿主的文件可以冒充 B）
+ *   ⑦ 新鲜度：updatedAt 超过 10 分钟标 stale、超过 24 小时标 dead——它是「钩子最后被调用的时刻」，
+ *      安静越久越可能是「当前没有活宿主」，把一条三天前的 lastWake 当现状读，又是「看起来通了」那一族。
+ */
+const FRESH_MS = 10 * 60 * 1000;
+const DEAD_MS = 24 * 3600 * 1000;
+const FULL_SESSION_RE = /session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/;
+
+export function adapterStates(root, now = Date.now()) {
+  const dir = path.join(root, 'adapters');
+  let files;
+  try {
+    files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+  } catch {
+    return { dir, exists: false, items: [] };   // 目录还没建（没有宿主写过）不是错误
+  }
+  const cards = loadCards(root);
+  const items = [];
+  for (const file of files) {
+    const id = file.slice(0, -'.json'.length);
+    const item = { id, file, ok: true, problems: [], freshness: 'unknown', ageMs: null, state: null };
+    let raw;
+    try {
+      raw = fs.readFileSync(path.join(dir, file), 'utf8');
+    } catch (e) {
+      item.ok = false;
+      item.problems.push('读不到：' + ((e && e.message) || e));
+      items.push(item);
+      continue;
+    }
+    let st;
+    try {
+      st = JSON.parse(raw);
+    } catch {
+      item.ok = false;
+      item.problems.push('JSON 解析失败（半截写入？读端按「没有」处理，不覆盖上一个已知值）');
+      items.push(item);
+      continue;
+    }
+    if (FULL_SESSION_RE.test(raw)) {
+      item.ok = false;
+      item.problems.push('含完整 sessionId（契约禁字段：只允许 sessionFingerprint）');
+    }
+    const card = cards[id];
+    if (!card) {
+      item.ok = false;
+      item.problems.push(`找不到身份卡 cards/${id}.json`);
+    } else if (st && st.host !== undefined && card.host !== undefined && st.host !== card.host) {
+      item.ok = false;
+      item.problems.push(`host=${st.host} 与身份卡的 host=${card.host} 不一致`);
+    }
+    if (st && st.fingerprintAlgo !== undefined && st.fingerprintAlgo !== 'sha256:12') {
+      item.problems.push(`fingerprintAlgo=${st.fingerprintAlgo}（已知算法只有 sha256:12，按旧算法读，不判「换了会话」）`);
+    }
+    const at = st && typeof st.updatedAt === 'number' ? st.updatedAt : null;
+    item.ageMs = at === null ? null : Math.max(0, now - at);
+    item.freshness = item.ageMs === null ? 'unknown' : item.ageMs <= FRESH_MS ? 'live' : item.ageMs <= DEAD_MS ? 'stale' : 'dead';
+    item.state = st || null;
+    items.push(item);
+  }
+  return { dir, exists: true, items };
+}

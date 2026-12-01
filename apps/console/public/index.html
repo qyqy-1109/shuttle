@@ -285,6 +285,7 @@
 "use strict";
 let S = null, current = null, messages = [], marksBySeq = {}, claims = [];
 let BINDINGS = null;   // 工作区 ↔ 通道：声明（config op）与落地（.shuttle-channel）分开报
+let ADAPTERS = null;   // bus/adapters/<id>.json：各宿主自报的运行时状态（含新鲜度与两道校验）
 let actFilter = "*", q = "", pinnedTop = true, renderedKey = "", renderedLen = 0, pendingNew = 0;
 let lastRenderedMeta = null, localMaxSeq = 0, lastStateAt = 0, selPending = -1;
 let lastAllAt = 0;
@@ -562,20 +563,27 @@ async function loadBindings() {
   try {
     BINDINGS = await (await fetch("/api/bindings")).json();
   } catch { BINDINGS = null; }
+  try {
+    ADAPTERS = await (await fetch("/api/adapters")).json();
+  } catch { ADAPTERS = null; }
   const n = bindingTrouble();
   const badge = $("n-bind");
   if (badge) badge.textContent = n;
   const btn = $("btn-binding");
-  if (btn) { btn.classList.toggle("warn", n > 0); btn.title = n ? (n + " 处需要看：声明与落地不一致 / 冲突 / 手写绑定") : "工作区绑定全部一致"; }
+  if (btn) { btn.classList.toggle("warn", n > 0); btn.title = n ? (n + " 处需要看：声明与落地不一致 / 冲突 / 手写绑定 / 适配器状态异常") : "工作区绑定与适配器状态都正常"; }
   renderChannels();
   if (railMode === "binding") renderPane();
 }
 const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || String(p || "");
 const bindingOf = (channel) => (BINDINGS && BINDINGS.rows ? BINDINGS.rows.find(r => r.channel === channel) : null);
 function bindingTrouble() {
-  if (!BINDINGS) return 0;
-  const rows = (BINDINGS.rows || []).filter(r => r.status !== "bound").length;
-  return rows + (BINDINGS.conflicts || []).length + (BINDINGS.orphans || []).length;
+  let n = 0;
+  if (BINDINGS) {
+    n += (BINDINGS.rows || []).filter(r => r.status !== "bound").length;
+    n += (BINDINGS.conflicts || []).length + (BINDINGS.orphans || []).length;
+  }
+  if (ADAPTERS && ADAPTERS.items) n += ADAPTERS.items.filter(it => !it.ok || it.freshness === "dead").length;
+  return n;
 }
 
 const viewKey = () => viewMode + "|" + (current || "") + "|" + actFilter + "|" + q + "|" + Array.from(chFilter).sort().join(",");
@@ -913,7 +921,35 @@ function renderBindingPane(box) {
       box.append(card);
     }
   }
-  box.append(sec("唤醒 ↔ 会话", "本机私有，不在共享视图：见 adapters/dsh/.state/wake-target.json 的 workspace 字段"));
+  // 唤醒 ↔ 会话：契约（decision seq 11）批过之后，各宿主把自己的运行时状态写进 bus/adapters/<id>.json。
+  // 读端自带三道校验：完整 sessionId → invalid；host 与身份卡不一致 → invalid；updatedAt 太旧 → 不代表当前状态。
+  if (!ADAPTERS || ADAPTERS.exists === false) {
+    box.append(sec("唤醒 ↔ 会话", "没有 bus/adapters/ 目录：还没有宿主写过派生状态。它不是账本，删掉也能重建，所以这里按「没有」显示，不当错误。"));
+    return;
+  }
+  box.append(sec("唤醒 ↔ 会话（各宿主自报）", "updatedAt 超过 10 分钟标黄；超过 24 小时标「不代表当前状态」——它是钩子最后被调用的时刻"));
+  const items = ADAPTERS.items || [];
+  if (!items.length) box.append(emptyBox("bus/adapters/ 里还没有状态文件——还没有宿主写过（删掉也能重建，不是错误）"));
+  for (const it of items) {
+    const fresh = { live: ["ok", "实时"], stale: ["warn", "10 分钟以上没更新"], dead: ["bad", "不代表当前状态"], unknown: ["warn", "没有 updatedAt"] }[it.freshness] || ["warn", String(it.freshness)];
+    const st = it.state || {};
+    const card = el("div", "claim");
+    const head = el("div", "row1");
+    head.append(el("span", "paths", it.id));
+    if (!it.ok) head.append(el("span", "pill bad", "invalid"));
+    head.append(el("span", "pill " + fresh[0], fresh[1]));
+    card.append(head);
+    const lines = [];
+    if (st.host) lines.push("host " + st.host);
+    if (st.workspace) lines.push("工作区 " + st.workspace);
+    if (st.boundChannel !== undefined) lines.push("绑定通道 " + (st.boundChannel || "（无）"));
+    if (st.lastWake) lines.push("最近一次唤醒 seq " + st.lastWake.seq + " · " + (st.lastWake.trigger || "?") + " · " + (st.lastWake.latencyMs ?? "?") + "ms");
+    if (st.sessionFingerprint) lines.push("会话指纹 " + st.sessionFingerprint + "（" + (st.fingerprintAlgo || "?") + "；只判换没换会话，不是身份凭据）");
+    if (it.ageMs !== null && it.ageMs !== undefined) lines.push("上次更新 " + rel(Date.now() - it.ageMs));
+    card.append(el("div", "intent", lines.join("\n")));
+    for (const p of it.problems || []) card.append(el("div", "left", "⚠ " + p));
+    box.append(card);
+  }
 }
 
 /* ── 交互绑定 ── */

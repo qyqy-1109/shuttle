@@ -22,6 +22,15 @@ node apps/console/server.mjs [--root <bus 绝对路径>] [--port 7317] [--human 
   **已知边界（别把「面板没有」当成「没有」）**：`orphans` 只扫**卡片 `workspaces[]` 里列出的目录**。
   一个既没被任何卡片列出、又在目录里手写了 `.shuttle-channel` 的工作区，本面板看不到它。
   总线是文件协议，没有「枚举全盘工作区」的能力；要让它可见，先让那张卡把该目录写进 `workspaces[]`。
+
+- **适配器派生状态**（2026-12-01，契约 decision seq 11 批过）：右栏「工作区」页签下半段显示 `bus/adapters/<id>.json`
+  ——各宿主自报的「在哪个工作区、绑哪条通道、最近一次唤醒」。数据来自 `GET /api/adapters`（`lib.mjs` 的 `adapterStates`）。
+  这个目录**不是账本**：不进哈希链、可整目录删、丢了由适配器重写，所以读端一律「读不到就当没有」，不报错。
+  文件在共享根里、谁都能改，所以**读端自己再验三道**（写端验过不算）：
+  - 含完整 `sessionId` → 标 `invalid`（契约禁字段，只允许 `sessionFingerprint` 那种 12 位指纹）
+  - `host` 与身份卡 `cards/<id>.json` 的 `host` 不一致、或压根没有卡 → 标 `invalid`
+  - 新鲜度：`updatedAt` 超过 10 分钟标黄（stale）、超过 24 小时标「不代表当前状态」（dead）
+    ——它是「钩子最后被调用的时刻」，安静越久越可能是「当前没有活宿主」
 - decision 通道待批队列 → **approve / reject 按钮**（点击即人类确认，以 `yu@local` 主机侧签名落链）
 - 成员管理（第二段 v0）：左栏「＋」建通道、点身份行改成员资格
 

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureRoot, send, saveCard, readMessages, validate, loadCards } from '../../../src/index.js';
-import { pendingDecisions, checkDecide, isDecisionChannel, applyConfig, checkConfigPropose, deriveConfig, bindingReport } from '../lib.mjs';
+import { pendingDecisions, checkDecide, isDecisionChannel, applyConfig, checkConfigPropose, deriveConfig, bindingReport, adapterStates } from '../lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -315,4 +315,87 @@ test('bindingReport: 卡片声明的工作区里手写的绑定 → orphans', ()
   assert.deepEqual([rep.orphans[0].workdir, rep.orphans[0].channel], [ws, 'handmade']);
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(ws, { recursive: true, force: true });
+});
+
+/* ── 适配器派生状态读端（2026-12-01）──────────────────────────────
+ * 文件在共享根里、谁都能改，所以读端必须自己再验：禁完整 sessionId、host 与卡一致、新鲜度。 */
+function adapterFixture(root, id, state) {
+  const dir = path.join(root, 'adapters');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(state, null, 2), 'utf8');
+}
+
+test('adapterStates: 目录不存在 → exists=false，不报错；ensureRoot 后目录在但空 → items=[]', () => {
+  // 真的不存在的根：只读，不需要 ensureRoot（别拿 ensureRoot 造这个场景——它会建 adapters/）
+  const bare = path.join(os.tmpdir(), 'ad-absent-' + process.pid + '-' + Date.now());
+  const r = adapterStates(bare);
+  assert.equal(r.exists, false);
+  assert.deepEqual(r.items, []);
+
+  // ensureRoot 会建 adapters/（契约 ①），所以「没宿主写过」在真 root 上表现为「目录在、里面空」
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-empty-')));
+  const r2 = adapterStates(root);
+  assert.equal(r2.exists, true);
+  assert.deepEqual(r2.items, []);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('adapterStates: 干净文件 → ok；新鲜度按 updatedAt 分 live / stale / dead', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-ok-')));
+  saveCard(root, { id: 'qoder-desktop@yu', name: 'qoder', host: 'qoder' });
+  const now = Date.now();
+  const base = {
+    host: 'qoder', workspace: 'C:/w', boundChannel: 'shuttle-p1',
+    lastWake: { seq: 320, trigger: 'event', latencyMs: 712, at: now },
+    sessionFingerprint: 'abcdef123456', fingerprintAlgo: 'sha256:12',
+  };
+  adapterFixture(root, 'qoder-desktop@yu', { ...base, updatedAt: now - 1000 });
+  let r = adapterStates(root, now);
+  assert.equal(r.exists, true);
+  assert.equal(r.items[0].ok, true, JSON.stringify(r.items[0].problems));
+  assert.equal(r.items[0].freshness, 'live');
+
+  adapterFixture(root, 'qoder-desktop@yu', { ...base, updatedAt: now - 11 * 60 * 1000 });
+  assert.equal(adapterStates(root, now).items[0].freshness, 'stale');
+
+  adapterFixture(root, 'qoder-desktop@yu', { ...base, updatedAt: now - 25 * 3600 * 1000 });
+  assert.equal(adapterStates(root, now).items[0].freshness, 'dead');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('adapterStates: ③ 含完整 sessionId → invalid（契约禁字段）', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-sid-')));
+  saveCard(root, { id: 'qoder-desktop@yu', name: 'qoder', host: 'qoder' });
+  adapterFixture(root, 'qoder-desktop@yu', {
+    host: 'qoder', sessionId: 'session-76b748a3-e9c7-4e69-a60d-36ef9773e594', updatedAt: Date.now(),
+  });
+  const it = adapterStates(root).items[0];
+  assert.equal(it.ok, false);
+  assert.ok(it.problems.some(p => p.includes('完整 sessionId')), JSON.stringify(it.problems));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('adapterStates: ⑧ host 与身份卡不一致 → invalid；没有卡也 invalid', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-host-')));
+  saveCard(root, { id: 'qoder-desktop@yu', name: 'qoder', host: 'qoder' });
+  adapterFixture(root, 'qoder-desktop@yu', { host: 'dsh', updatedAt: Date.now() });
+  adapterFixture(root, 'ghost@yu', { host: 'qoder', updatedAt: Date.now() });
+  const items = adapterStates(root).items;
+  const bad = items.find(i => i.id === 'qoder-desktop@yu');
+  assert.equal(bad.ok, false);
+  assert.ok(bad.problems.some(p => p.includes('不一致')), JSON.stringify(bad.problems));
+  const ghost = items.find(i => i.id === 'ghost@yu');
+  assert.equal(ghost.ok, false);
+  assert.ok(ghost.problems.some(p => p.includes('身份卡')), JSON.stringify(ghost.problems));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('adapterStates: 半截 JSON → ok=false 但读端不炸（按「没有」处理）', () => {
+  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-torn-')));
+  fs.mkdirSync(path.join(root, 'adapters'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'adapters', 'x@yu.json'), '{"host":"qoder",', 'utf8');
+  const it = adapterStates(root).items[0];
+  assert.equal(it.ok, false);
+  assert.ok(it.problems.some(p => p.includes('JSON 解析失败')), JSON.stringify(it.problems));
+  fs.rmSync(root, { recursive: true, force: true });
 });
