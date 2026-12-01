@@ -21,6 +21,9 @@ import { fileURLToPath } from 'node:url';
 import { resolveRoot } from '../dsh/root.js';
 import { readMessages, loadCards } from '../../src/index.js';
 import { loadAttention, mutedBy } from './attention.mjs';
+import { writeAdapterState } from './adapter-state.mjs';
+
+const SELF = 'qoder-desktop@yu';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const STATE = process.env.SHUTTLE_STATE_DIR ? path.resolve(process.env.SHUTTLE_STATE_DIR) : path.join(here, '.state');
@@ -36,6 +39,29 @@ const GAP_POINTER_THRESHOLD = 20;
 function log(entry) {
   fs.mkdirSync(STATE, { recursive: true });
   fs.appendFileSync(path.join(STATE, 'hook.log'), JSON.stringify({ ts: Date.now(), ...entry }) + '\n');
+}
+
+// bus/adapters/<id>.json（契约 seq 11 批准）：每次钩子调用都刷新 updatedAt；真唤醒时写 lastWake。
+// 只写自己那张；写失败不影响唤醒主流程，记 adapter-write-failed。
+function boundChannelFor(cwd) {
+  try {
+    const v = (fs.readFileSync(path.join(cwd, '.shuttle-channel'), 'utf8') || '').split('\n')[0].trim();
+    return v || null;
+  } catch { return null; }
+}
+function writeAdapter(lastWake) {
+  try {
+    const cwd = (input && input.cwd) || process.cwd();
+    writeAdapterState(ROOT, SELF, {
+      host: 'qoder',
+      workspace: String(cwd).replace(/\\/g, '/'),
+      boundChannel: boundChannelFor(cwd),
+      sessionId: input && input.session_id,
+      lastWake,
+    });
+  } catch (e) {
+    log({ mode: 'adapter-write-failed', message: String((e && e.message) || e) });
+  }
 }
 
 function channelFiles() {
@@ -145,6 +171,11 @@ function deliver(ch, st, eventName, trigger) {
     log({ mode: 'wake-disabled', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), trigger });
     registerOut(eventName, 'log-only: ' + wakeable.length + ' new, not waking');
   }
+  // 真唤醒时写 lastWake（seq 取本次投递尾部；trigger 记录 event / startup-gap）
+  {
+    const last = wakeable[wakeable.length - 1];
+    writeAdapter({ seq: tail, trigger, latencyMs: Date.now() - last.ts, at: Date.now() });
+  }
   log({ mode: 'wake', channel: ch, count: wakeable.length, seqs: wakeable.map(m => m.seq), latencyMs: wakeable.map(m => Date.now() - m.ts), trigger, gap: wakeable.length > GAP_POINTER_THRESHOLD, suppressed: { acts: suppressedAct, nonHumanGate: suppressedHuman, self: suppressedSelf } });
   console.log(block);
   process.exit(2);
@@ -154,6 +185,8 @@ let input = {};
 try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { /* 注册兜底 */ }
 const eventName = input.hook_event_name ?? (register ? 'CwdChanged' : 'FileChanged');
 log({ mode: 'invoke', event: eventName, file: input.file_path ?? null, change: input.event ?? null, register });
+// 每次调用都刷新 bus/adapters/<id>.json 的 updatedAt（新鲜度语义）；lastWake 只在真唤醒时更新。
+writeAdapter();
 
 const isStartup = register || eventName === 'CwdChanged';
 const norm = String(input.file_path ?? '').replace(/\\/g, '/');

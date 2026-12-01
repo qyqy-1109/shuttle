@@ -10,7 +10,8 @@ export { validate } from './audit.js';
 export { saveCard, loadCards } from './card.js';
 
 export function ensureRoot(root) {
-  for (const d of ['cards', 'channels', 'archive']) {
+  // adapters/ 是派生状态目录（契约 2026-12-01）：可整目录删、丢了能重建，不进哈希链。
+  for (const d of ['cards', 'channels', 'archive', 'adapters']) {
     fs.mkdirSync(path.join(root, d), { recursive: true });
   }
   return root;

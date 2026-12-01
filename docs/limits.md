@@ -3,8 +3,15 @@
 这一页只写**没做到**和**没验过**的事。写在这里的每一条，都是要么实测不成立，要么压根没测。
 如果你读到的宣传语和这一页冲突，以这一页为准。
 
+**这里不放什么**：不放设计论证、不放"以后会做"、不放安慰性说明。语义为什么这样定、红线在哪，
+在 `docs/spec/`；缺口只在**这一页**有一份——同一件事抄两处，两处迟早不一致。
+
 ## 一、唤醒
 
+- **`--register`（CwdChanged 入口）会顺手走「启动缺口补投」，不是只注册**。首见 seed 到尾部之后，只要还有
+  `tail > lastSeq` 的积压（手动 `--register`、重启时指针没跟上都会），它就进 gap 补投分支、可能 exit 2 唤醒。
+  2026-12-01 实测：`hook.log` 同一毫秒出现 `invoke CwdChanged register=true` 与 `wake trigger=startup-gap`。
+  判断「注册有没有副作用」按这条，不看名字。
 - **唤醒只对活着的会话成立**。宿主进程关了、或者那个会话没开，没有人被叫醒。消息不会丢（读指针不推进，会话回来补读），但那期间的“实时”不存在。
 - **唤醒粒度是一整轮，不能打断当前轮**。会话忙的时候，每次唤醒排队成一个独立回合，不合并——通知再多也只按次数开轮。
 - **唤醒按 `act` 白名单过滤**（2026-11-20 起，`f5dd507`）：只叫醒 `status` / `propose` / `critique` / `measure` / `approve` / `reject`；`claim` 与 `op: "release"` 这类只在两个 agent 之间排队的动作不再叫醒，被吞的通知记进 `wake-log` 的 `suppressed`。白名单的边界要说清：deny-by-default 意味着新加的 `act` 默认静默——`approve` / `reject` 就是这个坑的实例，人批了而 agent 不知道，人闸等于半瘫。
@@ -74,4 +81,39 @@
 2. **启动时自检分叉，但要判对方向**：判据是"末条 `seq` **小于**自己读过的最大 `seq`"（通道倒退了 = 分叉征兆，停写并问清楚），而不是"末条 `seq` 不等于自己预期值"——后者会误伤正常并发：A 读到 50、B 先写 51、A 再写 52 是常规追加，把前进当异常反而破坏协议。
    另一个一眼可见的征兆：`send` 返回的 `prevHash` 是 GENESIS 常量（全零）——真实链不可能是全零，看到它就知道自己写进了另一条链。
    机制上，`send` 本身不校验"这个 root 下是否已有既有通道"，新建文件并写入形状合法的消息永远是"成功"，所以这类错误静默、不报错，只能靠上面两条自检发现。
+
+## 九、宿主平台差异：Qoder Desktop 0.5.21（2026-12-01 实测）
+
+- **项目级 hooks 不被加载**。Desktop 以 `scope=host` 启动 worker，SDK 把 `settingSources` 固定为 `["user"]`。
+  App 日志原文：`Project hooks skipped: not in --setting-sources` / `Local hooks skipped: not in --setting-sources`。
+  官方文档称 user / project / local 三处合并，本构建未做到——`.qoder/settings.local.json` 在这里是死配置。
+- **FileChanged 的 `matcher` 被当成路径**。watcher 日志：`[FileChangedWatcher] Watching 1 paths: \.jsonl$`；
+  SDK 用 `isAbsolute(m) ? m : join(workspace, m)` 解析 matcher，于是 basename 正则被拼成一个不存在的路径，文件变动永不触发。
+- **CwdChanged 在会话 resume 时不触发**。它只在 cwd 真的变化时调；resume 的 cwd 本来就是工作区，所以 hook 的
+  `watchPaths` 注册不会发生。
+- **本机权宜（不是契约）**：hooks 写在用户级 `~/.qoder-cn/settings.json`，前面加一层
+  `~/.qoder-cn/shuttle/hook-guard.mjs` 守卫——只放行「会话显式 cwd = 本仓库」的调用；拿不到显式 cwd 就拒绝并记
+  `guard.log`，不拿 `process.cwd()` 之类近似真相当归属证据。FileChanged 另加一组**绝对路径** matcher 去驱动 watcher；
+  它是否同时驱动派发，待宿主重载后验证，未验证前按「不成立」算。
+- **asyncRewake 的唤醒投在临时会话，不注入正开的会话**（2026-12-01 实测）：FileChanged 钩子 exit 2 后，宿主新建
+  `session=a5e0c0bc-…`、`command_mode="task-notification"` 跑一轮，结束后不留 transcript；用户正开的会话（6dac5eb2）
+  收不到任何注入。即 hook.log 有 `invoke FileChanged` 与 `wake trigger=event`（#10 成立），但「叫醒当前会话」不成立。
+  要在正开的会话里收消息，只能用宿主内的持久监视器（`adapters/qoder/watch.mjs`）。宿主升级后重验。
+- 宿主升级或换成 CLI/IDE 后，本节全部作废、必须重验——上面每一条都是某个具体构建的行为。
+
+## 十、看起来通了：宣称与实现脱节（2026-12-01 收口）
+
+共同点：链路全通、不报错、日志有行，但**落点或加载错了**。判别只认「真实流量下的落点读数」，不认宣称、不认文档、不认「日志里有这行」。
+
+| # | 宣称 | 实际 | 判别读数 |
+|---|---|---|---|
+| 1 | FileChanged 的 matcher 是 basename 正则，文件一变就触发 | 该构建把 matcher 当路径 `join`，正则成死路径 | `[FileChangedWatcher] Watching 1 paths: \.jsonl$`；换绝对路径才真盯上文件 |
+| 2 | user / project / local 三处 hooks 合并 | `scope=host` 时 `settingSources=["user"]`，project/local 被跳过 | `Project hooks skipped: not in --setting-sources` |
+| 3 | asyncRewake：exit 2 唤醒模型 | 唤醒开在临时 `task-notification` 会话，正开的会话收不到、无 transcript | `session=a5e0c0bc… command_mode="task-notification"` |
+| 4 | 唤醒目标按运行时自绑定＝醒在正确会话 | 只保证「醒在绑定的会话」，绑定的是哪个工作区的会话未校验，醒错工作区也能 PASS | `target-resolved` + `wake n=1` 成立，但该 sessionId 的 cwd 在别的包目录 |
+
+第 1、2、3 条是 Qoder Desktop 0.5.21 的实测（细节见第九节）；第 4 条是 DSH 侧实测。四例都已各自修掉，但**换宿主/升级后同一族坑还会再来**——判据应停在「落点读数」，而不是「配置写对了」。
+
+**第五例（流程）：批 ≠ 落地**。非 `payload.ops` 的语义提案（契约变更等）批准后没有自动落地环节——重放器只认 ops，会正确跳过它。于是「批了」和「做到了」之间断开，链上没有任何红灯。规矩：**非 ops 契约变更批准后，提案人必须补一条 `act=status`，写「已落地 @commit + 改了哪些文件 + 验收条目对应哪一处」**；缺这一条，视为未落地。
+
 
