@@ -262,7 +262,10 @@ export function bindingReport(root) {
  */
 const FRESH_MS = 10 * 60 * 1000;
 const DEAD_MS = 24 * 3600 * 1000;
-const FULL_SESSION_RE = /session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/;
+// 完整会话 id 的形状：带 session- 前缀的（DSH）和不带前缀的裸 UUID（Qoder 那种）都要抓。
+// 只看 12 位指纹（如 7bf84ee86e67）不会命中——它没有连字符，不够 UUID 形状。
+// 口径是「误报优于漏报」：宁可把某个恰好长成 UUID 的值标成 invalid，也不能漏掉一个真会话 id。
+const FULL_SESSION_RE = /(?:session[-=])?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export function adapterStates(root, now = Date.now()) {
   const dir = path.join(root, 'adapters');

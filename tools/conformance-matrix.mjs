@@ -43,6 +43,10 @@ const CRITERIA = [
   // 排在投递之前的写入都可能被宿主吞掉——Qoder 那边 armed 记在 gap 补投之后，一次积压就让这条读数消失。
   // 这条对第三方最致命：它不会报错，只会让诊断缺一块。
   { id: 14, kind: 'req', name: '诊断/状态写入先于唤醒投递（否则被吞）', ev: '日志里 armed 与 wake 的相对顺序' },
+  // 第 15 条 2026-12-01 加：前面 14 条都只量「叫醒这件事发生了」，没有一条量「醒在谁身上」。
+  // 两个宿主各栽过一次同一形态的事故：DSH 醒在别的工作区的会话（绑错）、Qoder 醒在临时会话（结束不留 transcript）。
+  // 所以这条单独立：落点错了判 FAIL，不判 SKIP；「日志里有 wake」不算证据（那只是投递发生过，不是投递成功了）。
+  { id: 15, kind: 'req', name: '叫醒落在使用者可见的那个会话（不是临时会话 / 不是别的工作区会话）', ev: 'wake 目标会话 id == 用户当前会话 && 该会话有 transcript（结尾含该次输入）/ hook 路径自动判、monitor 路径人工判' },
 ];
 
 // 每格：{ v, why, ev? }。空格 = FAIL。SKIP/NA 必须有 why。
@@ -62,6 +66,7 @@ const MATRIX = {
     12: { v: S, why: '样本来自宿主忙闲，DSH 侧无法自报 sessionBusy，暂不报数' },
     13: { v: S, why: 'DSH 版本无程序化来源（exe 产品版本需人工登记）' },
     14: { v: NA, why: 'DSH 唤醒走 Agent.followup，没有 exit 2 投递路径，不存在被退出码吞掉的场景；armed 写在 effect 里、先于任何唤醒' },
+    15: { v: S, why: '只量过「醒在绑定的那个会话」（wake-log 的 sessionId 与 wake-target 一致）；「绑定的会话 == 操作者正在用的会话」DSH 不自报，无法自动判。需人工核一次后回填：人工确认后把 v 改成 P 并在 why 写核对时刻与 sessionId' },
   },
   'qoder-hook': {
     1: { v: P, why: '同上，走核心库' },
@@ -78,6 +83,7 @@ const MATRIX = {
     12: { v: P, why: '能力 PASS：wake 条目带 trigger+latencyMs，可按 event / startup-gap 分桶算 p50/p95；忙闲不自报（按口径不报数）。读数分两类，别混算：干净单样本 = seq 320 落盘到宿主 FileChanged 唤起 712ms（2026-12-01 11:34，真实通道文件）；旧的 event 桶 p50≈404s 含测试流量与重载补投，不可当产品延迟' },
     13: { v: P, why: '读 .qoder-cn/.qoder-app-status.json 得运行态版本（0.5.17）' },
     14: { v: P, why: 'armed 已挪到 gap 补投之前（8106634）：有积压时也不会缺这条读数；判据=日志里 armed 先于 wake', ev: 'hook.log 顺序' },
+    15: { v: F, why: '2026-12-01 11:32 / 11:49 两次实测：钩子确实被宿主调起、wake 也写了（trigger=event），但落点是临时会话 `session=a5e0c0bc…`、`command_mode=task-notification`，结束不留 transcript，用户当前会话（6dac5eb2）没收到。按判据这是「投递发生但没落到人身上」→ FAIL，不用 SKIP 顶。修法：收信改回会话内 fs.watch 监视器（qoder 已改），但监视器不产生 trigger=event 的 wake，所以改判要等两次「落当前会话 + transcript 末尾含该 seqs」的读数；monitor 路径人工核 transcript' },
   },
   'cli-template': {
     1: { v: P, why: '无宿主脚本，直接调库' },
@@ -94,6 +100,7 @@ const MATRIX = {
     12: { v: NA, why: '无唤醒' },
     13: { v: P, why: '跑在用户 node 上，版本由 package.json engines 约束' },
     14: { v: NA, why: '无唤醒投递，不存在被吞的写入' },
+    15: { v: NA, why: '无会话概念：人在终端里自己读，没有「叫醒谁」这一步' },
   },
   'claude-code(未实现)': Object.fromEntries(CRITERIA.map(c => [c.id, { v: S, why: '适配器未实现（宿主已定：Claude Code，2026-11-25 用户拍）。实现后由 test:claude 逐格填，空格仍判 FAIL' }])),
 };
@@ -131,8 +138,13 @@ if (process.argv.includes('--selftest')) {
     console.log((hit ? '✔ ' : '✘ ') + name + '  → ' + (hit ? ps[0] : '没报出来（规则失效）'));
     if (!hit) bad++;
   }
-  const clean = validate(MATRIX, CRITERIA);
-  console.log((clean.length === 0 ? '✔ ' : '✘ ') + '原矩阵应无问题  → ' + (clean.length === 0 ? '0 条' : clean[0]));
+  // 矩阵里允许有「诚实的红」：FAIL 会让 test:matrix 退出码 1，那是产品状态，不是规则失效。
+  // 所以自检只保证规则本身不误报——空格 / 缺理由 / 非法结论一条都不许有；FAIL 单独列出来数一遍。
+  const raw = validate(MATRIX, CRITERIA);
+  const knownRed = raw.filter(p => /FAIL——不能上线/.test(p));
+  const clean = raw.filter(p => !/FAIL——不能上线/.test(p));
+  console.log((clean.length === 0 ? '✔ ' : '✘ ') + '原矩阵规则自检（FAIL 格单列，不算规则失效）  → '
+    + (clean.length === 0 ? `0 条；已知红 ${knownRed.length} 条` : clean[0]));
   if (clean.length) bad++;
   process.exit(bad ? 1 : 0);
 }

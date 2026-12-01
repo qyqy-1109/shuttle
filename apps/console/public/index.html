@@ -944,8 +944,9 @@ function renderBindingPane(box) {
     if (st.workspace) lines.push("工作区 " + st.workspace);
     if (st.boundChannel !== undefined) lines.push("绑定通道 " + (st.boundChannel || "（无）"));
     if (st.lastWake) lines.push("最近一次唤醒 seq " + st.lastWake.seq + " · " + (st.lastWake.trigger || "?") + " · " + (st.lastWake.latencyMs ?? "?") + "ms");
+    else lines.push("最近一次唤醒 —（本会话尚未发生唤醒）");
     if (st.sessionFingerprint) lines.push("会话指纹 " + st.sessionFingerprint + "（" + (st.fingerprintAlgo || "?") + "；只判换没换会话，不是身份凭据）");
-    if (it.ageMs !== null && it.ageMs !== undefined) lines.push("上次更新 " + rel(Date.now() - it.ageMs));
+    if (it.ageMs !== null && it.ageMs !== undefined) lines.push("最近一次调用 " + rel(Date.now() - it.ageMs) + "（updatedAt；hook 每次被调起都会刷新，含 register）");
     card.append(el("div", "intent", lines.join("\n")));
     for (const p of it.problems || []) card.append(el("div", "left", "⚠ " + p));
     box.append(card);

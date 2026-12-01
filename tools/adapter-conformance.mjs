@@ -224,6 +224,35 @@ add(2, '并发追加原子性（不撕裂/不丢行）', 'MANUAL',
     `node=${process.version}；Qoder=${qoderVer || '读不到'}（.qoder-cn/.qoder-app-status.json）；DSH 无程序化来源——exe 产品版本 0.2.2.0 需人工登记（${process.env.DSH_INSTALL_DIR ? 'DSH_INSTALL_DIR 下无 package.json' : '无 DSH_INSTALL_DIR'}）。任一宿主版本变了，本表结论自动失效，必须重跑`);
 }
 
+// ── 15. 叫醒落在使用者可见的那个会话（2026-12-01 加）────────────
+// 前面 14 条都只量「叫醒发生了」，没有一条量「醒在谁身上」。两个宿主各栽过一次同一形态：
+// DSH 醒在别的工作区的会话、Qoder 醒在临时会话（结束不留 transcript）。
+// 这条的关键一半「目标会话 == 操作者正在用的会话」只有宿主知道，工具拿不到 → 本工具判 MANUAL，
+// 把能机检的那半（有没有 transcript 落在这个时间点之后）一起打出来，人身只做「是不是我在看的那一个」这一下。
+{
+  const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+  const st = readJson(path.join(ROOT, 'bus/adapters/qoder-desktop@yu.json'));
+  const lastWake = st && st.lastWake ? st.lastWake : null;
+  // Qoder 的 transcript：<home>/.qoder-cn/projects/<encoded-ws>/<sid>.jsonl
+  const projDir = path.join(os.homedir(), '.qoder-cn', 'projects');
+  let newest = null;
+  try {
+    for (const d of fs.readdirSync(projDir)) {
+      const full = path.join(projDir, d);
+      let s; try { s = fs.statSync(full); } catch { continue; }
+      if (!s.isDirectory()) continue;
+      for (const f of fs.readdirSync(full)) {
+        if (!f.endsWith('.jsonl')) continue;
+        let s2; try { s2 = fs.statSync(path.join(full, f)); } catch { continue; }
+        if (!newest || s2.mtimeMs > newest.mtimeMs) newest = { ws: d, sid: f.slice(0, -6), mtimeMs: s2.mtimeMs };
+      }
+    }
+  } catch { /* 没装 Qoder 或路径变了：下面照样能给出人工判的指令 */ }
+  const after = (lastWake && newest) ? (newest.mtimeMs >= lastWake.at) : null;
+  add(15, '叫醒落在使用者可见的那个会话（不是临时会话/别的工作区会话）', (!hasState.qoderHookLog && !lastWake) ? 'SKIP' : 'MANUAL',
+    `工具只能判一半，另一半要人看一眼。能自动的：Qoder 侧最近一次唤醒 = ${lastWake ? `seq ${lastWake.seq} / ${lastWake.trigger} / ${lastWake.latencyMs}ms / at ${new Date(lastWake.at).toISOString()}` : '(bus/adapters 里没有 lastWake)'}；全机最新 transcript = ${newest ? `${newest.sid}（${newest.ws}，${new Date(newest.mtimeMs).toISOString()}）` : '(读不到 .qoder-cn/projects)'}；最新 transcript 是否晚于该次唤醒 = ${after === null ? '无法判' : after}。要人判的：**那是不是用户当时正在看的那个会话**。DSH 侧同理，且 DSH 完全不产生 transcript 可比——所以这一格在矩阵里是 SKIP，不许当 PASS。判据口径：落点错了判 FAIL，不判 SKIP；「日志里有 wake」不算证据（那是投递发生过，不是投递成功）。`);
+}
+
 // ── 输出 ────────────────────────────────────────────────────
 const pad = (s, n) => { const w = [...String(s)].reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 2 : 1), 0); return String(s) + ' '.repeat(Math.max(0, n - w)); };
 console.log(pad('#', 4) + pad('判据', 46) + pad('结论', 8) + '证据');

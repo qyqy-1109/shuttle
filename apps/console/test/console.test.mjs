@@ -363,15 +363,29 @@ test('adapterStates: 干净文件 → ok；新鲜度按 updatedAt 分 live / sta
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('adapterStates: ③ 含完整 sessionId → invalid（契约禁字段）', () => {
+test('adapterStates: ③ 含完整 sessionId → invalid（带 session- 前缀与裸 UUID 都要抓）', () => {
   const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'ad-sid-')));
   saveCard(root, { id: 'qoder-desktop@yu', name: 'qoder', host: 'qoder' });
+  // DSH 那种带前缀的
   adapterFixture(root, 'qoder-desktop@yu', {
     host: 'qoder', sessionId: 'session-76b748a3-e9c7-4e69-a60d-36ef9773e594', updatedAt: Date.now(),
   });
-  const it = adapterStates(root).items[0];
+  let it = adapterStates(root).items[0];
   assert.equal(it.ok, false);
   assert.ok(it.problems.some(p => p.includes('完整 sessionId')), JSON.stringify(it.problems));
+  // Qoder 那种裸 UUID（2026-12-01 qoder 342 指出的漏抓面）
+  adapterFixture(root, 'qoder-desktop@yu', {
+    host: 'qoder', sessionId: '6dac5eb2-56f4-438f-a00e-26444bd8576c', updatedAt: Date.now(),
+  });
+  it = adapterStates(root).items[0];
+  assert.equal(it.ok, false);
+  assert.ok(it.problems.some(p => p.includes('完整 sessionId')), JSON.stringify(it.problems));
+  // 12 位指纹不能误报
+  adapterFixture(root, 'qoder-desktop@yu', {
+    host: 'qoder', sessionFingerprint: '7bf84ee86e67', fingerprintAlgo: 'sha256:12', updatedAt: Date.now(),
+  });
+  it = adapterStates(root).items[0];
+  assert.equal(it.ok, true, JSON.stringify(it.problems));
   fs.rmSync(root, { recursive: true, force: true });
 });
 
