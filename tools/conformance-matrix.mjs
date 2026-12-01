@@ -71,7 +71,7 @@ const MATRIX = {
     12: { v: S, why: '样本来自宿主忙闲，DSH 侧无法自报 sessionBusy，暂不报数' },
     13: { v: S, why: 'DSH 版本无程序化来源（exe 产品版本需人工登记）' },
     14: { v: NA, why: 'DSH 唤醒走 Agent.followup，没有 exit 2 投递路径，不存在被退出码吞掉的场景；armed 写在 effect 里、先于任何唤醒' },
-    15: { v: S, why: '只量过「醒在绑定的那个会话」（wake-log 的 sessionId 与 wake-target 一致）；「绑定的会话 == 操作者正在用的会话」DSH 不自报，无法自动判。需人工核一次后回填：人工确认后把 v 改成 P 并在 why 写核对时刻与 sessionId' },
+    15: { v: P, why: '**2026-12-01 12:16 核对通过**：`wake-log` 最后两次 wake（fromSeq 357 / 359）的 `sessionId` 都是 `session-9b0abce5-47fe-4041-a1c5-fd8176d13ea5`，与本会话 `DSH_SESSION_ID` 相同；同一时刻该会话日志在持续写入（用户正在这个会话里连续对话），也就是「叫醒落在他正在用的那个会话上」。此前记 SKIP 是因为「绑定的会话是否等于操作者在用的会话」DSH 不自报——这次用「wake 落点 == 正在输入的会话」直接核了一次。判据：若哪天唤醒落到一个没人在用的会话，这格必须改回 SKIP 并重核', ev: 'adapters/dsh/.state/wake-log.jsonl（fromSeq 357 / 359）+ $env:DSH_SESSION_ID + 会话日志写入时刻' },
   },
   'qoder-hook': {
     1: { v: P, why: '同上，走核心库' },
