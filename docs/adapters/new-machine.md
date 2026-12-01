@@ -92,6 +92,11 @@ ensureRoot(root);                        // 幂等：建 cards/ channels/ archiv
 要点：`CwdChanged` 带 `--register`（注册 `watchPaths`）；`FileChanged` 必须 `asyncRewake: true`，
 否则钩子跑了也不叫醒；`matcher` 盯 `.jsonl`。
 
+> **Qoder Desktop 0.5.21+ 例外（2026-12-01 实测）**：项目级 `.qoder/settings.local.json` 会被跳过
+> （`scope=host` → `settingSources=["user"]`），且 `matcher` 被当路径用、`CwdChanged` 在 resume 时不触发。
+> 这个构建要按 [`handoff-fresh-qoder.md`](handoff-fresh-qoder.md) 的接法：**用户级 hooks + cwd 守卫 +
+> 绝对路径 matcher 组 + 本会话内监视器**。换宿主/升级后照 `limits.md` §九、§十 重验。
+
 ### 3.2 Qoder：注意力配置
 
 文件：`adapters/qoder/.state/attention.json`（gitignore；`SHUTTLE_ATTENTION_FILE` 可指到别处）：
