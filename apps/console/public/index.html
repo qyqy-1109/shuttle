@@ -570,7 +570,13 @@
   .t-chip .chip-dot.on { background: var(--green); }
   .t-chip .chip-dot.wake { background: var(--blue); }
   .t-chip .chip-sub { font-size: 10.5px; opacity: 0.78; font-weight: 400; }
-  @media (hover: hover) and (pointer: fine) { .t-chip:not(.active):hover { color: var(--text); border-color: var(--border2); } }
+  .t-chip .chip-x { margin-left: 2px; opacity: 0.7; font-size: 12px; line-height: 1; }
+  .t-chip.picker-btn { border-style: dashed; background: transparent; color: var(--dim); }
+  @media (hover: hover) and (pointer: fine) {
+    .t-chip:not(.active):hover { color: var(--text); border-color: var(--border2); }
+    .t-chip .chip-x:hover { opacity: 1; }
+  }
+  .at-group-lbl { padding: 5px 10px 2px; font-size: 10.5px; font-weight: 600; color: var(--dim); }
 
   #chat-input {
     width: 100%; background: transparent; border: none; padding: 2px 0;
@@ -1369,20 +1375,27 @@ function renderAgents() {
   });
 }
 
+function resolveHostChatTarget(hostId) {
+  const onlineForHost = (DETAIL?.room?.agents || []).filter(
+    a => a.effectiveStatus !== 'offline' && String(a.host || '').toLowerCase() === hostId,
+  );
+  return onlineForHost.length === 1 ? onlineForHost[0].id : `@${hostId}`;
+}
+
 function renderHostsSidebar() {
   const hosts = OVERVIEW?.hosts || [];
   const connectedCount = hosts.filter(h => h.connected).length;
   $('#cnt-hosts').textContent = `${connectedCount}/${hosts.length}`;
   $('#btn-hosts-modal').innerHTML = `${ico('plug', 13)}<span>软件接入 (${connectedCount}/${hosts.length})</span>`;
 
-  const onlineHosts = new Set(
-    (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline').map(a => String(a.host || '').toLowerCase()),
-  );
+  const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
+  const onlineHosts = new Set(onlineAgents.map(a => String(a.host || '').toLowerCase()));
 
   const el = $('#hosts-sidebar');
   el.innerHTML = hosts.map(h => {
     const targetKey = `@${h.id}`;
-    const isTarget = CHAT_TARGET.toLowerCase() === targetKey;
+    const isTarget = CHAT_TARGET.toLowerCase() === targetKey
+      || onlineAgents.some(a => a.id === CHAT_TARGET && String(a.host || '').toLowerCase() === h.id);
     const isOnline = onlineHosts.has(h.id);
     const autoWake = AUTO_WAKE_HOSTS.has(h.id);
     let subText = h.desc;
@@ -1418,8 +1431,10 @@ function renderHostsSidebar() {
       await apiPost('/api/host/connect', { hostId });
       await refreshAll();
       const item = OVERVIEW.hosts.find(x => x.id === hostId);
-      selectChatTarget(`@${hostId}`, true);
-      toast(`${item?.name || hostId} 已自动接入并选中 @${item?.name || hostId}`, 'ok');
+      const hint = AUTO_WAKE_HOSTS.has(hostId)
+        ? `${item?.name || hostId} 已接入配置`
+        : `${item?.name || hostId} 已写入配置，去该软件发一句“进协同待命”即可入席`;
+      toast(hint, 'ok');
     } catch (err) {
       if (labelEl) labelEl.textContent = '接入';
       toast(err.message, 'err');
@@ -1430,7 +1445,7 @@ function renderHostsSidebar() {
     const activate = () => {
       const hostId = row.dataset.hostRow;
       if (row.dataset.connected === '1') {
-        selectChatTarget(`@${hostId}`, true);
+        selectChatTarget(resolveHostChatTarget(hostId), true);
         renderAgents();
       } else {
         doConnect(hostId, row.querySelector('[data-connect-host]'));
@@ -1482,58 +1497,98 @@ function labelForTarget(val) {
 function getAllTargetOptions() {
   const agents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
   const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected);
-  const opts = [{ val: '*', label: '所有人', sub: '广播全员' }];
+  const opts = [{ val: '*', label: '所有人', sub: '广播全员', group: '常用' }];
   const seen = new Set(['*']);
+  const onlineHostSet = new Set(agents.map(a => String(a.host || '').toLowerCase()));
 
+  for (const ag of agents) {
+    if (!seen.has(ag.id)) {
+      opts.push({
+        val: ag.id,
+        label: `@${ag.id}`,
+        sub: `${hostName(ag.host)} · ${roleName(ag.role)} · 已在席`,
+        group: '在席成员',
+        online: true,
+      });
+      seen.add(ag.id);
+    }
+  }
+  for (const [rKey, rCn] of [['lead', '主控'], ['backend', '后端'], ['frontend', '前端'], ['reviewer', '审查']]) {
+    const v = `@${rKey}`;
+    opts.push({ val: v, label: `@${rCn}`, sub: '按角色点名', group: '按角色' });
+    seen.add(v);
+  }
   for (const h of connHosts) {
+    if (onlineHostSet.has(h.id)) continue;
     const v = `@${h.id}`;
-    const online = agents.some(a => String(a.host || '').toLowerCase() === h.id);
     const autoWake = AUTO_WAKE_HOSTS.has(h.id);
     opts.push({
       val: v,
       label: `@${h.name}`,
-      sub: online ? '已在席' : (autoWake ? '可自动唤醒' : '未入席'),
+      sub: autoWake ? '可自动唤醒' : '未入席（需发口令）',
+      group: '待入席软件',
       isHost: true,
-      online,
+      online: false,
       autoWake,
     });
     seen.add(v);
-  }
-  for (const [rKey, rCn] of [['lead', '主控'], ['backend', '后端'], ['frontend', '前端'], ['reviewer', '审查']]) {
-    const v = `@${rKey}`;
-    opts.push({ val: v, label: `@${rCn}`, sub: '按角色' });
-    seen.add(v);
-  }
-  for (const ag of agents) {
-    if (!seen.has(ag.id)) {
-      opts.push({ val: ag.id, label: `@${ag.id}`, sub: `${hostName(ag.host)} / ${roleName(ag.role)}` });
-      seen.add(ag.id);
-    }
-  }
-  if (!seen.has(CHAT_TARGET)) {
-    opts.push({ val: CHAT_TARGET, label: labelForTarget(CHAT_TARGET), sub: '定向' });
   }
   return opts;
 }
 
 function renderTargetChips() {
-  const opts = getAllTargetOptions();
+  const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
+  const visible = [{ val: '*', label: '所有人', sub: '广播给当前房间全员' }];
+  const shownVals = new Set(['*']);
+
+  // 仅常驻展示真正在房间里落座的成员（最多 4 个），绝不把未入席软件和全部角色全铺在输入框上
+  for (const ag of onlineAgents.slice(0, 4)) {
+    visible.push({
+      val: ag.id,
+      label: `@${ag.id}`,
+      sub: `${hostName(ag.host)} · ${roleName(ag.role)}（已在席）`,
+      online: true,
+    });
+    shownVals.add(ag.id);
+  }
+
+  // 若用户通过左侧栏或 @ 菜单临时选中了某个特定角色或未入席软件，仅以单个可清除胶囊呈现（切换时直接替换，不累加！）
+  if (CHAT_TARGET && !shownVals.has(CHAT_TARGET)) {
+    visible.push({
+      val: CHAT_TARGET,
+      label: labelForTarget(CHAT_TARGET),
+      sub: '点击 × 切回所有人',
+      removable: true,
+    });
+  }
+
   const wrap = $('#target-chips');
-  wrap.innerHTML = opts.map(p => {
-    const pendingCls = p.isHost && !p.online && !p.autoWake ? 'pending-seat' : '';
-    const dotHtml = p.isHost
-      ? (p.online ? '<span class="chip-dot on" aria-hidden="true"></span>' : (p.autoWake ? '<span class="chip-dot wake" aria-hidden="true"></span>' : ''))
-      : '';
-    const subHtml = p.isHost && !p.online && !p.autoWake ? '<span class="chip-sub">· 未入席</span>' : '';
-    return `<button type="button" class="t-chip ${pendingCls} ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}" title="${esc(p.sub || '')}">${dotHtml}<span>${esc(p.label)}</span>${subHtml}</button>`;
-  }).join('');
+  wrap.innerHTML = visible.map(p => {
+    const dotHtml = p.online ? '<span class="chip-dot on" aria-hidden="true"></span>' : '';
+    const clearHtml = p.removable ? '<span class="chip-x" data-clear-target="1" title="取消定向，切回所有人">×</span>' : '';
+    return `<button type="button" class="t-chip ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}" title="${esc(p.sub || '')}">${dotHtml}<span>${esc(p.label)}</span>${clearHtml}</button>`;
+  }).join('') + `<button type="button" class="t-chip picker-btn" id="btn-pick-target" title="选择角色或其他已接入软件">@ 指定…</button>`;
 
   wrap.querySelectorAll('[data-target]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      if (e.target.closest('[data-clear-target]')) {
+        e.stopPropagation();
+        selectChatTarget('*');
+        renderAgents();
+        return;
+      }
       selectChatTarget(btn.dataset.target);
       renderAgents();
     });
   });
+
+  const pickBtn = $('#btn-pick-target');
+  if (pickBtn) {
+    pickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleAtPickerMenu();
+    });
+  }
 
   const inp = $('#chat-input');
   if (inp) {
@@ -1545,7 +1600,6 @@ function renderTargetChips() {
   const hintBox = $('#standby-hint');
   const hintTxt = $('#standby-hint-text');
   const copyBtn = $('#standby-copy-btn');
-  const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
   const cleanTarget = CHAT_TARGET.replace(/^@+/, '').toLowerCase();
 
   if (CHAT_TARGET.startsWith('@') && HOST_META[cleanTarget]) {
@@ -2136,6 +2190,38 @@ function closeAtPopover() {
   atMatchRange = null;
 }
 
+function renderAtPopoverList(showGroups = false) {
+  let lastGroup = '';
+  atPop.innerHTML = atCandidates.map((o, i) => {
+    const hdr = showGroups && o.group && o.group !== lastGroup
+      ? `<div class="at-group-lbl">${esc(lastGroup = o.group)}</div>`
+      : '';
+    return `${hdr}<button type="button" class="at-opt ${i === atIdx ? 'sel' : ''}" data-at-idx="${i}">
+      <span><strong>${esc(o.label)}</strong></span>
+      <span class="at-sub">${esc(o.sub)}</span>
+    </button>`;
+  }).join('');
+  atPop.classList.add('open');
+
+  atPop.querySelectorAll('[data-at-idx]').forEach(btn => {
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      applyAtChoice(atCandidates[Number(btn.dataset.atIdx)]);
+    });
+  });
+}
+
+function toggleAtPickerMenu() {
+  if (atPop.classList.contains('open') && !atMatchRange) {
+    closeAtPopover();
+    return;
+  }
+  atMatchRange = null;
+  atCandidates = getAllTargetOptions();
+  atIdx = Math.max(0, atCandidates.findIndex(o => o.val === CHAT_TARGET));
+  renderAtPopoverList(true);
+}
+
 function updateAtPopover() {
   const pos = chatInput.selectionStart ?? chatInput.value.length;
   const before = chatInput.value.slice(0, pos);
@@ -2150,22 +2236,14 @@ function updateAtPopover() {
   );
   if (!atCandidates.length) return closeAtPopover();
   atIdx = Math.min(atIdx, atCandidates.length - 1);
-
-  atPop.innerHTML = atCandidates.map((o, i) => `
-    <button type="button" class="at-opt ${i === atIdx ? 'sel' : ''}" data-at-idx="${i}">
-      <span><strong>${esc(o.label)}</strong></span>
-      <span class="at-sub">${esc(o.sub)}</span>
-    </button>
-  `).join('');
-  atPop.classList.add('open');
-
-  atPop.querySelectorAll('[data-at-idx]').forEach(btn => {
-    btn.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      applyAtChoice(atCandidates[Number(btn.dataset.atIdx)]);
-    });
-  });
+  renderAtPopoverList(!q);
 }
+
+document.addEventListener('mousedown', (e) => {
+  if (!atPop.classList.contains('open')) return;
+  if (e.target.closest('#at-popover') || e.target.closest('#btn-pick-target')) return;
+  closeAtPopover();
+});
 
 function applyAtChoice(choice) {
   if (!choice) return;
@@ -2183,7 +2261,11 @@ chatInput.addEventListener('input', () => {
   chatInput.style.height = Math.min(150, chatInput.scrollHeight) + 'px';
   updateAtPopover();
 });
-chatInput.addEventListener('blur', () => setTimeout(closeAtPopover, 120));
+chatInput.addEventListener('blur', () => {
+  setTimeout(() => {
+    if (atMatchRange) closeAtPopover();
+  }, 120);
+});
 
 async function sendChatMessage() {
   let text = chatInput.value.trim();
