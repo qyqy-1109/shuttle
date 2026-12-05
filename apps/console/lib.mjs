@@ -14,6 +14,7 @@ import {
   updateContext,
   mutateTask,
   archiveRoomRound,
+  quietRoom,
   removeRoomAgent,
   manageClaim,
   postMessage,
@@ -179,8 +180,9 @@ const SHUTTLE_SKILL_MD = [
   '   - 当用户说「进协同待命」「进协同」「上线」「去群里」或指定角色（如 `lead`、`backend`、`frontend`、`reviewer`、`tester`）时，**必须立即加载并调用 `shuttle_join`（不传 `room` 参数即自动进入人类当前的焦点主协同室）**，再用 `shuttle_send` 在房间里打个招呼报到。',
   '   - 不要向用户索要房间 ID，更不能只回一句“已进入待命”却不调用 `shuttle_join` 工具！',
   '',
-  '2. **收到人类总控台（`human`）消息必须回传房间**',
-  '   - 凡是 `from === "human"` 的消息（人类在浏览器总控台群聊里打招呼、提问或派活），回答时**必须调用 `shuttle_send`** 把你的回复发回房间，这样人类才能在总控台群聊界面直接看到！',
+  '2. **收到人类总控台（`human`）消息必须回传房间，且默认静默防刷屏**',
+  '   - 凡是 `from === "human"` 的消息，回答时**必须调用 `shuttle_send`**（默认 `kind="info"`、`to=["human"]`）把回复发回房间，让人类在总控台直接看到，同时**不会误唤醒其他 AI 造成连环互回刷屏**！',
+  '   - 仅当确实需要某位 AI 队友接手任务、回答技术问题或审查代码时，才定向 `to=["@role" 或 "agentId"]` 并显式设置 `kind="handoff"` / `"question"` / `"review"`。',
   '',
   '3. **在岗持续待命（回合末尾挂起 `shuttle_wait`）**',
   '   - 在协作期间，每当你发完消息、提交了 `submit_review`、或暂时等待队友/人类下一步指令时，**必须在回合末尾调用 `shuttle_wait`** 保持实时监听。',
@@ -610,6 +612,14 @@ export function handleConsoleAction(action, body = {}, {
       from: humanId,
       onlyDone: body.onlyDone !== false,
       clearGoal: Boolean(body.clearGoal),
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'quiet-room') {
+    const out = quietRoom({
+      ...baseTarget,
+      from: humanId,
     });
     return { ok: true, ...out };
   }

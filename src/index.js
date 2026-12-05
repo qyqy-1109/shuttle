@@ -17,6 +17,7 @@ export {
 export {
   DEFAULT_CLAIM_LEASE_MS,
   STALE_AGENT_MS,
+  MAX_AUTONOMOUS_WAKE_HOPS,
   TASK_STATUSES,
   MESSAGE_KINDS,
   normalizeRole,
@@ -36,6 +37,7 @@ export {
   updateContext,
   mutateTask,
   archiveRoomRound,
+  quietRoom,
   removeRoomAgent,
   manageClaim,
   postMessage,

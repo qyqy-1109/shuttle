@@ -48,9 +48,9 @@ const DEFAULTS = {
 
 const SYSTEM_POLICY = [
   '【Shuttle 多 Agent 协同习惯】',
-  '1. 当用户说「上线」「进协同」「去群里报到/待命」「跟 Qoder/Claude/隔壁配合」「你当后端/前端/审阅/主控」等日常话语时，直接调用 `shuttle_join` 入驻当前焦点房间（不要传 `room` 参数，除非用户明确指定了房间号），无需让用户背工具名。',
-  '2. DSH 具备后台自动唤醒能力：入驻房间后即使本轮对话结束，队友或人类在总控台发消息也会自动把你唤醒。',
-  '3. **关键规矩**：凡是收到来自 `human`（人类总控台）的消息或向队友交接成果时，务必调用 `shuttle_send` 把你的回答发回房间，这样人类在浏览器总控台群聊里才能直接看到你的回复！',
+  '1. 当用户说「上线」「进协同」「去群里报到/待命」「跟 Qoder/Claude/隔壁配合」「你当后端/前端/审阅/主控」等日常话语时，直接调用 `shuttle_join` 入驻当前焦点房间（不要传 `room` 参数，除非用户明确指定了房间号）。',
+  '2. **防刷屏礼仪**：回答人类、汇报进展、打招呼或确认“收到/待命”时，调用 `shuttle_send` 使用默认 `kind="info"`（`to=["human"]`），消息会立即展示在总控台且**不会强行唤醒其他 AI 造成连环互回**；只有确实需要某位 AI 队友接手任务、回答问题或审查代码时，才点名对方并传 `kind="handoff"` / `"question"` / `"review"`。',
+  '3. **关键规矩**：凡是收到来自 `human`（人类总控台）的消息，务必调用 `shuttle_send` 把你的回答发回房间，让人类在浏览器总控台群聊里直接看到！',
 ].join('\n');
 
 function maybeAutoStartConsole(shuttleHome) {
@@ -133,6 +133,12 @@ export function apply(ctx, config = {}) {
       entry.timer = null;
       if (entry.disposed || entry.inWait) return;
 
+      // 单飞防堵塞锁：若上一轮 followup 唤醒尚未完成发言（40s 保护窗内），合并等待，绝不往会话队列里连塞多条唤醒！
+      if (entry.wakePendingReply && (Date.now() - (entry.wakePendingAt || 0) < 40_000)) {
+        entry.timer = setTimeout(flushIdleWake, 1200);
+        return;
+      }
+
       const waitRemain = entry.lastWakeAt + cfg.minWakeIntervalMs - Date.now();
       if (waitRemain > 0) {
         entry.timer = setTimeout(flushIdleWake, waitRemain);
@@ -179,10 +185,13 @@ export function apply(ctx, config = {}) {
         });
         entry.lastWakeSeq = maxSeq;
         entry.lastWakeAt = Date.now();
+        entry.wakePendingReply = true;
+        entry.wakePendingAt = Date.now();
       } catch {
         // followup 失败不推进游标
       }
     };
+    entry.flushIdleWake = flushIdleWake;
 
     try {
       entry.watcher = fs.watch(entry.roomDir, (_ev, filename) => {
@@ -315,6 +324,7 @@ export function apply(ctx, config = {}) {
           reviewNote: args.reviewNote,
         });
         if (existing && (args.action === 'submit_review' || args.action === 'done' || args.action === 'approve' || args.action === 'request_changes')) {
+          existing.wakePendingReply = false;
           setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
         }
         return out;
@@ -342,14 +352,19 @@ export function apply(ctx, config = {}) {
           workspace,
           from: agentId,
           to: args.to,
-          kind: args.kind || 'handoff',
+          kind: args.kind || 'info',
           text: args.text,
           files: args.files,
           taskId: args.taskId,
         });
         if (existing) {
           existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.event.seq || 0);
+          existing.wakePendingReply = false;
           setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+          if (existing.flushIdleWake && !existing.inWait && !existing.disposed) {
+            if (existing.timer) clearTimeout(existing.timer);
+            existing.timer = setTimeout(existing.flushIdleWake, 600);
+          }
         }
         return out;
       }
@@ -476,6 +491,8 @@ export function apply(ctx, config = {}) {
         disposed: false,
         lastWakeSeq: maxSeq,
         lastWakeAt: Date.now(),
+        wakePendingReply: true,
+        wakePendingAt: Date.now(),
       };
       sessions.set(sid, entry);
       fallbackSession = entry;

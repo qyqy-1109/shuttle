@@ -179,6 +179,14 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     })).json();
     assert.equal(archRes.room.tasks.length, 0);
 
+    const quietRes = await (await fetch(`${srv.baseUrl}/api/room/quiet`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'shop-v2' }),
+    })).json();
+    assert.equal(quietRes.ok, true);
+    assert.deepEqual(quietRes.event.wakeTargets, []);
+
     const delMain = await fetch(`${srv.baseUrl}/api/room/delete`, {
       method: 'POST',
       headers,

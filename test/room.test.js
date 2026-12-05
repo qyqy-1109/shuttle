@@ -12,6 +12,8 @@ import {
   updateContext,
   mutateTask,
   archiveRoomRound,
+  quietRoom,
+  MAX_AUTONOMOUS_WAKE_HOPS,
   removeRoomAgent,
   manageClaim,
   postMessage,
@@ -220,4 +222,40 @@ test('human UX: scratch workspaces converge into active main room, heartbeat kee
   setActiveRoom(home, { roomId: 'project-x', projectName: 'X 项目' });
   const c = joinRoom({ home, agentId: 'claude-lead', host: 'claude', role: 'lead' });
   assert.equal(c.room.roomId, 'project-x');
+}));
+
+test('anti-snowball & congestion control: AI info messages do not force-wake peers, autonomous hop circuit breaker caps ping-pong, and quietRoom flushes backlog silently', async () => withTempEnv(async ({ home }) => {
+  joinRoom({ home, agentId: 'dsh-worker', host: 'dsh', role: 'worker' });
+  joinRoom({ home, agentId: 'codex-worker', host: 'codex', role: 'worker' });
+
+  // 1. AI 发送 kind="info" 仅入账展示，绝不把其他 AI 唤醒造成连环刷屏；而 human 发送任意消息照常唤醒
+  const infoFromAi = postMessage({ home, from: 'codex-worker', to: ['*'], kind: 'info', text: 'Codex 已入席待命' });
+  assert.deepEqual(infoFromAi.event.wakeTargets, []);
+
+  const infoFromHuman = postMessage({ home, from: 'human', to: ['*'], kind: 'info', text: '大家好' });
+  assert.deepEqual(infoFromHuman.event.wakeTargets, ['*']);
+
+  // 2. AI 之间显式用 question / handoff 互唤最多连续 MAX_AUTONOMOUS_WAKE_HOPS 轮，超出自动熔断止唤
+  for (let i = 0; i < MAX_AUTONOMOUS_WAKE_HOPS; i++) {
+    const sender = i % 2 === 0 ? 'dsh-worker' : 'codex-worker';
+    const receiver = i % 2 === 0 ? 'codex-worker' : 'dsh-worker';
+    const hop = postMessage({ home, from: sender, to: [receiver], kind: 'question', text: `Ping ${i + 1}` });
+    assert.deepEqual(hop.event.wakeTargets, [receiver]);
+    assert.equal(Boolean(hop.circuitBreakerTripped), false);
+  }
+  const tripped = postMessage({ home, from: 'dsh-worker', to: ['codex-worker'], kind: 'question', text: 'Runaway ping' });
+  assert.equal(tripped.circuitBreakerTripped, true);
+  assert.deepEqual(tripped.event.wakeTargets, []);
+
+  // 人类一旦再次发话，熔断器立即自动归零恢复
+  postMessage({ home, from: 'human', to: ['*'], kind: 'handoff', text: '继续下一阶段' });
+  const recovered = postMessage({ home, from: 'dsh-worker', to: ['codex-worker'], kind: 'handoff', text: '交接新接口' });
+  assert.deepEqual(recovered.event.wakeTargets, ['codex-worker']);
+
+  // 3. quietRoom 一键清空所有成员未读唤醒积压，且自身 wakeTargets 为空（不会引发“收到！”刷屏）
+  const quieted = quietRoom({ home, from: 'human' });
+  assert.deepEqual(quieted.event.wakeTargets, []);
+  for (const ag of quieted.room.agents) {
+    assert.equal(ag.lastReadSeq, quieted.event.seq);
+  }
 }));

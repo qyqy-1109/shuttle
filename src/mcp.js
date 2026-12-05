@@ -230,19 +230,19 @@ export const MCP_TOOLS = [
   {
     name: 'shuttle_send',
     description:
-      'Send a directed message, handoff, question, or review note to specific teammates. Only the targeted @role or agentId (or "*" for broadcast) will be woken up.',
+      'Send a message to the collaboration room. Use kind="info" (default) when replying to the human, reporting status, or acknowledging ("收到/待命") so it posts cleanly without force-waking other AI teammates into a reply storm. Use kind="handoff" | "question" | "review" | "blocker" ONLY when you specifically need targeted AI teammate(s) to wake up and act.',
     inputSchema: {
       type: 'object',
       properties: {
         to: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Wake targets: ["@reviewer"], ["@frontend", "@backend"], ["claude-backend"], or ["*"] for all.',
+          description: 'Recipients: ["human"] when answering the human, ["@reviewer"] / ["dsh-worker"] for a specific teammate, or ["*"] for broadcast.',
         },
         kind: {
           type: 'string',
-          enum: ['handoff', 'question', 'review', 'blocker', 'info'],
-          description: 'Message category (default "handoff").',
+          enum: ['info', 'handoff', 'question', 'review', 'blocker'],
+          description: 'Default "info" (posts to room without waking other AIs). Set "handoff"/"question"/"review"/"blocker" only when another AI must wake up.',
         },
         text: {
           type: 'string',
@@ -493,7 +493,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           ...tOpts,
           from: ensureIdentity(),
           to: args.to,
-          kind: args.kind || 'handoff',
+          kind: args.kind || 'info',
           text: args.text,
           files: args.files,
           taskId: args.taskId,

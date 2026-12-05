@@ -162,6 +162,7 @@ const server = http.createServer(async (req, res) => {
         '/api/room/delete': 'delete-room',
         '/api/room/init': 'init-room',
         '/api/room/archive': 'archive-round',
+        '/api/room/quiet': 'quiet-room',
         '/api/agent/remove': 'agent-remove',
         '/api/context': 'context',
         '/api/task': 'task',

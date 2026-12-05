@@ -813,9 +813,12 @@
 
     <div class="feed-bar">
       <span id="feed-summary">圆桌对话与交验记录</span>
-      <div class="seg-tabs" role="tablist">
-        <button type="button" class="seg-tab active" data-filter="chat">对话与交验</button>
-        <button type="button" class="seg-tab" data-filter="all">全部事件簿</button>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="btn xs warn" id="btn-quiet-room" title="清空所有未读唤醒积压，让房间成员立即安静待命（不会再触发它们回复‘收到’）">收声止聊</button>
+        <div class="seg-tabs" role="tablist">
+          <button type="button" class="seg-tab active" data-filter="chat">对话与交验</button>
+          <button type="button" class="seg-tab" data-filter="all">全部事件簿</button>
+        </div>
       </div>
     </div>
 
@@ -1799,6 +1802,7 @@ function renderChatFeed() {
               ${senderRole ? `<span class="badge purple">${esc(roleName(senderRole))}</span>` : ''}
               ${toStr ? `<span>致 ${esc(toStr)}</span>` : ''}
               ${KIND_BADGE[d.kind] || ''}
+              ${d.circuitBreakerTripped ? '<span class="badge amber" title="连续互唤已达上限，系统已自动止唤防刷屏">已自动止唤</span>' : ''}
               ${taskRef}
               <span class="num">${fmtClock(ev.ts)}</span>
             </div>
@@ -2164,6 +2168,14 @@ $$('[data-filter]').forEach(btn => {
     renderChatFeed();
     scrollToBottom(true);
   });
+});
+
+$('#btn-quiet-room').addEventListener('click', async () => {
+  try {
+    await apiPost('/api/room/quiet', { room: CURRENT_ROOM });
+    await refreshAll();
+    toast('已清空待唤醒积压，全员立即安静待命', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
 });
 
 $$('[data-kind]').forEach(btn => {

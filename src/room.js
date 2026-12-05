@@ -9,6 +9,7 @@ import { findRoomClaimConflict, pruneExpiredClaims, pathsOverlap, normClaimPath 
 
 export const DEFAULT_CLAIM_LEASE_MS = 30 * 60 * 1000; // 30 分钟默认路径锁租约
 export const STALE_AGENT_MS = 10 * 60 * 1000;         // 10 分钟无心跳视为离线
+export const MAX_AUTONOMOUS_WAKE_HOPS = 4;            // 无人类介入时连续 AI 互唤熔断阈值（防雪崩刷屏）
 export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'blocked', 'done'];
 export const MESSAGE_KINDS = ['handoff', 'question', 'review', 'blocker', 'info'];
 
@@ -110,6 +111,7 @@ export function emptyRoomState(roomId, { projectName = roomId, workspace = null,
     tasks: {},
     nextTaskNum: 1,
     claims: [],
+    autonomousWakeHops: 0,
   };
 }
 
@@ -134,6 +136,13 @@ export function applyEventToState(state, ev) {
   const d = ev.data || {};
   if (ev.from && state.agents[ev.from]) {
     state.agents[ev.from].lastSeenAt = ev.ts;
+  }
+
+  const isHumanEvent = ev.from === 'human' || String(ev.from || '').includes('human');
+  if (isHumanEvent || ev.type.startsWith('task.') || ev.type === 'room.quiet' || ev.type === 'room.archive') {
+    state.autonomousWakeHops = 0;
+  } else if (ev.type === 'message' && Array.isArray(ev.wakeTargets) && ev.wakeTargets.length > 0) {
+    state.autonomousWakeHops = (state.autonomousWakeHops || 0) + 1;
   }
 
   switch (ev.type) {
@@ -222,6 +231,13 @@ export function applyEventToState(state, ev) {
         for (const ag of Object.values(state.agents || {})) {
           ag.currentTaskId = null;
         }
+      }
+      break;
+    }
+    case 'room.quiet': {
+      state.autonomousWakeHops = 0;
+      for (const ag of Object.values(state.agents || {})) {
+        ag.lastReadSeq = ev.seq;
       }
       break;
     }
@@ -1013,6 +1029,25 @@ export function manageClaim(options = {}) {
   });
 }
 
+export function quietRoom(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const from = validateAgentId(options.from || 'human');
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const ev = commitEvent(resolved, state, {
+      type: 'room.quiet',
+      from,
+      wakeTargets: [],
+      summary: '已清空房间未读唤醒积压，全员安静待命',
+      data: { by: from },
+    });
+    return { event: ev, room: formatRoomView(state, { agentId: from }) };
+  });
+}
+
 export function postMessage(options = {}) {
   const resolved = resolveRoomTarget(options);
   const from = validateAgentId(options.from || 'human');
@@ -1021,25 +1056,50 @@ export function postMessage(options = {}) {
   const kind = MESSAGE_KINDS.includes(options.kind) ? options.kind : 'info';
   const defaultTo = kind === 'blocker' ? ['@lead'] : ['*'];
   const targets = normalizeTargets(options.to, defaultTo);
+  const isHuman = from === 'human' || String(from).includes('human');
   const { lock } = roomFiles(resolved.roomDir);
   fs.mkdirSync(resolved.roomDir, { recursive: true });
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+
+    // 防雪崩与防刷屏分流：
+    // 1. 人类（human）发出的任何消息一律立即唤醒目标；
+    // 2. AI 成员发出的 kind="info"（汇报/答复人类/收到确认）仅入账展示，不唤醒其他 AI（避免“收到->收到”无限互回）；
+    // 3. AI 之间连续自动互唤超过 MAX_AUTONOMOUS_WAKE_HOPS（默认 4 轮）无人类介入时，自动熔断唤醒，等待人类节拍。
+    let wakeTargets = targets;
+    let circuitBreakerTripped = false;
+    if (!isHuman) {
+      if (kind === 'info' && !options.wake) {
+        wakeTargets = [];
+      } else if ((state.autonomousWakeHops || 0) >= MAX_AUTONOMOUS_WAKE_HOPS) {
+        wakeTargets = [];
+        circuitBreakerTripped = true;
+      }
+    }
+
     const ev = commitEvent(resolved, state, {
       type: 'message',
       from,
       to: targets,
-      wakeTargets: targets,
+      wakeTargets,
       summary: `[${kind}] ${from} → ${targets.join(',')}: ${text.slice(0, 80)}`,
       data: {
         kind,
         text,
         files: Array.isArray(options.files) ? options.files.map(String) : [],
         taskId: options.taskId || null,
+        ...(circuitBreakerTripped ? { circuitBreakerTripped: true } : {}),
       },
     });
-    return { event: ev, room: formatRoomView(state, { agentId: from }) };
+    return {
+      event: ev,
+      ...(circuitBreakerTripped ? {
+        circuitBreakerTripped: true,
+        circuitBreakerHint: `已连续触发 ${MAX_AUTONOMOUS_WAKE_HOPS} 轮无人类介入的 AI 自动互唤，本条消息已正常展示在房间，但已自动暂停继续唤醒队友以防消息堵塞；等待人类指令后自动恢复。`,
+      } : {}),
+      room: formatRoomView(state, { agentId: from }),
+    };
   });
 }
 
