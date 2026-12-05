@@ -1,26 +1,8 @@
-# 共享根（协议数据，不是源码）：绝对路径固定，不跟 worktree 走，不删
-bus/
-
-# D6 git 隔离：每个 agent 一个 worktree，挂在这里
-.wt/
-
-# 宿主本地状态（读游标等），不属于协议真相
-adapters/dsh/.state/
-adapters/qoder/.state/
-
-# Qoder 项目本地钩子配置（机器特定路径，不共享）
-.qoder/settings.local.json
-
 node_modules/
-
-# 控制台本地运行日志
-apps/console/.server.*
-
-# 消息草稿/临时产物（一律先落文件再入参）
+.wt/
 .tmp/
-
-# 换机资料（本机 settings 参考，含机器特定绝对路径，不进仓库）
-_machine-local-reference/
-
-# 本机 Agent 技能挂载配置（引用本机 ~/Desktop/skills，不进远端仓库）
+.state/
+adapters/**/.state/
+apps/console/.server.*
+.qoder/
 .agents/

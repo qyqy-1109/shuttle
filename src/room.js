@@ -3,8 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { canonical } from './canonical.js';
 import { withLock } from './lock.js';
-import { ValidationError } from './message.js';
-import { ClaimConflictError } from './channel.js';
+import { ValidationError, ClaimConflictError } from './errors.js';
 import { resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js';
 import { findRoomClaimConflict, pruneExpiredClaims, pathsOverlap, normClaimPath } from './claims.js';
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { withLock, LockTimeoutError, ensureRoot, send } from '../src/index.js';
+import { withLock, LockTimeoutError } from '../src/index.js';
 
 function tmpFile(name) {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-lock-')), name);
@@ -17,7 +17,7 @@ test('fresh lock blocks second acquirer until timeout', () => {
   assert.equal(fs.existsSync(lock), false);
 });
 
-test('stale lock is stolen', () => {
+test('stale lock is stolen safely', () => {
   const lock = tmpFile('x.lock');
   fs.writeFileSync(lock, JSON.stringify({ token: 'dead', pid: 99999, ts: Date.now() - 60_000 }));
   const old = new Date(Date.now() - 60_000);
@@ -28,7 +28,7 @@ test('stale lock is stolen', () => {
   assert.equal(fs.existsSync(lock), false);
 });
 
-test('lock released even when fn throws', () => {
+test('lock released even when callback throws', () => {
   const lock = tmpFile('x.lock');
   assert.throws(() => withLock(lock, () => { throw new Error('boom'); }), /boom/);
   assert.equal(fs.existsSync(lock), false);
@@ -42,14 +42,4 @@ test('stolen-then-recreated lock is not released by original holder', () => {
   });
   assert.equal(fs.existsSync(lock), true);
   assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'thief');
-});
-
-test('send waits for a held lock then succeeds', () => {
-  const root = ensureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-test-')));
-  const lock = path.join(root, 'channels', 'c.lock');
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  fs.writeFileSync(lock, JSON.stringify({ token: 'holder', pid: 1, ts: Date.now() }));
-  setTimeout(() => fs.unlinkSync(lock), 150);
-  const msg = send(root, 'c', { from: 'a@t', act: 'status', payload: { text: 'waited' } }, { lock: { waitMs: 2000, retryMs: 10 } });
-  assert.equal(msg.seq, 1);
 });

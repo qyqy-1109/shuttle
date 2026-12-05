@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ValidationError } from './message.js';
+import { ValidationError } from './errors.js';
 
 export const ROOM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const DEFAULT_MAIN_ROOM = 'main';

@@ -69,6 +69,7 @@
 
 ```text
 启动协同总控台.cmd        Windows 双击即开启动器（自动防端口重复占用）
+DESIGN.md                  温暖人文圆桌纸页设计规范（Claude × Notion 色阶与几何体系）
 src/
   workspace.js             焦点主房间汇合机制 + Git Worktree / 草稿目录智能识别
   room.js                  共享状态归约、任务依赖解锁、回传群聊引导与定向唤醒引擎
