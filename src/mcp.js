@@ -26,6 +26,9 @@ export const SUPPORTED_MCP_VERSIONS = [
   '2024-11-05',
 ];
 
+export const SHUTTLE_MCP_INSTRUCTIONS =
+  'Shuttle 多 Agent 共享协同圆桌与实时唤醒中枢（mcp__shuttle）。当用户发送「进协同待命」「进协同」「上线」「去群里报到/待命」「你当后端/前端/审查/主控」等指令时，严禁仅在当前窗口口头答应，必须立即加载并调用 shuttle_join 入席（无需传 room 参数即自动进入当前主协同室），随后调用 shuttle_send 向房间发送报到或回复消息，并在回合末尾调用 shuttle_wait 保持在线实时监听！凡收到来自 human（总控台）的消息，必须通过 shuttle_send 把回答发回房间。';
+
 export const MCP_TOOLS = [
   {
     name: 'shuttle_join',
@@ -552,6 +555,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           id,
           result: {
             protocolVersion,
+            instructions: SHUTTLE_MCP_INSTRUCTIONS,
             capabilities: {
               tools: {},
               prompts: {},

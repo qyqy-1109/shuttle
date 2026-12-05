@@ -167,6 +167,32 @@ export function detectLocalHosts({
   ];
 }
 
+const SHUTTLE_SKILL_MD = [
+  '---',
+  'name: shuttle',
+  'description: 多 Agent 协同圆桌与实时唤醒规范。当用户说「进协同待命」「进协同」「上线」「去群里报到/待命」「跟 DSH/Qoder/Claude/Codex 一起做」「你当后端/前端/审查/主控」等话语时必须立即启用，调用 shuttle MCP 工具进入房间，严禁只口头回复！',
+  '---',
+  '',
+  '# Shuttle 多 Agent 自然协同规范',
+  '',
+  '1. **零术语立即入席（严禁只口头答应！）**',
+  '   - 当用户说「进协同待命」「进协同」「上线」「去群里」或指定角色（如 `lead`、`backend`、`frontend`、`reviewer`、`tester`）时，**必须立即加载并调用 `shuttle_join`（不传 `room` 参数即自动进入人类当前的焦点主协同室）**，再用 `shuttle_send` 在房间里打个招呼报到。',
+  '   - 不要向用户索要房间 ID，更不能只回一句“已进入待命”却不调用 `shuttle_join` 工具！',
+  '',
+  '2. **收到人类总控台（`human`）消息必须回传房间**',
+  '   - 凡是 `from === "human"` 的消息（人类在浏览器总控台群聊里打招呼、提问或派活），回答时**必须调用 `shuttle_send`** 把你的回复发回房间，这样人类才能在总控台群聊界面直接看到！',
+  '',
+  '3. **在岗持续待命（回合末尾挂起 `shuttle_wait`）**',
+  '   - 在协作期间，每当你发完消息、提交了 `submit_review`、或暂时等待队友/人类下一步指令时，**必须在回合末尾调用 `shuttle_wait`** 保持实时监听。',
+  '   - 当 `shuttle_wait` 返回 `woke: false, reason: "heartbeat"` 时，表示正常心跳——只要人类还没让你退出协同，**立刻再次调用 `shuttle_wait` 继续安静待命，严禁擅自下线**！',
+  '',
+].join('\n');
+
+function writeSkillFile(skillDir) {
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), SHUTTLE_SKILL_MD, 'utf8');
+}
+
 export function connectLocalHost(hostId, {
   userHome = os.homedir(),
   shuttleHome = defaultShuttleHome(),
@@ -194,6 +220,7 @@ export function connectLocalHost(hostId, {
       env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'claude' },
     };
     fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    writeSkillFile(path.join(u, '.claude', 'skills', 'shuttle'));
     return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
   }
 
@@ -201,7 +228,9 @@ export function connectLocalHost(hostId, {
     const targets = [path.join(u, '.gemini', 'antigravity', 'mcp_config.json')];
     if (fs.existsSync(path.join(u, '.gemini', 'config'))) {
       targets.unshift(path.join(u, '.gemini', 'config', 'mcp_config.json'));
+      writeSkillFile(path.join(u, '.gemini', 'config', 'skills', 'shuttle'));
     }
+    writeSkillFile(path.join(u, '.gemini', 'antigravity', 'skills', 'shuttle'));
     for (const file of targets) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       backupFileIfExists(file);
@@ -223,18 +252,21 @@ export function connectLocalHost(hostId, {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     backupFileIfExists(file);
     let raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    if (!raw.includes('[mcp_servers.shuttle]')) {
-      const block = [
-        '',
-        '[mcp_servers.shuttle]',
-        `command = "${normNode}"`,
-        `args = ["${normMcp}"]`,
-        `env = { SHUTTLE_HOME = "${normHome}", SHUTTLE_HOST = "codex" }`,
-        '',
-      ].join('\n');
-      raw = raw.replace(/\s*$/, '') + '\n' + block;
-      fs.writeFileSync(file, raw, 'utf8');
-    }
+    // 幂等替换旧的 [mcp_servers.shuttle] 段，确保补齐 tool_timeout_sec = 300 防止 60s 默认超时切断 shuttle_wait
+    raw = raw.replace(/\n?\[mcp_servers\.shuttle\][\s\S]*?(?=\n\[|$)/g, '');
+    const block = [
+      '',
+      '[mcp_servers.shuttle]',
+      `command = "${normNode}"`,
+      `args = ["${normMcp}"]`,
+      'startup_timeout_sec = 30',
+      'tool_timeout_sec = 300',
+      `env = { SHUTTLE_HOME = "${normHome}", SHUTTLE_HOST = "codex" }`,
+      '',
+    ].join('\n');
+    raw = (raw.replace(/\s*$/, '') ? raw.replace(/\s*$/, '') + '\n' : '') + block.trimStart();
+    fs.writeFileSync(file, raw, 'utf8');
+    writeSkillFile(path.join(u, '.codex', 'skills', 'shuttle'));
     return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
   }
 
@@ -264,26 +296,7 @@ export function connectLocalHost(hostId, {
         },
       },
     }, null, 2) + '\n', 'utf8');
-    fs.writeFileSync(path.join(pluginDir, 'skills', 'shuttle', 'SKILL.md'), [
-      '---',
-      'name: shuttle',
-      'description: 多 Agent 协同工作台与实时唤醒习惯。当用户说「上线」「进协同」「去群里报到/待命」「跟 DSH/Claude/隔壁一起做」「你当后端/前端/审查/主控」等日常话语时自动启用，无需用户说出工具函数名。',
-      '---',
-      '',
-      '# Shuttle 多 Agent 自然协同规范',
-      '',
-      '1. **零术语自动上线**',
-      '   - 当用户让你参与多 Agent 协作、上线待命、担任某个角色（如 `lead`、`backend`、`frontend`、`reviewer`、`tester`）时，**直接调用 `shuttle_join`（不传 `room` 参数即自动进入人类当前的焦点主房间！）**。',
-      '   - 不要向用户索要房间 ID，也不要让用户输命令。',
-      '',
-      '2. **收到人类总控台（`human`）消息必须回传房间**',
-      '   - 凡是 `from === "human"` 的消息（例如人类在浏览器总控台群聊里打招呼、提问或派活），处理完后**必须调用 `shuttle_send`** 把你的回复发回房间，这样人类才能在总控台群聊界面直接看到你的回答！',
-      '',
-      '3. **在岗持续待命（切勿自行宣布下线！）**',
-      '   - 在协作进行期间，每当你发完消息、提交了 `submit_review`、或暂时没有可认领任务需要等队友/等人类指令时，**在回合末尾调用 `shuttle_wait`** 保持监听。',
-      '   - 当 `shuttle_wait` 返回 `woke: false, reason: "heartbeat"` 时，表示正常心跳（未超时故障）——只要协作还没彻底结束，**立刻再次调用 `shuttle_wait` 继续安静待命，严禁自作主张发“我下线了”并退出监听**！',
-      '',
-    ].join('\n'), 'utf8');
+    writeSkillFile(path.join(pluginDir, 'skills', 'shuttle'));
 
     const instFile = path.join(u, '.qoder-cn', 'plugins', 'installed_plugins_v2.json');
     fs.mkdirSync(path.dirname(instFile), { recursive: true });

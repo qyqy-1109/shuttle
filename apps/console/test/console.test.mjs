@@ -103,6 +103,9 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     const ovAfterConnect = await (await fetch(`${srv.baseUrl}/api/overview`)).json();
     assert.ok(ovAfterConnect.hosts.every(h => h.connected === true), 'All 5 hosts must be detected as connected');
     assert.ok(fs.existsSync(path.join(userHome, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0', 'skills', 'shuttle', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(userHome, '.codex', 'skills', 'shuttle', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(userHome, '.claude', 'skills', 'shuttle', 'SKILL.md')));
+    assert.match(fs.readFileSync(path.join(userHome, '.codex', 'config.toml'), 'utf8'), /tool_timeout_sec = 300/);
     const qoderUserSettings = JSON.parse(fs.readFileSync(path.join(userHome, '.qoder-cn', 'settings.json'), 'utf8'));
     assert.ok(Array.isArray(qoderUserSettings.hooks?.FileChanged));
     assert.ok(Array.isArray(qoderUserSettings.hooks?.Stop));
