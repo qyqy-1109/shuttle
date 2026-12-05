@@ -39,6 +39,8 @@ export {
   archiveRoomRound,
   quietRoom,
   removeRoomAgent,
+  inviteRoomAgent,
+  findKickRecord,
   manageClaim,
   postMessage,
   eventWakesAgent,
@@ -56,5 +58,5 @@ export {
 
 export { canonical, hashLine, GENESIS_HASH } from './canonical.js';
 export { withLock, LockTimeoutError } from './lock.js';
-export { ValidationError, ClaimConflictError } from './errors.js';
+export { ValidationError, ClaimConflictError, RoomAccessDeniedError } from './errors.js';
 export { normClaimPath, pathsOverlap, pruneExpiredClaims, findRoomClaimConflict } from './claims.js';

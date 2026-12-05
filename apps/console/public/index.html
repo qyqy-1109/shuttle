@@ -577,6 +577,16 @@
     .t-chip .chip-x:hover { opacity: 1; }
   }
   .at-group-lbl { padding: 5px 10px 2px; font-size: 10.5px; font-weight: 600; color: var(--dim); }
+  .kicked-subhead {
+    padding: 8px 8px 3px; font-size: 11px; font-weight: 600; color: var(--amber);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .kick-check-label {
+    display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border-radius: 10px;
+    background: rgba(180, 35, 24, 0.06); border: 1px solid rgba(180, 35, 24, 0.2);
+    font-size: var(--fs-xs); color: var(--text); cursor: pointer; user-select: none; margin-top: 4px;
+  }
+  .kick-check-label input { margin-top: 2px; accent-color: var(--red); cursor: pointer; }
 
   #chat-input {
     width: 100%; background: transparent; border: none; padding: 2px 0;
@@ -1198,7 +1208,8 @@ function renderHeaderAndRoundtable() {
 
   // 标志性圆桌席位簇：把已接通软件与当前在岗成员映射为圆桌头像环
   const onlineAgents = (rm?.agents || []).filter(a => a.effectiveStatus !== 'offline');
-  const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected);
+  const kickedHosts = new Set((rm?.kicked || []).map(k => String(k.host || '').toLowerCase()).filter(Boolean));
+  const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected && !kickedHosts.has(h.id));
   const seats = [];
   const seenHosts = new Set();
 
@@ -1318,13 +1329,65 @@ function selectChatTarget(targetVal, flashComposer = false) {
   }
 }
 
+function confirmKickAgentDialog(agent) {
+  const hostLbl = agent.host ? hostName(agent.host) : '';
+  openModal(`
+    <h3>请出“${esc(agent.id)}”并限制重进？</h3>
+    <div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.65">
+      请出后将立即中断该成员在当前房间的监听，且 <strong style="color:var(--text)">${esc(hostLbl || agent.id)}</strong> 未经你点击「邀请准入」前<strong>无法再次自动或手动加入本房间</strong>。
+    </div>
+    <label class="kick-check-label">
+      <input type="checkbox" id="m-kick-guard">
+      <span>我确认将其请出当前房间（防误触二次确认：勾选后解锁下方按钮）</span>
+    </label>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+      <button type="button" class="btn" id="m-kick-cancel" data-close>取消</button>
+      <button type="button" class="btn danger" id="m-kick-confirm" disabled>确认请出房间</button>
+    </div>
+  `, (box) => {
+    const chk = $('#m-kick-guard', box);
+    const btn = $('#m-kick-confirm', box);
+    $('#m-kick-cancel', box).focus();
+    chk.addEventListener('change', () => {
+      btn.disabled = !chk.checked;
+    });
+    btn.addEventListener('click', async () => {
+      if (!chk.checked) return;
+      closeModal();
+      try {
+        await apiPost('/api/agent/remove', { room: CURRENT_ROOM, agentId: agent.id });
+        if (CHAT_TARGET === agent.id || (agent.host && CHAT_TARGET.toLowerCase() === `@${String(agent.host).toLowerCase()}`)) {
+          CHAT_TARGET = '*';
+        }
+        await refreshAll();
+        toast(`已将 ${agent.id} 请出房间（需点击「邀请」方可重新入席）`, 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  });
+}
+
+async function inviteAgentBack({ agentId, host }) {
+  try {
+    await apiPost('/api/agent/invite', { room: CURRENT_ROOM, agentId, host });
+    await refreshAll();
+    const hKey = String(host || '').toLowerCase();
+    if (AUTO_WAKE_HOSTS.has(hKey)) {
+      toast(`已邀请 ${hostName(hKey) || agentId} 重新入席并发送自动唤醒信号`, 'ok');
+    } else {
+      await copyText('进协同待命');
+      toast(`已解除禁入限制并复制“进协同待命”，粘贴至 ${hostName(hKey) || agentId} 即可重新入席`, 'ok');
+    }
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function renderAgents() {
   const agents = DETAIL?.room?.agents || [];
+  const kicked = DETAIL?.room?.kicked || [];
   const online = agents.filter(a => a.effectiveStatus !== 'offline');
   $('#cnt-agents').textContent = `${online.length}/${agents.length}`;
   const el = $('#agents-list');
 
-  if (!agents.length) {
+  if (!agents.length && !kicked.length) {
     el.innerHTML = `<div class="empty-state">圆桌暂无在岗成员。向已接通软件发一句 <strong style="color:var(--text)">进协同待命</strong> 即会自动落座。</div>`;
     return;
   }
@@ -1332,7 +1395,7 @@ function renderAgents() {
   const order = { waiting: 0, working: 1, offline: 2 };
   const sorted = [...agents].sort((a, b) => (order[a.effectiveStatus] ?? 9) - (order[b.effectiveStatus] ?? 9));
 
-  el.innerHTML = sorted.map(a => {
+  const activeHtml = sorted.map(a => {
     const st = a.effectiveStatus || 'offline';
     const isSel = CHAT_TARGET === a.id ? 'active' : '';
     return `<div class="nav-row ${isSel}" role="button" tabindex="0" data-agent="${esc(a.id)}" title="点击在聊天框定向 @${esc(a.id)}">
@@ -1350,9 +1413,26 @@ function renderAgents() {
           <span class="num">${fmtAgo(a.lastSeenAt)}</span>
         </div>
       </div>
-      <button type="button" class="row-x" data-remove-agent="${esc(a.id)}" aria-label="移除成员" title="从席位移除">${ico('x', 12)}</button>
+      <button type="button" class="row-x" data-remove-agent="${esc(a.id)}" aria-label="请出房间" title="请出房间（双重确认）">${ico('x', 12)}</button>
     </div>`;
   }).join('');
+
+  const kickedHtml = kicked.length
+    ? `<div class="kicked-subhead"><span>已请出房间 (${kicked.length})</span><span style="font-weight:400;color:var(--dim)">需邀请准入</span></div>` +
+      kicked.map(k => `<div class="nav-row" style="opacity:0.86">
+        <div class="host-tile" translate="no"><span>${esc(hostMono(k.host || k.role))}</span></div>
+        <div class="ag-body">
+          <div class="ag-top">
+            <span class="ag-name" translate="no">${esc(k.agentId)}</span>
+            <span class="badge red">已禁入</span>
+          </div>
+          <div class="ag-sub"><span>未获邀请禁止重连</span></div>
+        </div>
+        <button type="button" class="btn xs soft" data-invite-agent="${esc(k.agentId)}" data-invite-host="${esc(k.host || '')}">邀请</button>
+      </div>`).join('')
+    : '';
+
+  el.innerHTML = (activeHtml || `<div class="empty-state" style="padding:6px 10px">当前无在席成员</div>`) + kickedHtml;
 
   el.querySelectorAll('[data-agent]').forEach(row => {
     const activate = (e) => {
@@ -1365,15 +1445,18 @@ function renderAgents() {
   });
 
   el.querySelectorAll('[data-remove-agent]').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
+    btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const agentId = btn.dataset.removeAgent;
-      try {
-        await apiPost('/api/agent/remove', { room: CURRENT_ROOM, agentId });
-        if (CHAT_TARGET === agentId) CHAT_TARGET = '*';
-        await refreshAll();
-        toast(`已移除 ${agentId}`);
-      } catch (err) { toast(err.message, 'err'); }
+      const agObj = agents.find(x => x.id === agentId) || { id: agentId };
+      confirmKickAgentDialog(agObj);
+    });
+  });
+
+  el.querySelectorAll('[data-invite-agent]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      inviteAgentBack({ agentId: btn.dataset.inviteAgent, host: btn.dataset.inviteHost || undefined });
     });
   });
 }
@@ -1393,6 +1476,9 @@ function renderHostsSidebar() {
 
   const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
   const onlineHosts = new Set(onlineAgents.map(a => String(a.host || '').toLowerCase()));
+  const kickedMap = new Map(
+    (DETAIL?.room?.kicked || []).filter(k => k.host).map(k => [String(k.host).toLowerCase(), k]),
+  );
 
   const el = $('#hosts-sidebar');
   el.innerHTML = hosts.map(h => {
@@ -1400,31 +1486,33 @@ function renderHostsSidebar() {
     const isTarget = CHAT_TARGET.toLowerCase() === targetKey
       || onlineAgents.some(a => a.id === CHAT_TARGET && String(a.host || '').toLowerCase() === h.id);
     const isOnline = onlineHosts.has(h.id);
+    const kickedRec = kickedMap.get(h.id);
     const autoWake = AUTO_WAKE_HOSTS.has(h.id);
     let subText = h.desc;
-    let statusPill = '';
+    let rightActionHtml = `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`;
     if (h.connected) {
-      if (isOnline) {
+      if (kickedRec) {
+        subText = '已被请出本房 · 点击重新邀请';
+        rightActionHtml = `<span class="btn xs warn" data-reinvite-host="${esc(h.id)}">邀请</span>`;
+      } else if (isOnline) {
         subText = '已在房间待命 · 点击 @对话';
-        statusPill = `<span class="badge green conn-pill">已在席</span>`;
+        rightActionHtml = `<span class="badge green conn-pill">已在席</span><span class="badge terra at-hint">@对话</span>`;
       } else if (autoWake) {
         subText = '支持空闲唤醒 · 点击 @TA';
-        statusPill = `<span class="badge blue conn-pill">可唤醒</span>`;
+        rightActionHtml = `<span class="badge blue conn-pill">可唤醒</span><span class="badge terra at-hint">@对话</span>`;
       } else {
         subText = '去该软件发“进协同待命”入席';
-        statusPill = `<span class="badge conn-pill">待入席</span>`;
+        rightActionHtml = `<span class="badge conn-pill">待入席</span><span class="badge terra at-hint">@对话</span>`;
       }
     }
     return `
-    <div class="nav-row ${h.connected ? 'is-conn' : ''} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" title="${h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`}">
-      <div class="host-tile ${h.connected ? esc(hostTileCls(h.id)) : ''}" translate="no">${esc(hostMono(h.id))}</div>
+    <div class="nav-row ${h.connected && !kickedRec ? 'is-conn' : ''} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" data-kicked="${kickedRec ? '1' : '0'}" title="${kickedRec ? `点击邀请 ${esc(h.name)} 重新入席` : (h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`)}">
+      <div class="host-tile ${h.connected && !kickedRec ? esc(hostTileCls(h.id)) : ''}" translate="no">${esc(hostMono(h.id))}</div>
       <div class="host-info">
         <div class="host-nm" translate="no">${esc(h.name)}</div>
         <div class="host-desc">${esc(subText)}</div>
       </div>
-      ${h.connected
-        ? `${statusPill}<span class="badge terra at-hint">@对话</span>`
-        : `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`}
+      ${rightActionHtml}
     </div>`;
   }).join('');
 
@@ -1447,7 +1535,10 @@ function renderHostsSidebar() {
   el.querySelectorAll('[data-host-row]').forEach(row => {
     const activate = () => {
       const hostId = row.dataset.hostRow;
-      if (row.dataset.connected === '1') {
+      if (row.dataset.kicked === '1') {
+        const rec = kickedMap.get(hostId);
+        inviteAgentBack({ agentId: rec?.agentId, host: hostId });
+      } else if (row.dataset.connected === '1') {
         selectChatTarget(resolveHostChatTarget(hostId), true);
         renderAgents();
       } else {
@@ -1499,7 +1590,8 @@ function labelForTarget(val) {
 
 function getAllTargetOptions() {
   const agents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
-  const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected);
+  const kickedHosts = new Set((DETAIL?.room?.kicked || []).map(k => String(k.host || '').toLowerCase()).filter(Boolean));
+  const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected && !kickedHosts.has(h.id));
   const opts = [{ val: '*', label: '所有人', sub: '广播全员', group: '常用' }];
   const seen = new Set(['*']);
   const onlineHostSet = new Set(agents.map(a => String(a.host || '').toLowerCase()));
@@ -1745,7 +1837,7 @@ function renderChatFeed() {
   const hasChat = events.some(e =>
     e.type === 'message' || e.type === 'task.submit_review' || e.type === 'task.request_changes' || e.type === 'task.block',
   );
-  const NOISE_TYPES = new Set(['task.claim', 'task.update', 'claim.acquire', 'claim.release', 'claim.renew', 'agent.remove']);
+  const NOISE_TYPES = new Set(['task.claim', 'task.update', 'claim.acquire', 'claim.release', 'claim.renew']);
   const visibleEvents = FEED_FILTER === 'all' ? events : events.filter(e => !NOISE_TYPES.has(e.type));
 
   $('#feed-summary').textContent = FEED_FILTER === 'all'

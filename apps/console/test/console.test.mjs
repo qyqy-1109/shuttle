@@ -187,6 +187,24 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     assert.equal(quietRes.ok, true);
     assert.deepEqual(quietRes.event.wakeTargets, []);
 
+    // 验证网页请出成员后禁止其重进，点击「邀请」接口后恢复准入
+    const remRes = await (await fetch(`${srv.baseUrl}/api/agent/remove`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'shop-v2', agentId: 'qoder-fe' }),
+    })).json();
+    assert.equal(remRes.room.kicked.length, 1);
+    assert.throws(() => joinRoom({ home, room: 'shop-v2', agentId: 'qoder-fe', host: 'qoder', role: 'frontend' }));
+
+    const invRes = await (await fetch(`${srv.baseUrl}/api/agent/invite`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'shop-v2', agentId: 'qoder-fe', host: 'qoder' }),
+    })).json();
+    assert.equal(invRes.room.kicked.length, 0);
+    const rejoinAfterInvite = joinRoom({ home, room: 'shop-v2', agentId: 'qoder-fe', host: 'qoder', role: 'frontend' });
+    assert.equal(rejoinAfterInvite.room.agents.length, 1);
+
     const delMain = await fetch(`${srv.baseUrl}/api/room/delete`, {
       method: 'POST',
       headers,

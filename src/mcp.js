@@ -15,6 +15,7 @@ import {
   postMessage,
   waitForWake,
   ClaimConflictError,
+  RoomAccessDeniedError,
   ValidationError,
 } from './index.js';
 
@@ -448,6 +449,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         return updateContext({
           ...tOpts,
           from: ensureIdentity(),
+          host: session.host,
           goal: args.goal,
           key: args.key,
           value: args.value,
@@ -460,6 +462,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         return mutateTask({
           ...tOpts,
           from: ensureIdentity(),
+          host: session.host,
           action: args.action,
           taskId: args.taskId,
           title: args.title,
@@ -480,6 +483,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         return manageClaim({
           ...tOpts,
           from: ensureIdentity(),
+          host: session.host,
           action: args.action,
           paths: args.paths,
           intent: args.intent,
@@ -492,6 +496,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         const sent = postMessage({
           ...tOpts,
           from: ensureIdentity(),
+          host: session.host,
           to: args.to,
           kind: args.kind || 'info',
           text: args.text,
@@ -633,10 +638,17 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
                 conflict: err.conflict,
                 hint: 'Another agent currently holds overlapping file paths. Coordinate via shuttle_send or pick another task.',
               }
-            : {
-                error: err.name || 'ToolError',
-                message: err.message || String(err),
-              };
+            : err instanceof RoomAccessDeniedError
+              ? {
+                  error: 'room-kicked',
+                  kicked: true,
+                  message: err.message,
+                  hint: '你已被人类请出当前协同房间，未经人类在总控台点击「邀请准入」严禁再次调用任何房间工具！请立即停止重试并安静结束本轮。',
+                }
+              : {
+                  error: err.name || 'ToolError',
+                  message: err.message || String(err),
+                };
           return {
             jsonrpc: '2.0',
             id,

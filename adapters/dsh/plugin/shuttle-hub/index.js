@@ -33,6 +33,7 @@ import {
   readRoomSnapshot,
   eventWakesAgent,
   ClaimConflictError,
+  RoomAccessDeniedError,
 } from '../../../../src/index.js';
 import { workspaceOfSession } from '../../wake-target.mjs';
 
@@ -147,6 +148,19 @@ export function apply(ctx, config = {}) {
 
       const fresh = readRoomEvents(entry, { fromSeq: (entry.lastWakeSeq || 0) + 1 });
       if (!fresh.length) return;
+
+      // 若已被人类请出房间，立即销毁监听会话，未获人类邀请前绝不自行重连！
+      const curSnap = readRoomSnapshot({ home: shuttleHome, room: entry.roomId });
+      if ((curSnap?.kicked || []).some(k => k.agentId === entry.agentId || k.host === 'dsh')) {
+        entry.disposed = true;
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.watcher) {
+          try { entry.watcher.close(); } catch { /* ignore */ }
+        }
+        sessions.delete(entry.sessionId);
+        if (fallbackSession === entry) fallbackSession = null;
+        return;
+      }
 
       const profile = { id: entry.agentId, name: entry.agentId, host: 'dsh', role: entry.role, capabilities: [] };
       const matched = fresh.filter(ev => eventWakesAgent(ev, profile));
@@ -296,6 +310,7 @@ export function apply(ctx, config = {}) {
           room: resolved.roomId,
           workspace,
           from: agentId,
+          host: 'dsh',
           goal: args.goal,
           key: args.key,
           value: args.value,
@@ -310,6 +325,7 @@ export function apply(ctx, config = {}) {
           room: resolved.roomId,
           workspace,
           from: agentId,
+          host: 'dsh',
           action: args.action,
           taskId: args.taskId,
           title: args.title,
@@ -337,6 +353,7 @@ export function apply(ctx, config = {}) {
           room: resolved.roomId,
           workspace,
           from: agentId,
+          host: 'dsh',
           action: args.action,
           paths: args.paths,
           intent: args.intent,
@@ -351,6 +368,7 @@ export function apply(ctx, config = {}) {
           room: resolved.roomId,
           workspace,
           from: agentId,
+          host: 'dsh',
           to: args.to,
           kind: args.kind || 'info',
           text: args.text,
@@ -418,7 +436,14 @@ export function apply(ctx, config = {}) {
         } catch (err) {
           const errPayload = err instanceof ClaimConflictError
             ? { error: 'claim-conflict', message: err.message, conflict: err.conflict }
-            : { error: err.name || 'Error', message: err.message || String(err) };
+            : err instanceof RoomAccessDeniedError
+              ? {
+                  error: 'room-kicked',
+                  kicked: true,
+                  message: err.message,
+                  hint: '你已被人类移出该协同房间，未经人类点击「邀请准入」严禁再次调用任何房间工具！请立即停止重试。',
+                }
+              : { error: err.name || 'Error', message: err.message || String(err) };
           return JSON.stringify(errPayload, null, 2);
         }
       },
@@ -455,6 +480,11 @@ export function apply(ctx, config = {}) {
       const maxSeq = fresh[fresh.length - 1].seq;
 
       const probeProfile = { id: 'dsh-worker', name: 'dsh-worker', host: 'dsh', role: 'worker', capabilities: [] };
+      const snapNow = readRoomSnapshot({ home: shuttleHome, room: activeRoomId });
+      if ((snapNow?.kicked || []).some(k => k.host === 'dsh' || k.agentId === 'dsh-worker')) {
+        coldCursors.set(activeRoomId, maxSeq);
+        return;
+      }
       const humanCalls = fresh.filter(
         ev => (ev.from === 'human' || String(ev.from || '').includes('human')) && eventWakesAgent(ev, probeProfile),
       );

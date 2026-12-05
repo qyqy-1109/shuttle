@@ -16,6 +16,7 @@ import {
   archiveRoomRound,
   quietRoom,
   removeRoomAgent,
+  inviteRoomAgent,
   manageClaim,
   postMessage,
   generateSetupGuide,
@@ -629,6 +630,16 @@ export function handleConsoleAction(action, body = {}, {
       ...baseTarget,
       from: humanId,
       targetAgentId: body.agentId,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'agent-invite') {
+    const out = inviteRoomAgent({
+      ...baseTarget,
+      from: humanId,
+      targetAgentId: body.agentId,
+      targetHost: body.host,
     });
     return { ok: true, ...out };
   }

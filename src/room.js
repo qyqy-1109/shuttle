@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { canonical } from './canonical.js';
 import { withLock } from './lock.js';
-import { ValidationError, ClaimConflictError } from './errors.js';
+import { ValidationError, ClaimConflictError, RoomAccessDeniedError } from './errors.js';
 import { resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js';
 import { findRoomClaimConflict, pruneExpiredClaims, pathsOverlap, normClaimPath } from './claims.js';
 
@@ -111,8 +111,27 @@ export function emptyRoomState(roomId, { projectName = roomId, workspace = null,
     tasks: {},
     nextTaskNum: 1,
     claims: [],
+    kicked: {},
     autonomousWakeHops: 0,
   };
+}
+
+export function findKickRecord(state, { agentId, host } = {}) {
+  const map = state?.kicked || {};
+  if (agentId && map[agentId]) return map[agentId];
+  const normHost = String(host || '').trim().toLowerCase();
+  if (normHost && normHost !== 'mcp') {
+    for (const rec of Object.values(map)) {
+      if (rec && rec.host && String(rec.host).toLowerCase() === normHost) return rec;
+    }
+  }
+  return null;
+}
+
+function assertNotKicked(state, { agentId, host } = {}) {
+  if (!agentId || agentId === 'human' || agentId === 'system' || String(agentId).includes('human')) return;
+  const rec = findKickRecord(state, { agentId, host });
+  if (rec) throw new RoomAccessDeniedError(rec);
 }
 
 export function areDependenciesMet(task, tasksMap) {
@@ -147,6 +166,14 @@ export function applyEventToState(state, ev) {
 
   switch (ev.type) {
     case 'agent.join': {
+      state.kicked = state.kicked || {};
+      delete state.kicked[ev.from];
+      const jHost = String(d.host || '').trim().toLowerCase();
+      if (jHost && jHost !== 'mcp') {
+        for (const [k, rec] of Object.entries(state.kicked)) {
+          if (rec && String(rec.host || '').toLowerCase() === jHost) delete state.kicked[k];
+        }
+      }
       const prev = state.agents[ev.from] || {};
       state.agents[ev.from] = {
         id: ev.from,
@@ -168,8 +195,30 @@ export function applyEventToState(state, ev) {
     }
     case 'agent.remove': {
       if (d.agentId) {
+        const prev = state.agents[d.agentId] || {};
+        const kHost = String(d.host || prev.host || '').trim().toLowerCase();
+        state.kicked = state.kicked || {};
+        state.kicked[d.agentId] = {
+          agentId: d.agentId,
+          name: d.name || prev.name || d.agentId,
+          host: (kHost && kHost !== 'mcp') ? kHost : null,
+          role: d.role || prev.role || 'worker',
+          kickedBy: ev.from || 'human',
+          kickedAt: ev.ts,
+        };
         delete state.agents[d.agentId];
         state.claims = state.claims.filter(c => c.agentId !== d.agentId);
+      }
+      break;
+    }
+    case 'agent.invite': {
+      state.kicked = state.kicked || {};
+      if (d.agentId) delete state.kicked[d.agentId];
+      const iHost = String(d.host || '').trim().toLowerCase();
+      if (iHost) {
+        for (const [k, rec] of Object.entries(state.kicked)) {
+          if (rec && String(rec.host || '').toLowerCase() === iHost) delete state.kicked[k];
+        }
       }
       break;
     }
@@ -428,6 +477,8 @@ export function formatRoomView(state, { agentId, now = Date.now() } = {}) {
     });
   }
 
+  const kicked = Object.values(state.kicked || {}).sort((a, b) => (b.kickedAt || 0) - (a.kickedAt || 0));
+
   return {
     roomId: state.roomId,
     projectName: state.projectName,
@@ -437,6 +488,7 @@ export function formatRoomView(state, { agentId, now = Date.now() } = {}) {
     goal: state.goal,
     context: state.context,
     agents,
+    kicked,
     tasks,
     claims,
     ...(agentId ? { actionableTasks } : {}),
@@ -492,6 +544,7 @@ export function joinRoom(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    assertNotKicked(state, { agentId, host });
     const existed = Boolean(state.agents[agentId]);
     const prevReadSeq = existed ? (state.agents[agentId].lastReadSeq ?? state.lastSeq) : state.lastSeq;
 
@@ -599,6 +652,7 @@ export function updateContext(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    assertNotKicked(state, { agentId: from, host: state.agents[from]?.host || options.host });
     if (options.deleteKey) {
       const key = String(options.deleteKey).trim();
       if (!key) throw new ValidationError('deleteKey must be non-empty');
@@ -653,6 +707,7 @@ export function mutateTask(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    assertNotKicked(state, { agentId: from, host: state.agents[from]?.host || options.host });
     const now = Date.now();
 
     if (action === 'create') {
@@ -946,12 +1001,52 @@ export function removeRoomAgent(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    const prev = state.agents[targetAgentId] || {};
     const ev = commitEvent(resolved, state, {
       type: 'agent.remove',
       from,
       wakeTargets: [],
-      summary: `${from} removed agent ${targetAgentId} from roster`,
-      data: { agentId: targetAgentId },
+      summary: `${from} 将 ${targetAgentId} 请出房间（未获重新邀请前禁止入席）`,
+      data: {
+        agentId: targetAgentId,
+        name: prev.name || targetAgentId,
+        host: prev.host || null,
+        role: prev.role || 'worker',
+      },
+    });
+    return { event: ev, room: formatRoomView(state, { agentId: from }) };
+  });
+}
+
+export function inviteRoomAgent(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const from = validateAgentId(options.from || 'human');
+  const targetAgentId = options.targetAgentId ? String(options.targetAgentId).trim() : null;
+  const targetHost = options.targetHost ? String(options.targetHost).trim().toLowerCase() : null;
+  if (!targetAgentId && !targetHost) {
+    throw new ValidationError('inviteRoomAgent requires targetAgentId or targetHost');
+  }
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const matchedRec = findKickRecord(state, { agentId: targetAgentId, host: targetHost });
+    const resolvedHost = targetHost || matchedRec?.host || null;
+    const resolvedAgent = targetAgentId || matchedRec?.agentId || null;
+    const label = resolvedAgent || (resolvedHost ? `@${resolvedHost}` : 'agent');
+    const wakeTargets = resolvedHost ? [`@${resolvedHost}`] : (resolvedAgent ? [resolvedAgent] : []);
+
+    const ev = commitEvent(resolved, state, {
+      type: 'agent.invite',
+      from,
+      to: wakeTargets,
+      wakeTargets,
+      summary: `${from} 已邀请 ${label} 重新入席并解除房间限制`,
+      data: {
+        agentId: resolvedAgent,
+        host: resolvedHost,
+      },
     });
     return { event: ev, room: formatRoomView(state, { agentId: from }) };
   });
@@ -972,6 +1067,7 @@ export function manageClaim(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    assertNotKicked(state, { agentId: from, host: state.agents[from]?.host || options.host });
     const now = Date.now();
 
     if (action === 'claim') {
@@ -1062,6 +1158,9 @@ export function postMessage(options = {}) {
 
   return withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    if (!isHuman) {
+      assertNotKicked(state, { agentId: from, host: state.agents[from]?.host || options.host });
+    }
 
     // 防雪崩与防刷屏分流：
     // 1. 人类（human）发出的任何消息一律立即唤醒目标；
@@ -1140,10 +1239,17 @@ export async function waitForWake(options = {}) {
   const timeoutMs = Math.max(100, Math.min(600_000, Number(options.timeoutMs ?? 90_000)));
   fs.mkdirSync(resolved.roomDir, { recursive: true });
 
-  // 登记进入 waiting 状态，同时获取基线游标
+  // 登记进入 waiting 状态，同时获取基线游标（若已被人类踢出房间，立即拒绝并通知停止监听，绝不悄悄加回名单！）
   const { lock, state: stateFile } = roomFiles(resolved.roomDir);
   const baseline = withLock(lock, () => {
     const state = loadOrInitState(resolved);
+    const kickRec = findKickRecord(state, {
+      agentId,
+      host: options.host || state.agents[agentId]?.host,
+    });
+    if (kickRec) {
+      return { kicked: true, kickRec, room: formatRoomView(state, { agentId }) };
+    }
     let ag = state.agents[agentId];
     if (!ag) {
       ag = {
@@ -1167,14 +1273,47 @@ export async function waitForWake(options = {}) {
     }
     writeJsonAtomic(stateFile, state);
     return {
+      kicked: false,
       sinceSeq: typeof options.sinceSeq === 'number' ? options.sinceSeq : (ag.lastReadSeq ?? state.lastSeq),
       profile: { ...ag },
     };
   });
 
+  if (baseline.kicked) {
+    return {
+      woke: false,
+      kicked: true,
+      reason: 'kicked',
+      autoContinue: false,
+      hint: '你已被人类移出当前协同房间，在人类点击「邀请准入」前严禁再次调用 shuttle_join / shuttle_wait / shuttle_send！请立即停止监听并结束本轮操作。',
+      room: baseline.room,
+    };
+  }
+
   const checkUnreadWake = () => {
     const freshEvents = readRoomEvents(resolved, { fromSeq: baseline.sinceSeq + 1 });
     if (!freshEvents.length) return null;
+
+    // 监听期间若被人类请出房间，立即中断挂起等待并通知退出，防止超时后借心跳偷偷重连
+    const myHost = String(baseline.profile.host || '').trim().toLowerCase();
+    const wasKickedNow = freshEvents.some(ev =>
+      ev.type === 'agent.remove' && (
+        ev.data?.agentId === agentId
+        || (myHost && myHost !== 'mcp' && String(ev.data?.host || '').toLowerCase() === myHost)
+      ),
+    );
+    if (wasKickedNow) {
+      const state = loadOrInitState(resolved);
+      return {
+        woke: false,
+        kicked: true,
+        reason: 'kicked',
+        autoContinue: false,
+        hint: '你已被人类请出当前协同房间，在人类重新邀请前严禁再次重连或回帖！请立即安静结束本轮对话。',
+        room: formatRoomView(state, { agentId }),
+      };
+    }
+
     const matched = freshEvents.filter(ev => eventWakesAgent(ev, baseline.profile));
     if (!matched.length) {
       // 有无关事件落盘：推进静默基线避免重复扫描，但继续安静等待

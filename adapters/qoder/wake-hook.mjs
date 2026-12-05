@@ -147,6 +147,9 @@ try {
     if (!input.stop_hook_active) {
       const activeId = getActiveRoom(HOME).roomId;
       const snap = readRoomSnapshot({ home: HOME, room: activeId });
+      if ((snap?.kicked || []).some(k => k.host === 'qoder')) {
+        process.exit(0);
+      }
       const now = Date.now();
       const droppedQoder = (snap?.agents || []).find(
         a => String(a.host || '').toLowerCase() === 'qoder'
@@ -247,6 +250,11 @@ try {
     if (!snap) return null;
 
     const st = loadWakeState();
+    if ((snap.kicked || []).some(k => k.host === 'qoder')) {
+      st.cursors[roomId] = snap.lastSeq || 0;
+      saveWakeState(st);
+      return { skip: 'kicked-from-room', seq: snap.lastSeq || 0 };
+    }
     const qoderAgents = (snap.agents || []).filter(a => String(a.host || '').toLowerCase() === 'qoder');
     const maxAgentReadSeq = qoderAgents.reduce((mx, a) => Math.max(mx, a.lastReadSeq || 0), 0);
 

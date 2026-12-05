@@ -14,3 +14,12 @@ export class ClaimConflictError extends Error {
     this.conflict = conflict;
   }
 }
+
+export class RoomAccessDeniedError extends Error {
+  constructor(kickRecord) {
+    const who = kickRecord?.agentId || kickRecord?.host || 'agent';
+    super(`Access denied: "${who}" was removed from this room by human and cannot re-enter until invited back.`);
+    this.name = 'RoomAccessDeniedError';
+    this.kickRecord = kickRecord || null;
+  }
+}

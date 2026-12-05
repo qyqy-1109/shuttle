@@ -15,11 +15,13 @@ import {
   quietRoom,
   MAX_AUTONOMOUS_WAKE_HOPS,
   removeRoomAgent,
+  inviteRoomAgent,
   manageClaim,
   postMessage,
   waitForWake,
   rebuildRoomState,
   ClaimConflictError,
+  RoomAccessDeniedError,
   ValidationError,
 } from '../src/index.js';
 
@@ -258,4 +260,37 @@ test('anti-snowball & congestion control: AI info messages do not force-wake pee
   for (const ag of quieted.room.agents) {
     assert.equal(ag.lastReadSeq, quieted.event.seq);
   }
+}));
+
+test('kick & invite gate: removing an agent aborts active waitForWake, blocks silent re-join/send across agentId and host, and re-opens only after human invite', async () => withTempEnv(async ({ home }) => {
+  joinRoom({ home, agentId: 'qoder-worker', host: 'qoder', role: 'worker' });
+
+  // 挂起中的 shuttle_wait 一旦被人类踢出房间，必须立即中断并返回 kicked=true，绝不借心跳偷偷加回名单
+  const hangingWait = waitForWake({ home, agentId: 'qoder-worker', host: 'qoder', role: 'worker', timeoutMs: 5000 });
+  await new Promise(r => setTimeout(r, 50));
+
+  const afterKick = removeRoomAgent({ home, from: 'human', targetAgentId: 'qoder-worker' });
+  assert.equal(afterKick.room.agents.length, 0);
+  assert.equal(afterKick.room.kicked.length, 1);
+  assert.equal(afterKick.room.kicked[0].host, 'qoder');
+
+  const waitOut = await hangingWait;
+  assert.equal(waitOut.woke, false);
+  assert.equal(waitOut.kicked, true);
+  assert.equal(waitOut.reason, 'kicked');
+
+  // 被踢出后再次调 waitForWake 不会把席位塞回房间，调 joinRoom / postMessage（即使换了同宿主新名字 qoder-backend）全部被拒绝！
+  const retryWait = await waitForWake({ home, agentId: 'qoder-worker', host: 'qoder', timeoutMs: 200 });
+  assert.equal(retryWait.kicked, true);
+  assert.throws(() => joinRoom({ home, agentId: 'qoder-worker', host: 'qoder', role: 'worker' }), RoomAccessDeniedError);
+  assert.throws(() => joinRoom({ home, agentId: 'qoder-backend', host: 'qoder', role: 'backend' }), RoomAccessDeniedError);
+  assert.throws(() => postMessage({ home, from: 'qoder-worker', host: 'qoder', text: 'sneak back' }), RoomAccessDeniedError);
+
+  // 人类主动点击「邀请」解除禁入后，才允许重新入席，并携带 @qoder 唤醒目标
+  const invited = inviteRoomAgent({ home, from: 'human', targetAgentId: 'qoder-worker', targetHost: 'qoder' });
+  assert.equal(invited.room.kicked.length, 0);
+  assert.deepEqual(invited.event.wakeTargets, ['@qoder']);
+
+  const rejoined = joinRoom({ home, agentId: 'qoder-worker', host: 'qoder', role: 'worker' });
+  assert.equal(rejoined.room.agents.length, 1);
 }));

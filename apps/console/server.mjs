@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultShuttleHome, listRooms, ValidationError, ClaimConflictError } from '../../src/index.js';
+import { defaultShuttleHome, listRooms, ValidationError, ClaimConflictError, RoomAccessDeniedError } from '../../src/index.js';
 import {
   MAX_REQUEST_BYTES,
   verifyConsoleRequest,
@@ -164,6 +164,7 @@ const server = http.createServer(async (req, res) => {
         '/api/room/archive': 'archive-round',
         '/api/room/quiet': 'quiet-room',
         '/api/agent/remove': 'agent-remove',
+        '/api/agent/invite': 'agent-invite',
         '/api/context': 'context',
         '/api/task': 'task',
         '/api/claim/release': 'claim-release',
@@ -192,6 +193,8 @@ const server = http.createServer(async (req, res) => {
       json(res, 413, { error: e.message });
     } else if (e instanceof ValidationError) {
       json(res, 400, { error: e.message });
+    } else if (e instanceof RoomAccessDeniedError) {
+      json(res, 403, { error: e.message, kickRecord: e.kickRecord });
     } else if (e instanceof ClaimConflictError) {
       json(res, 409, { error: e.message, conflict: e.conflict });
     } else if (e instanceof SyntaxError) {
