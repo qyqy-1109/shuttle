@@ -27,6 +27,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(here, '..', '..');
 const DEFAULT_MCP_SCRIPT = path.join(REPO_ROOT, 'bin', 'shuttle-mcp.mjs');
 const DEFAULT_DSH_PLUGIN = path.join(REPO_ROOT, 'adapters', 'dsh', 'plugin', 'shuttle-hub', 'index.js');
+const DEFAULT_QODER_WAKE_HOOK = path.join(REPO_ROOT, 'adapters', 'qoder', 'wake-hook.mjs');
 
 export function verifyConsoleRequest(headers = {}, allowedPort) {
   const uiHeader = headers['x-shuttle-ui'];
@@ -122,7 +123,7 @@ export function detectLocalHosts({
     {
       id: 'qoder',
       name: 'Qoder',
-      desc: 'shuttle@local 插件 + Skill',
+      desc: 'shuttle@local 插件 + 空闲自动唤醒',
       installed: qoderInstalled,
       connected: qoderConnected,
       configPath: qoderSettings.replace(/\\/g, '/'),
@@ -163,11 +164,13 @@ export function connectLocalHost(hostId, {
   shuttleHome = defaultShuttleHome(),
   mcpScriptPath = DEFAULT_MCP_SCRIPT,
   dshPluginPath = DEFAULT_DSH_PLUGIN,
+  qoderWakeHookPath = DEFAULT_QODER_WAKE_HOOK,
   nodePath = process.execPath,
 } = {}) {
   const u = path.resolve(userHome);
   const normNode = nodePath.replace(/\\/g, '/');
   const normMcp = path.resolve(mcpScriptPath).replace(/\\/g, '/');
+  const normWakeHook = path.resolve(qoderWakeHookPath).replace(/\\/g, '/');
   const normHome = path.resolve(shuttleHome).replace(/\\/g, '/');
 
   if (hostId === 'claude') {
@@ -225,6 +228,7 @@ export function connectLocalHost(hostId, {
   if (hostId === 'qoder') {
     const pluginDir = path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0');
     fs.mkdirSync(path.join(pluginDir, '.qoder-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'hooks'), { recursive: true });
     fs.mkdirSync(path.join(pluginDir, 'skills', 'shuttle'), { recursive: true });
     fs.writeFileSync(path.join(pluginDir, '.qoder-plugin', 'plugin.json'), JSON.stringify({
       name: 'shuttle',
@@ -244,6 +248,54 @@ export function connectLocalHost(hostId, {
           timeout: 300000,
           env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'qoder' },
         },
+      },
+    }, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), JSON.stringify({
+      description: 'Shuttle 多端圆桌自动唤醒钩子：SessionStart/CwdChanged 挂载房间事件监听，FileChanged (asyncRewake) 空闲自动入席与唤醒。',
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: 'node',
+                args: [normWakeHook, '--register', '--home', normHome],
+                name: 'shuttle-qoder-session-start',
+                timeout: 15,
+              },
+            ],
+          },
+        ],
+        CwdChanged: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: 'node',
+                args: [normWakeHook, '--register', '--home', normHome],
+                name: 'shuttle-qoder-cwd-changed',
+                timeout: 15,
+              },
+            ],
+          },
+        ],
+        FileChanged: [
+          {
+            matcher: 'events\\.jsonl$',
+            hooks: [
+              {
+                type: 'command',
+                command: 'node',
+                args: [normWakeHook, '--home', normHome],
+                name: 'shuttle-qoder-wake',
+                timeout: 15,
+                asyncRewake: true,
+                rewakeMessage: 'Shuttle 协同圆桌收到新消息',
+                statusMessage: 'Shuttle 圆桌自动唤醒',
+              },
+            ],
+          },
+        ],
       },
     }, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(pluginDir, 'skills', 'shuttle', 'SKILL.md'), [

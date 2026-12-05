@@ -29,7 +29,7 @@
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
     "test:console": "node --test \"apps/console/test/*.test.mjs\"",
-    "test:plugin": "node --test \"adapters/dsh/test/*.test.mjs\" \"adapters/dsh/plugin/shuttle-hub/test/*.test.mjs\"",
+    "test:plugin": "node --test \"adapters/dsh/test/*.test.mjs\" \"adapters/dsh/plugin/shuttle-hub/test/*.test.mjs\" \"adapters/qoder/test/*.test.mjs\"",
     "test:docs": "node tools/docs-links.mjs",
     "test:contrast": "node apps/console/tools/contrast-check.mjs",
     "test:all": "npm run test && npm run test:console && npm run test:plugin && npm run test:docs && npm run test:contrast",

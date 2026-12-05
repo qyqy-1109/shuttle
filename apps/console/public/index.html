@@ -558,12 +558,18 @@
   .target-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .target-lbl { font-size: 11.5px; color: var(--dim); font-weight: 500; margin-right: 2px; }
   .t-chip {
+    display: inline-flex; align-items: center; gap: 4.5px;
     font-size: 11.5px; font-weight: 500; padding: 2px 9px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--panel); color: var(--muted);
     transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .t-chip:active { transform: scale(0.96); }
-  .t-chip.active { background: var(--terra-soft); border-color: var(--terra-border); color: var(--terra); font-weight: 600; }
+  .t-chip.pending-seat { border-style: dashed; color: var(--dim); }
+  .t-chip.active { border-style: solid; background: var(--terra-soft); border-color: var(--terra-border); color: var(--terra); font-weight: 600; }
+  .t-chip .chip-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .t-chip .chip-dot.on { background: var(--green); }
+  .t-chip .chip-dot.wake { background: var(--blue); }
+  .t-chip .chip-sub { font-size: 10.5px; opacity: 0.78; font-weight: 400; }
   @media (hover: hover) and (pointer: fine) { .t-chip:not(.active):hover { color: var(--text); border-color: var(--border2); } }
 
   #chat-input {
@@ -971,6 +977,7 @@ let QUICK_ROLE = 'backend';
 let REWORK_OPEN_TASK = null;
 
 const ROLE_CN = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' };
+const AUTO_WAKE_HOSTS = new Set(['dsh', 'qoder']);
 const HOST_META = {
   dsh: { name: 'DSH', mono: 'DS', cls: 'h-dsh' },
   qoder: { name: 'Qoder', mono: 'Qo', cls: 'h-qoder' },
@@ -1377,9 +1384,21 @@ function renderHostsSidebar() {
     const targetKey = `@${h.id}`;
     const isTarget = CHAT_TARGET.toLowerCase() === targetKey;
     const isOnline = onlineHosts.has(h.id);
-    const subText = h.connected
-      ? (isOnline ? '已在岗，点击直接 @对话' : '已接通，点击定向 @TA')
-      : h.desc;
+    const autoWake = AUTO_WAKE_HOSTS.has(h.id);
+    let subText = h.desc;
+    let statusPill = '';
+    if (h.connected) {
+      if (isOnline) {
+        subText = '已在房间待命 · 点击 @对话';
+        statusPill = `<span class="badge green conn-pill">已在席</span>`;
+      } else if (autoWake) {
+        subText = '支持空闲唤醒 · 点击 @TA';
+        statusPill = `<span class="badge blue conn-pill">可唤醒</span>`;
+      } else {
+        subText = '去该软件发“进协同待命”入席';
+        statusPill = `<span class="badge conn-pill">待入席</span>`;
+      }
+    }
     return `
     <div class="nav-row ${h.connected ? 'is-conn' : ''} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" title="${h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`}">
       <div class="host-tile ${h.connected ? esc(hostTileCls(h.id)) : ''}" translate="no">${esc(hostMono(h.id))}</div>
@@ -1388,7 +1407,7 @@ function renderHostsSidebar() {
         <div class="host-desc">${esc(subText)}</div>
       </div>
       ${h.connected
-        ? `<span class="badge green conn-pill">已接通</span><span class="badge terra at-hint">@对话</span>`
+        ? `${statusPill}<span class="badge terra at-hint">@对话</span>`
         : `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`}
     </div>`;
   }).join('');
@@ -1469,7 +1488,15 @@ function getAllTargetOptions() {
   for (const h of connHosts) {
     const v = `@${h.id}`;
     const online = agents.some(a => String(a.host || '').toLowerCase() === h.id);
-    opts.push({ val: v, label: `@${h.name}`, sub: online ? '软件在岗' : '已接通软件' });
+    const autoWake = AUTO_WAKE_HOSTS.has(h.id);
+    opts.push({
+      val: v,
+      label: `@${h.name}`,
+      sub: online ? '已在席' : (autoWake ? '可自动唤醒' : '未入席'),
+      isHost: true,
+      online,
+      autoWake,
+    });
     seen.add(v);
   }
   for (const [rKey, rCn] of [['lead', '主控'], ['backend', '后端'], ['frontend', '前端'], ['reviewer', '审查']]) {
@@ -1492,9 +1519,14 @@ function getAllTargetOptions() {
 function renderTargetChips() {
   const opts = getAllTargetOptions();
   const wrap = $('#target-chips');
-  wrap.innerHTML = opts.map(p =>
-    `<button type="button" class="t-chip ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}">${esc(p.label)}</button>`,
-  ).join('');
+  wrap.innerHTML = opts.map(p => {
+    const pendingCls = p.isHost && !p.online && !p.autoWake ? 'pending-seat' : '';
+    const dotHtml = p.isHost
+      ? (p.online ? '<span class="chip-dot on" aria-hidden="true"></span>' : (p.autoWake ? '<span class="chip-dot wake" aria-hidden="true"></span>' : ''))
+      : '';
+    const subHtml = p.isHost && !p.online && !p.autoWake ? '<span class="chip-sub">· 未入席</span>' : '';
+    return `<button type="button" class="t-chip ${pendingCls} ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}" title="${esc(p.sub || '')}">${dotHtml}<span>${esc(p.label)}</span>${subHtml}</button>`;
+  }).join('');
 
   wrap.querySelectorAll('[data-target]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -1521,9 +1553,13 @@ function renderTargetChips() {
     if (!hostOnline) {
       const hTitle = HOST_META[cleanTarget].name;
       hintBox.classList.add('show');
-      hintTxt.textContent = cleanTarget === 'dsh'
-        ? `已选定 @${hTitle}：若 DSH 已打开对话窗口会自动唤醒入群；否则去 DSH 发一句“进协同待命”即可`
-        : `当前尚无 ${hTitle} 会话落座：发出后消息会为 @${hTitle} 留存，去 ${hTitle} 发一句“进协同待命”即可立即接单`;
+      if (cleanTarget === 'dsh') {
+        hintTxt.textContent = `已选定 @${hTitle}：只要 DSH 已打开对话窗口会自动唤醒入席；若未打开，去 DSH 发一句“进协同待命”即可`;
+      } else if (cleanTarget === 'qoder') {
+        hintTxt.textContent = `已选定 @${hTitle}：重启一次 Qoder 并打开对话标签后支持自动冷唤醒；也可去 Qoder 发一句“进协同待命”立即入席`;
+      } else {
+        hintTxt.textContent = `${hTitle} 为纯 MCP 客户端（无后台常驻监听）：请先去 ${hTitle} 发一句“进协同待命”入席，入席后即可实时唤醒互聊`;
+      }
       copyBtn.innerHTML = `${ico('copy', 11)}<span>复制口令</span>`;
       copyBtn.onclick = () => copyText('进协同待命', copyBtn);
       return;
