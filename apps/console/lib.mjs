@@ -77,7 +77,12 @@ export function detectLocalHosts({
   const qoderMcp = path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0', '.mcp.json');
   const claudeJson = path.join(u, '.claude.json');
   const codexToml = path.join(u, '.codex', 'config.toml');
-  const agyJson = path.join(u, '.gemini', 'antigravity', 'mcp_config.json');
+  const agyConfigDir = path.join(u, '.gemini', 'config');
+  const agyLegacyDir = path.join(u, '.gemini', 'antigravity');
+  const agyPrimaryJson = fs.existsSync(agyConfigDir)
+    ? path.join(agyConfigDir, 'mcp_config.json')
+    : path.join(agyLegacyDir, 'mcp_config.json');
+  const agyLegacyJson = path.join(agyLegacyDir, 'mcp_config.json');
 
   const safeRead = (p) => {
     try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''; } catch { return ''; }
@@ -90,7 +95,10 @@ export function detectLocalHosts({
   let qoderConnected = false;
   try {
     const qs = JSON.parse(safeRead(qoderSettings) || '{}');
-    qoderConnected = Boolean(qs?.enabledPlugins?.['shuttle@local']) && fs.existsSync(qoderMcp);
+    const hasWakeHook = Array.isArray(qs?.hooks?.FileChanged) && qs.hooks.FileChanged.some(
+      g => Array.isArray(g?.hooks) && g.hooks.some(h => String(h?.name || '').startsWith('shuttle-qoder-')),
+    );
+    qoderConnected = Boolean(qs?.enabledPlugins?.['shuttle@local']) && hasWakeHook && fs.existsSync(qoderMcp);
   } catch { qoderConnected = false; }
 
   const claudeInstalled = fs.existsSync(claudeJson) || fs.existsSync(path.join(u, '.claude'));
@@ -103,10 +111,10 @@ export function detectLocalHosts({
   const codexInstalled = fs.existsSync(path.join(u, '.codex'));
   const codexConnected = safeRead(codexToml).includes('[mcp_servers.shuttle]');
 
-  const agyInstalled = fs.existsSync(path.join(u, '.gemini', 'antigravity'));
+  const agyInstalled = fs.existsSync(agyConfigDir) || fs.existsSync(agyLegacyDir);
   let agyConnected = false;
   try {
-    const aj = JSON.parse(safeRead(agyJson) || '{}');
+    const aj = JSON.parse(safeRead(agyPrimaryJson) || '{}');
     agyConnected = Boolean(aj?.mcpServers?.shuttle);
   } catch { agyConnected = false; }
 
@@ -123,11 +131,11 @@ export function detectLocalHosts({
     {
       id: 'qoder',
       name: 'Qoder',
-      desc: 'shuttle@local 插件 + 空闲自动唤醒',
+      desc: 'shuttle@local 插件 + 防掉线守卫',
       installed: qoderInstalled,
       connected: qoderConnected,
       configPath: qoderSettings.replace(/\\/g, '/'),
-      note: '改完重启一次 Qoder 生效',
+      note: '发“进协同待命”入席后持续实时在线',
     },
     {
       id: 'claude',
@@ -153,7 +161,7 @@ export function detectLocalHosts({
       desc: '全局 mcp_config.json MCP',
       installed: agyInstalled,
       connected: agyConnected,
-      configPath: agyJson.replace(/\\/g, '/'),
+      configPath: agyPrimaryJson.replace(/\\/g, '/'),
       note: '刷新 MCP 列表或新开对话生效',
     },
   ];
@@ -190,19 +198,24 @@ export function connectLocalHost(hostId, {
   }
 
   if (hostId === 'antigravity') {
-    const file = path.join(u, '.gemini', 'antigravity', 'mcp_config.json');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    backupFileIfExists(file);
-    let data = {};
-    try { if (fs.existsSync(file)) data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { data = {}; }
-    data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
-    data.mcpServers.shuttle = {
-      command: normNode,
-      args: [normMcp],
-      env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'antigravity' },
-    };
-    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
-    return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
+    const targets = [path.join(u, '.gemini', 'antigravity', 'mcp_config.json')];
+    if (fs.existsSync(path.join(u, '.gemini', 'config'))) {
+      targets.unshift(path.join(u, '.gemini', 'config', 'mcp_config.json'));
+    }
+    for (const file of targets) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      backupFileIfExists(file);
+      let data = {};
+      try { if (fs.existsSync(file)) data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { data = {}; }
+      data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
+      data.mcpServers.shuttle = {
+        command: normNode,
+        args: [normMcp],
+        env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'antigravity' },
+      };
+      fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    }
+    return { hostId, connected: true, configPath: targets[0].replace(/\\/g, '/') };
   }
 
   if (hostId === 'codex') {
@@ -228,8 +241,9 @@ export function connectLocalHost(hostId, {
   if (hostId === 'qoder') {
     const pluginDir = path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0');
     fs.mkdirSync(path.join(pluginDir, '.qoder-plugin'), { recursive: true });
-    fs.mkdirSync(path.join(pluginDir, 'hooks'), { recursive: true });
     fs.mkdirSync(path.join(pluginDir, 'skills', 'shuttle'), { recursive: true });
+    // 移除插件目录下旧版冗余 hooks.json，统一由用户级 ~/.qoder-cn/settings.json 托管（立即热生效且避免重复触发）
+    fs.rmSync(path.join(pluginDir, 'hooks'), { recursive: true, force: true });
     fs.writeFileSync(path.join(pluginDir, '.qoder-plugin', 'plugin.json'), JSON.stringify({
       name: 'shuttle',
       displayName: 'Shuttle · 多 Agent 协同中枢',
@@ -248,54 +262,6 @@ export function connectLocalHost(hostId, {
           timeout: 300000,
           env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'qoder' },
         },
-      },
-    }, null, 2) + '\n', 'utf8');
-    fs.writeFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), JSON.stringify({
-      description: 'Shuttle 多端圆桌自动唤醒钩子：SessionStart/CwdChanged 挂载房间事件监听，FileChanged (asyncRewake) 空闲自动入席与唤醒。',
-      hooks: {
-        SessionStart: [
-          {
-            hooks: [
-              {
-                type: 'command',
-                command: 'node',
-                args: [normWakeHook, '--register', '--home', normHome],
-                name: 'shuttle-qoder-session-start',
-                timeout: 15,
-              },
-            ],
-          },
-        ],
-        CwdChanged: [
-          {
-            hooks: [
-              {
-                type: 'command',
-                command: 'node',
-                args: [normWakeHook, '--register', '--home', normHome],
-                name: 'shuttle-qoder-cwd-changed',
-                timeout: 15,
-              },
-            ],
-          },
-        ],
-        FileChanged: [
-          {
-            matcher: 'events\\.jsonl$',
-            hooks: [
-              {
-                type: 'command',
-                command: 'node',
-                args: [normWakeHook, '--home', normHome],
-                name: 'shuttle-qoder-wake',
-                timeout: 15,
-                asyncRewake: true,
-                rewakeMessage: 'Shuttle 协同圆桌收到新消息',
-                statusMessage: 'Shuttle 圆桌自动唤醒',
-              },
-            ],
-          },
-        ],
       },
     }, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(pluginDir, 'skills', 'shuttle', 'SKILL.md'), [
@@ -341,6 +307,91 @@ export function connectLocalHost(hostId, {
     try { if (fs.existsSync(settingsFile)) settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch {}
     settings.enabledPlugins = settings.enabledPlugins || {};
     settings.enabledPlugins['shuttle@local'] = true;
+
+    // Qoder Desktop settingSources 固定读取用户级 settings.json 中的 hooks；
+    // 使用完整 node 路径 + 绝对路径 matcher 直接盯住主房间 events.jsonl，无需重启即可热生效！
+    const mainEventsNorm = `${normHome}/rooms/main/events.jsonl`;
+    settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
+    const stripShuttleHooks = (arr) => (Array.isArray(arr)
+      ? arr.filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')))
+      : []);
+
+    settings.hooks.CwdChanged = [
+      ...stripShuttleHooks(settings.hooks.CwdChanged),
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: normNode,
+            args: [normWakeHook, '--register', '--home', normHome],
+            name: 'shuttle-qoder-cwd',
+            timeout: 15,
+            statusMessage: 'Shuttle 圆桌监听注册',
+          },
+        ],
+      },
+    ];
+    settings.hooks.UserPromptSubmit = [
+      ...stripShuttleHooks(settings.hooks.UserPromptSubmit),
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: normNode,
+            args: [normWakeHook, '--register', '--home', normHome],
+            name: 'shuttle-qoder-prompt',
+            timeout: 15,
+          },
+        ],
+      },
+    ];
+    settings.hooks.Stop = [
+      ...stripShuttleHooks(settings.hooks.Stop),
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: normNode,
+            args: [normWakeHook, '--home', normHome],
+            name: 'shuttle-qoder-stop-guard',
+            timeout: 10,
+          },
+        ],
+      },
+    ];
+    settings.hooks.FileChanged = [
+      ...stripShuttleHooks(settings.hooks.FileChanged),
+      {
+        matcher: mainEventsNorm,
+        hooks: [
+          {
+            type: 'command',
+            command: normNode,
+            args: [normWakeHook, '--home', normHome],
+            name: 'shuttle-qoder-wake-main',
+            timeout: 15,
+            asyncRewake: true,
+            rewakeMessage: 'Shuttle 协同圆桌收到新消息',
+            statusMessage: 'Shuttle 圆桌自动唤醒',
+          },
+        ],
+      },
+      {
+        matcher: 'events\\.jsonl$',
+        hooks: [
+          {
+            type: 'command',
+            command: normNode,
+            args: [normWakeHook, '--home', normHome],
+            name: 'shuttle-qoder-wake-dynamic',
+            timeout: 15,
+            asyncRewake: true,
+            rewakeMessage: 'Shuttle 协同圆桌收到新消息',
+            statusMessage: 'Shuttle 圆桌自动唤醒',
+          },
+        ],
+      },
+    ];
     fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
     return { hostId, connected: true, configPath: settingsFile.replace(/\\/g, '/') };
   }

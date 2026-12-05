@@ -2,11 +2,12 @@
 /**
  * Shuttle v2 — Qoder 原生空闲自动唤醒钩子（wake-hook.mjs）。
  *
- * 配合 Qoder 插件 hooks/hooks.json：
- * 1. SessionStart / CwdChanged (--register)：输出 hookSpecificOutput.watchPaths，
- *    将 ~/.shuttle/rooms/<room>/events.jsonl 注册进 Qoder 的文件变更监视器（恒 exit 0）；
- * 2. FileChanged (asyncRewake: true)：当房间有发给 Qoder / 全员 / 对应角色的新事件且当前 Qoder
- *    未处于 shuttle_wait 阻塞等待中时，自动入群登记并以 exit 2 触发 Qoder 后台唤醒回复。
+ * 实测约束（Qoder Desktop >= 0.5.x）：
+ * 1. Qoder worker 的 settingSources 固定读取用户级 `~/.qoder-cn/settings.json` 中的 `hooks`；
+ * 2. `FileChanged` 对工作区外部文件（`~/.shuttle/rooms/main/events.jsonl`）需通过绝对路径 matcher
+ *    或 `CwdChanged` 的 `hookSpecificOutput.watchPaths` 挂载监听；
+ * 3. 多标签页防串扰：通过 `withLock` 互斥游标 + 优先会话让行（150ms），保证同一条圆桌消息
+ *    最多只唤醒 1 个打开的 Qoder 会话标签，且旧标签关闭后自动故障转移到存活标签。
  */
 
 import fs from 'node:fs';
@@ -23,6 +24,9 @@ import {
   joinRoom,
   setAgentPresence,
   eventWakesAgent,
+  isScratchOrAppDirectory,
+  normalizeWorkspacePath,
+  withLock,
 } from '../../src/index.js';
 
 function resolveCliHome(argv = process.argv) {
@@ -35,8 +39,13 @@ function resolveCliHome(argv = process.argv) {
 
 const HOME = resolveCliHome();
 const STATE_FILE = path.join(HOME, 'qoder-wake-state.json');
+const LOCK_FILE = path.join(HOME, 'qoder-wake.lock');
 const LOG_FILE = path.join(HOME, 'qoder-hook.log');
 const IS_REGISTER = process.argv.includes('--register');
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function appendLog(entry) {
   try {
@@ -48,20 +57,33 @@ function appendLog(entry) {
   } catch { /* ignore */ }
 }
 
-function loadCursorMap() {
+function loadWakeState() {
   try {
     if (fs.existsSync(STATE_FILE)) {
-      return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {};
+      const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {};
+      if (raw.cursors && typeof raw.cursors === 'object') {
+        return {
+          cursors: raw.cursors,
+          boundSessionId: raw.boundSessionId || null,
+          boundUpdatedAt: raw.boundUpdatedAt || 0,
+        };
+      }
+      // 兼容旧版平铺 { main: 42 }
+      const cursors = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'number') cursors[k] = v;
+      }
+      return { cursors, boundSessionId: null, boundUpdatedAt: 0 };
     }
   } catch { /* ignore */ }
-  return {};
+  return { cursors: {}, boundSessionId: null, boundUpdatedAt: 0 };
 }
 
-function saveCursorMap(map) {
+function saveWakeState(st) {
   try {
     fs.mkdirSync(HOME, { recursive: true });
     const tmp = `${STATE_FILE}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(map, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n', 'utf8');
     fs.renameSync(tmp, STATE_FILE);
   } catch { /* ignore */ }
 }
@@ -90,16 +112,23 @@ function collectWatchPaths() {
   return files;
 }
 
-function emitRegisterOutput(eventName, note = '') {
-  const watchPaths = collectWatchPaths();
-  process.stdout.write(JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: eventName,
-      watchPaths,
-      ...(note ? { additionalContext: note } : {}),
-    },
-  }) + '\n');
+function emitHookOutput(eventName, { withWatchPaths = false, additionalContext = '' } = {}) {
+  if (!withWatchPaths && !additionalContext) {
+    process.exit(0);
+  }
+  const hookSpecificOutput = { hookEventName: eventName };
+  if (withWatchPaths) hookSpecificOutput.watchPaths = collectWatchPaths();
+  if (additionalContext) hookSpecificOutput.additionalContext = additionalContext;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput }) + '\n');
   process.exit(0);
+}
+
+function matchesRoomWorkspace(cwd, roomWorkspace) {
+  if (!roomWorkspace || !cwd) return true;
+  if (isScratchOrAppDirectory(cwd)) return true;
+  const c = normalizeWorkspacePath(cwd);
+  const w = normalizeWorkspacePath(roomWorkspace);
+  return c === w || c.startsWith(w + '/') || w.startsWith(c + '/');
 }
 
 try {
@@ -108,111 +137,199 @@ try {
   let input = {};
   try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = {}; }
 
-  const eventName = input.hook_event_name || (IS_REGISTER ? 'SessionStart' : 'FileChanged');
+  const eventName = input.hook_event_name || (IS_REGISTER ? 'CwdChanged' : 'FileChanged');
+  const sessionId = input.session_id || input.sessionId || null;
+  const cwd = input.cwd || input.new_cwd || null;
 
-  // 非 FileChanged 阶段严禁 exit 2（否则会被宿主当作阻断错误），仅注册 watchPaths 并对齐游标基线
-  if (IS_REGISTER || eventName !== 'FileChanged') {
-    const cursors = loadCursorMap();
-    const roomIds = new Set([DEFAULT_MAIN_ROOM, getActiveRoom(HOME).roomId, ...listRooms(HOME)]);
-    let changed = false;
-    for (const rid of roomIds) {
-      if (typeof cursors[rid] !== 'number') {
-        const snap = readRoomSnapshot({ home: HOME, room: rid });
-        cursors[rid] = snap?.lastSeq || 0;
-        changed = true;
+  // Stop 防掉线守卫：若 Qoder 刚在圆桌发言（status === 'working' 且 45s 内活跃）却忘了调 shuttle_wait 就试图结束回合，
+  // 拦截一次提醒它补调 shuttle_wait（stop_hook_active 为 true 时无条件放行，绝不死锁或阻拦用户取消）
+  if (eventName === 'Stop' && !IS_REGISTER) {
+    if (!input.stop_hook_active) {
+      const activeId = getActiveRoom(HOME).roomId;
+      const snap = readRoomSnapshot({ home: HOME, room: activeId });
+      const now = Date.now();
+      const droppedQoder = (snap?.agents || []).find(
+        a => String(a.host || '').toLowerCase() === 'qoder'
+          && a.status === 'working'
+          && (now - (a.lastSeenAt || 0) < 45_000),
+      );
+      if (droppedQoder) {
+        appendLog({ mode: 'stop-keepalive', room: activeId, agentId: droppedQoder.id, sessionId });
+        process.stdout.write(JSON.stringify({
+          decision: 'block',
+          reason: `你（${droppedQoder.id}）刚在 Shuttle 房间发言但尚未挂起监听，直接结束回合会导致当前窗口收不到后续回复！请立即调用 shuttle_wait 保持在岗待命（若人类已明确要求退出协同则无需调用，直接说明即可）。`,
+        }) + '\n');
+        process.exit(0);
       }
     }
-    if (changed) saveCursorMap(cursors);
-    appendLog({ mode: 'register', event: eventName });
-    emitRegisterOutput(
-      eventName,
-      eventName === 'SessionStart'
-        ? 'Shuttle 多端协同圆桌已连接：当用户让你进协同或收到圆桌唤醒时，调用 shuttle_join / shuttle_sync 并使用 shuttle_send 将给 human 的回复发回房间。'
-        : '',
-    );
+    process.exit(0);
   }
 
-  // FileChanged 路径：解析被修改的房间 events.jsonl
+  // 非 FileChanged 阶段严禁 exit 2：对齐游标基线、更新优先会话归属并按事件契约输出 JSON
+  if (IS_REGISTER || eventName !== 'FileChanged') {
+    ensureMainEventsFile();
+    const promptText = String(input.prompt || input.user_prompt || input.text || '');
+    const mentionsShuttle = /协同|shuttle|待命|入群|圆桌/i.test(promptText);
+
+    let unreadHint = '';
+    withLock(LOCK_FILE, () => {
+      const st = loadWakeState();
+      const now = Date.now();
+      if (sessionId) {
+        const staleBound = !st.boundSessionId || (now - (st.boundUpdatedAt || 0) > 10 * 60 * 1000);
+        if (staleBound || st.boundSessionId === sessionId || mentionsShuttle) {
+          st.boundSessionId = sessionId;
+          st.boundUpdatedAt = now;
+        }
+      }
+
+      const roomIds = new Set([DEFAULT_MAIN_ROOM, getActiveRoom(HOME).roomId, ...listRooms(HOME)]);
+      for (const rid of roomIds) {
+        const snap = readRoomSnapshot({ home: HOME, room: rid });
+        const qoderAgents = (snap?.agents || []).filter(a => String(a.host || '').toLowerCase() === 'qoder');
+        const maxRead = qoderAgents.reduce((mx, a) => Math.max(mx, a.lastReadSeq || 0), 0);
+        if (typeof st.cursors[rid] !== 'number') {
+          // 若房间内已有 Qoder 席位，以它的已读位为基线，绝不吞掉重启前未读消息！
+          st.cursors[rid] = qoderAgents.length > 0 ? maxRead : (snap?.lastSeq || 0);
+        }
+        if (rid === getActiveRoom(HOME).roomId && qoderAgents.length > 0 && (snap?.lastSeq || 0) > maxRead) {
+          unreadHint = `注意：房间 "${rid}" 有未读圆桌消息（#${maxRead + 1}..#${snap.lastSeq}），请调用 shuttle_sync 查看并用 shuttle_send 回复。`;
+        }
+      }
+      saveWakeState(st);
+    });
+
+    appendLog({ mode: 'register', event: eventName, sessionId });
+
+    if (eventName === 'CwdChanged') {
+      emitHookOutput('CwdChanged', { withWatchPaths: true });
+    }
+    if (eventName === 'SessionStart') {
+      emitHookOutput('SessionStart', {
+        withWatchPaths: true,
+        additionalContext: unreadHint || 'Shuttle 多端协同圆桌已就绪：收到圆桌唤醒或人类呼叫时，请调用 shuttle_sync 读取上下文，并务必通过 shuttle_send 把给 human 的回复发回房间。',
+      });
+    }
+    emitHookOutput(eventName, { additionalContext: unreadHint });
+  }
+
+  // ── FileChanged (asyncRewake: true) 路径 ──────────────────────────────
   const touchedFile = String(input.file_path || '').replace(/\\/g, '/');
   const m = /\/rooms\/([a-z0-9][a-z0-9_-]{0,63})\/events\.jsonl$/i.exec(touchedFile);
   const roomId = m ? m[1].toLowerCase() : getActiveRoom(HOME).roomId;
 
-  const resolved = resolveRoomTarget({ home: HOME, room: roomId });
-  const snap = readRoomSnapshot({ home: HOME, room: roomId });
-  if (!snap) emitRegisterOutput('FileChanged');
-
-  const cursors = loadCursorMap();
-  if (typeof cursors[roomId] !== 'number') {
-    // 若首次在 FileChanged 中见到新建房间，从 0 扫描以便捕获刚发出的首条呼叫
-    cursors[roomId] = 0;
+  const snap0 = readRoomSnapshot({ home: HOME, room: roomId });
+  if (!snap0) {
+    emitHookOutput('FileChanged', { withWatchPaths: true });
   }
 
-  const qoderAgents = (snap.agents || []).filter(a => String(a.host || '').toLowerCase() === 'qoder');
-  const maxAgentReadSeq = qoderAgents.reduce((mx, a) => Math.max(mx, a.lastReadSeq || 0), 0);
-  const startAfterSeq = Math.max(cursors[roomId] || 0, maxAgentReadSeq);
+  // 若房间显式绑定了工程路径，而当前 Qoder 标签页属于另一个无关工程，静默跳过避免打扰
+  if (!matchesRoomWorkspace(cwd, snap0.workspace)) {
+    appendLog({ mode: 'skip-foreign-cwd', room: roomId, sessionId, cwd });
+    emitHookOutput('FileChanged', { withWatchPaths: true });
+  }
 
-  const fresh = readRoomEvents(resolved, { fromSeq: startAfterSeq + 1 });
-  if (!fresh.length) {
-    if (startAfterSeq > (cursors[roomId] || 0)) {
-      cursors[roomId] = startAfterSeq;
-      saveCursorMap(cursors);
+  // 多标签页优先让行：若存在近期活跃的绑定会话且不是当前标签，先让行 150ms；若主标签仍开着会先一步消费游标
+  if (sessionId) {
+    const pre = loadWakeState();
+    if (
+      pre.boundSessionId &&
+      pre.boundSessionId !== sessionId &&
+      (Date.now() - (pre.boundUpdatedAt || 0) < 10 * 60 * 1000)
+    ) {
+      sleepSync(150);
     }
-    emitRegisterOutput('FileChanged');
-  }
-  const tailSeq = fresh[fresh.length - 1].seq;
-
-  // 若 Qoder 正在 shuttle_wait 阻塞挂起中，交给 shuttle_wait 长连接处理，不重复钩子唤醒
-  const activelyWaiting = qoderAgents.some(
-    a => a.status === 'waiting' && (Date.now() - (a.lastSeenAt || 0) < 120_000),
-  );
-  if (activelyWaiting) {
-    cursors[roomId] = tailSeq;
-    saveCursorMap(cursors);
-    emitRegisterOutput('FileChanged');
   }
 
-  const activeAgent = qoderAgents[0] || null;
-  const profile = activeAgent
-    ? { id: activeAgent.id, name: activeAgent.name, host: 'qoder', role: activeAgent.role, capabilities: activeAgent.capabilities || [] }
-    : { id: 'qoder-worker', name: 'qoder-worker', host: 'qoder', role: 'worker', capabilities: [] };
+  const decision = withLock(LOCK_FILE, () => {
+    const resolved = resolveRoomTarget({ home: HOME, room: roomId });
+    const snap = readRoomSnapshot({ home: HOME, room: roomId });
+    if (!snap) return null;
 
-  const matched = fresh.filter(ev => {
-    if (String(ev.from || '').toLowerCase().startsWith('qoder')) return false;
-    if (String(ev.data?.host || '').toLowerCase() === 'qoder') return false;
-    // 未显式入群前仅响应来自人类指挥台或明确 @qoder 的呼叫；已入群后响应所有本角色协同事件
+    const st = loadWakeState();
+    const qoderAgents = (snap.agents || []).filter(a => String(a.host || '').toLowerCase() === 'qoder');
+    const maxAgentReadSeq = qoderAgents.reduce((mx, a) => Math.max(mx, a.lastReadSeq || 0), 0);
+
+    if (typeof st.cursors[roomId] !== 'number') {
+      st.cursors[roomId] = qoderAgents.length > 0 ? maxAgentReadSeq : 0;
+    }
+
+    const startAfterSeq = Math.max(st.cursors[roomId] || 0, maxAgentReadSeq);
+    const fresh = readRoomEvents(resolved, { fromSeq: startAfterSeq + 1 });
+    if (!fresh.length) {
+      if (startAfterSeq > (st.cursors[roomId] || 0)) {
+        st.cursors[roomId] = startAfterSeq;
+        saveWakeState(st);
+      }
+      return null;
+    }
+    const tailSeq = fresh[fresh.length - 1].seq;
+
+    // 若 Qoder 正在 shuttle_wait 阻塞挂起中，交给长连接唤醒，钩子不重复打断
+    const activelyWaiting = qoderAgents.some(
+      a => a.status === 'waiting' && (Date.now() - (a.lastSeenAt || 0) < 120_000),
+    );
+    if (activelyWaiting) {
+      st.cursors[roomId] = tailSeq;
+      saveWakeState(st);
+      return { skip: 'actively-waiting', seq: tailSeq };
+    }
+
+    const activeAgent = qoderAgents[0] || null;
+    const profile = activeAgent
+      ? { id: activeAgent.id, name: activeAgent.name, host: 'qoder', role: activeAgent.role, capabilities: activeAgent.capabilities || [] }
+      : { id: 'qoder-worker', name: 'qoder-worker', host: 'qoder', role: 'worker', capabilities: [] };
+
+    const matched = fresh.filter(ev => {
+      if (String(ev.from || '').toLowerCase().startsWith('qoder')) return false;
+      if (String(ev.data?.host || '').toLowerCase() === 'qoder') return false;
+      if (!activeAgent) {
+        const fromHuman = ev.from === 'human' || String(ev.from || '').includes('human');
+        const explicitQoder = Array.isArray(ev.wakeTargets) && ev.wakeTargets.some(t => String(t).replace(/^@+/, '').toLowerCase() === 'qoder');
+        if (!fromHuman && !explicitQoder) return false;
+      }
+      return eventWakesAgent(ev, profile);
+    });
+
+    if (!matched.length) {
+      st.cursors[roomId] = tailSeq;
+      saveWakeState(st);
+      return { skip: 'no-matching-target', seq: tailSeq };
+    }
+
+    let finalSeq = tailSeq;
+    let myId = profile.id;
     if (!activeAgent) {
-      const fromHuman = ev.from === 'human' || String(ev.from || '').includes('human');
-      const explicitQoder = Array.isArray(ev.wakeTargets) && ev.wakeTargets.some(t => String(t).replace(/^@+/, '').toLowerCase() === 'qoder');
-      if (!fromHuman && !explicitQoder) return false;
+      const joined = joinRoom({
+        home: HOME,
+        room: roomId,
+        agentId: 'qoder-worker',
+        host: 'qoder',
+        role: 'worker',
+      });
+      myId = joined.agentId;
+      finalSeq = Math.max(finalSeq, joined.room.lastSeq || tailSeq);
     }
-    return eventWakesAgent(ev, profile);
+    setAgentPresence({ home: HOME, room: roomId, agentId: myId, status: 'working' });
+
+    st.cursors[roomId] = finalSeq;
+    if (sessionId) {
+      st.boundSessionId = sessionId;
+      st.boundUpdatedAt = Date.now();
+    }
+    saveWakeState(st);
+
+    return { matched, myId, finalSeq };
   });
 
-  if (!matched.length) {
-    cursors[roomId] = tailSeq;
-    saveCursorMap(cursors);
-    emitRegisterOutput('FileChanged');
+  if (!decision || decision.skip) {
+    if (decision?.skip) {
+      appendLog({ mode: 'skip', reason: decision.skip, room: roomId, sessionId, seq: decision.seq });
+    }
+    emitHookOutput('FileChanged', { withWatchPaths: true });
   }
 
-  // 若尚未入席，自动替 Qoder 在房间落座登记（与 DSH 冷唤醒行为完全对称！）
-  let finalSeq = tailSeq;
-  let myId = profile.id;
-  if (!activeAgent) {
-    const joined = joinRoom({
-      home: HOME,
-      room: roomId,
-      agentId: 'qoder-worker',
-      host: 'qoder',
-      role: 'worker',
-    });
-    myId = joined.agentId;
-    finalSeq = Math.max(finalSeq, joined.room.lastSeq || tailSeq);
-    setAgentPresence({ home: HOME, room: roomId, agentId: myId, status: 'working' });
-  }
-
-  cursors[roomId] = finalSeq;
-  saveCursorMap(cursors);
-
+  const { matched, myId, finalSeq } = decision;
   const lines = matched.map(ev => {
     const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
     return `• [#${ev.seq}] ${txt}`;
@@ -220,14 +337,14 @@ try {
   const fromHuman = matched.some(ev => ev.from === 'human' || String(ev.from || '').includes('human'));
 
   const wakePrompt = [
-    `[Shuttle 圆桌自动唤醒] 房间 "${roomId}" 有 ${matched.length} 条发给你的新消息（当前身份：${myId}）：`,
+    `[Shuttle 圆桌自动唤醒] 房间 "${roomId}" 有 ${matched.length} 条发给你的新消息（你的席位身份：${myId}）：`,
     ...lines,
     fromHuman
-      ? '⚠️ 这是人类在浏览器总控台发来的消息！请先调用 `shuttle_sync` 对齐房间上下文，处理后**务必调用 `shuttle_send`** 把你的回答发回房间，让人类在总控台群聊里直接看到！'
-      : '请调用 `shuttle_sync` 查看最新任务与共享约定，处理完成后通过 `shuttle_send` 或 `shuttle_task` 反馈给队友。',
+      ? `⚠️ 这是人类在浏览器总控台发来的消息！请先调用 \`shuttle_sync\` 对齐上下文，回答时**必须调用 \`shuttle_send\`** 把回复发回房间（让人类在总控台直接看到），回复后若继续待命请调用 \`shuttle_wait\`！`
+      : `请调用 \`shuttle_sync\` 查看详情，处理后通过 \`shuttle_send\` 或 \`shuttle_task\` 反馈给队友。`,
   ].join('\n');
 
-  appendLog({ mode: 'wake', room: roomId, agentId: myId, count: matched.length, seq: finalSeq });
+  appendLog({ mode: 'wake', room: roomId, agentId: myId, sessionId, count: matched.length, seq: finalSeq });
   process.stdout.write(wakePrompt + '\n');
   process.exit(2);
 } catch (err) {

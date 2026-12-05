@@ -486,7 +486,7 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
       }
       case 'shuttle_send': {
         const tOpts = targetOpts(args);
-        return postMessage({
+        const sent = postMessage({
           ...tOpts,
           from: ensureIdentity(),
           to: args.to,
@@ -495,10 +495,14 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           files: args.files,
           taskId: args.taskId,
         });
+        return {
+          ...sent,
+          keepAliveHint: '消息已送入房间！注意：MCP 客户端一旦直接结束回合就会断开实时监听；只要人类尚未让你下线，请在本回合末尾立即调用 shuttle_wait 继续待命收信。',
+        };
       }
       case 'shuttle_wait': {
         const tOpts = targetOpts(args);
-        const defaultSec = 90;
+        const defaultSec = 180;
         const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : defaultSec;
         const timeoutMs = Math.max(200, Math.min(300_000, sec * 1000));
         return waitForWake({

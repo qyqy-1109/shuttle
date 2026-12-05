@@ -82,7 +82,25 @@ test('Qoder wake-hook: --register mounts watchPaths (exit 0), FileChanged cold-j
     });
     assert.equal(selfCheck.status, 0);
 
-    // 4. 若 Qoder 正在 shuttle_wait 阻塞监听（status === 'waiting'），交给长连接处理，钩子不重复唤醒
+    // 4. Stop 防掉线守卫：当 qoder 刚发言（status === 'working'）却试图直接结束回合时，返回 decision=block 提醒挂起 shuttle_wait；stop_hook_active=true 时无条件放行
+    setAgentPresence({ home, room: 'main', agentId: 'qoder-worker', status: 'working' });
+    const stopBlock = runHook({
+      home,
+      stdinObj: { hook_event_name: 'Stop', stop_hook_active: false },
+    });
+    assert.equal(stopBlock.status, 0);
+    const stopJson = JSON.parse(stopBlock.stdout.trim());
+    assert.equal(stopJson.decision, 'block');
+    assert.match(stopJson.reason, /shuttle_wait/);
+
+    const stopPass = runHook({
+      home,
+      stdinObj: { hook_event_name: 'Stop', stop_hook_active: true },
+    });
+    assert.equal(stopPass.status, 0);
+    assert.equal(stopPass.stdout.trim(), '');
+
+    // 5. 若 Qoder 正在 shuttle_wait 阻塞监听（status === 'waiting'），交给长连接处理，钩子不重复唤醒
     setAgentPresence({ home, room: 'main', agentId: 'qoder-worker', status: 'waiting' });
     postMessage({
       home,

@@ -103,7 +103,9 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     const ovAfterConnect = await (await fetch(`${srv.baseUrl}/api/overview`)).json();
     assert.ok(ovAfterConnect.hosts.every(h => h.connected === true), 'All 5 hosts must be detected as connected');
     assert.ok(fs.existsSync(path.join(userHome, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0', 'skills', 'shuttle', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(userHome, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0', 'hooks', 'hooks.json')));
+    const qoderUserSettings = JSON.parse(fs.readFileSync(path.join(userHome, '.qoder-cn', 'settings.json'), 'utf8'));
+    assert.ok(Array.isArray(qoderUserSettings.hooks?.FileChanged));
+    assert.ok(Array.isArray(qoderUserSettings.hooks?.Stop));
 
     // 4. 新建独立项目房间并自动切换焦点，新上线的不传 room 的 Agent 自动进入该焦点房间
     const initRes = await (await fetch(`${srv.baseUrl}/api/room/init`, {
