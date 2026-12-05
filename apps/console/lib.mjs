@@ -1,323 +1,549 @@
-// 控制台的纯逻辑（可单测，零宿主依赖）：待批队列推导 + decide 请求校验 + config ops 重放。
-// 红线：控制台只读总线；写入仅 approve/reject（decision 通道、人类卡签名）。
-// config：管理动作走消息（-decision 里的 propose+ops），人类 approve 后由重放者幂等落卡片/通道。
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { readMessages, loadCards, listChannels, saveCard } from '../../src/index.js';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_MAIN_ROOM,
+  validateRoomId,
+  defaultShuttleHome,
+  getActiveRoom,
+  setActiveRoom,
+  listRoomSummaries,
+  readRoomSnapshot,
+  readRoomEvents,
+  updateContext,
+  mutateTask,
+  archiveRoomRound,
+  removeRoomAgent,
+  manageClaim,
+  postMessage,
+  generateSetupGuide,
+  ValidationError,
+} from '../../src/index.js';
 
-export function isDecisionChannel(ch) {
-  return typeof ch === 'string' && ch.endsWith('-decision');
-}
+export const MAX_REQUEST_BYTES = 64 * 1024;
 
-// 待批 = decision 通道里还没被 approve/reject 回应（re 指向）的 propose
-export function pendingDecisions(messages) {
-  const resolved = new Set();
-  for (const m of messages) {
-    if ((m.act === 'approve' || m.act === 'reject') && m.re) resolved.add(m.re);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(here, '..', '..');
+const DEFAULT_MCP_SCRIPT = path.join(REPO_ROOT, 'bin', 'shuttle-mcp.mjs');
+const DEFAULT_DSH_PLUGIN = path.join(REPO_ROOT, 'adapters', 'dsh', 'plugin', 'shuttle-hub', 'index.js');
+
+export function verifyConsoleRequest(headers = {}, allowedPort) {
+  const uiHeader = headers['x-shuttle-ui'];
+  if (uiHeader !== '1') {
+    return 'Missing required X-Shuttle-UI: 1 header (CSRF protection)';
   }
-  return messages.filter(m => m.act === 'propose' && !resolved.has(m.id));
-}
-
-// 返回 null 表示可发；否则返回拒绝原因（写给界面/调用方看）
-export function checkDecide(root, body, human) {
-  if (!body || typeof body !== 'object') return '请求体无效';
-  const { channel, re, decision } = body;
-  if (!isDecisionChannel(channel)) return 'approve/reject 只允许在 *-decision 通道';
-  if (decision !== 'approve' && decision !== 'reject') return 'decision 只能是 approve|reject';
-  if (typeof re !== 'string' || !re) return '缺少 re（被回应的 propose id）';
-  let messages;
-  try { messages = readMessages(root, channel); } catch (e) { return String(e && e.message || e); }
-  const target = messages.find(m => m.id === re);
-  if (!target) return 're 指向的消息不在通道里';
-  if (target.act !== 'propose') return 're 指向的不是 propose';
-  if (messages.some(m => (m.act === 'approve' || m.act === 'reject') && m.re === re)) return '该 propose 已被回应过';
-  const cards = loadCards(root);
-  if (!cards[human] || cards[human].kind !== 'human') return `人类卡 ${human}（kind: human）不存在于 cards/，批准会变成 invalid 噪声`;
-  return null;
-}
-
-/* ── config ops（管理动作走消息）────────────────────────────────
- * 提案：-decision 通道里 act=propose、payload.ops=[...] + acceptance。
- * 生效：同 propose 之后存在 approve(re→propose id)。
- * 重放：从流头把所有「已批准的 config propose」按 seq 顺序应用——幂等，重复应用结果相同。
- * ops v0：
- *   {kind:'create-channel', name, members:[cardIds], via}   via=申请人已参与的通道（必填，仅记录来源）
- *   {kind:'join',  channel, card}
- *   {kind:'leave', channel, card}
- */
-const CHAN_RE = /^[a-z0-9_-]+$/;
-
-// applicant = 提案人身份 id（console 场景是 yu@local）；检查他是否是目标通道成员（DSH seq 211 §1）
-export function checkConfigPropose(root, body, applicant) {
-  if (!body || typeof body !== 'object') return '请求体无效';
-  const { channel, ops } = body;
-  if (!isDecisionChannel(channel)) return 'config 提案只允许发进 *-decision 通道';
-  if (!Array.isArray(ops) || ops.length === 0) return 'ops 必须是非空数组';
-  const cards = loadCards(root);
-  const me = applicant && cards[applicant];
-  if (!me) return `申请人 ${applicant || '(空)'} 没有卡片，无法证明成员身份`;
-  const myChannels = new Set(me.channels || []);
-  const chans = new Set(listChannels(root));
-  for (const op of ops) {
-    if (!op || typeof op !== 'object') return 'op 形状无效';
-    if (op.kind === 'create-channel') {
-      if (typeof op.name !== 'string' || !CHAN_RE.test(op.name)) return '通道名只允许 [a-z0-9_-]';
-      if (typeof op.via !== 'string' || !chans.has(op.via)) return 'via 必须是已存在的通道（申请人已参与）';
-      if (!myChannels.has(op.via)) return `申请人不是 via(${op.via}) 的成员，不能借它发提案`;
-      if (!Array.isArray(op.members)) return 'members 必须是数组';
-      for (const id of op.members) if (!cards[id]) return `成员卡不存在：${id}`;
-      // workdir（2026-11-24）：把「这条通道属于哪个工作区」写成物理绑定 <workdir>/.shuttle-channel，
-      // 而不是靠人去每个仓库根手写一个文件。校验三件事：绝对路径、目录存在、没被别的通道占用。
-      if (op.workdir !== undefined) {
-        if (typeof op.workdir !== 'string' || !path.isAbsolute(op.workdir)) return `workdir 必须是绝对路径：${op.workdir}`;
-        let st;
-        try { st = fs.statSync(op.workdir); } catch { return `workdir 不存在：${op.workdir}`; }
-        if (!st.isDirectory()) return `workdir 不是目录：${op.workdir}`;
-        try {
-          const cur = fs.readFileSync(path.join(op.workdir, '.shuttle-channel'), 'utf8').trim();
-          if (cur && cur !== op.name) return `workdir ${op.workdir} 已绑定到通道 ${cur}，要换管线得先改那边的绑定`;
-        } catch { /* 没绑过：可以绑 */ }
-      }
-    } else if (op.kind === 'join' || op.kind === 'leave') {
-      if (typeof op.channel !== 'string' || !CHAN_RE.test(op.channel)) return 'channel 名无效';
-      if (!cards[op.card]) return `卡片不存在：${op.card}`;
-      if (!myChannels.has(op.channel)) return `申请人不是 ${op.channel} 的成员，不能改它的成员表`;
-    } else {
-      return `未知 op：${op.kind}`;
-    }
+  const ct = String(headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('application/json')) {
+    return 'Content-Type must be application/json';
   }
-  return null;
-}
-
-export function deriveConfig(root) {
-  const cards = loadCards(root);
-  const membership = {};
-  for (const id of Object.keys(cards)) membership[id] = new Set(cards[id].channels || []);
-  const channelSet = new Set(listChannels(root));
-  const proposals = [];
-  for (const ch of Array.from(channelSet)) {
-    if (!ch.endsWith('-decision')) continue;
-    let msgs;
-    try { msgs = readMessages(root, ch); } catch { continue; }
-    const approved = new Set(msgs.filter(m => m.act === 'approve' && m.re).map(m => m.re));
-    for (const m of msgs) {
-      if (m.act !== 'propose' || !m.payload || !Array.isArray(m.payload.ops)) continue;
-      if (!approved.has(m.id)) continue;
-      proposals.push({ seq: m.seq, channel: ch, ops: m.payload.ops });
-    }
-  }
-  proposals.sort((a, b) => a.seq - b.seq);
-  let appliedOps = 0;
-  // 通道 → 工作区绑定（create-channel 的 workdir）。第一条生效，后来的同通道不同 workdir 记冲突不覆盖。
-  const bindings = new Map();
-  const bindingConflicts = [];
-  for (const p of proposals) {
-    for (const op of p.ops) {
-      if (!op || typeof op !== 'object') continue;
-      if (op.kind === 'create-channel') {
-        if (typeof op.name !== 'string' || !CHAN_RE.test(op.name)) continue;
-        channelSet.add(op.name);
-        // 决策通道是命名约定（<name>-decision），建主通道时自动配对空决策通道
-        // （DSH seq 227：loom-p1「+ 自动带 loom-p1-decision」是提案前提）
-        channelSet.add(op.name + '-decision');
-        appliedOps++;
-        for (const id of op.members || []) if (membership[id]) membership[id].add(op.name);
-        if (typeof op.workdir === 'string' && op.workdir) {
-          if (!bindings.has(op.name)) bindings.set(op.name, op.workdir);
-          else if (bindings.get(op.name) !== op.workdir) {
-            bindingConflicts.push({ channel: op.name, kept: bindings.get(op.name), ignored: op.workdir });
-          }
-        }
-      } else if (op.kind === 'join' || op.kind === 'leave') {
-        if (typeof op.channel !== 'string' || !membership[op.card]) continue;
-        if (op.kind === 'join') membership[op.card].add(op.channel);
-        else membership[op.card].delete(op.channel);
-        appliedOps++;
-      }
-    }
-  }
-  return { cards, membership, channelSet, appliedOps, bindings, bindingConflicts };
-}
-
-// 把派生结果落地（幂等）：缺的通道建空文件；成员变化的卡片写回并 cardVersion+1；
-// 有 workdir 的通道写 <workdir>/.shuttle-channel（只写不覆盖别人的绑定）。
-export function applyConfig(root) {
-  const { cards, membership, channelSet, bindings, bindingConflicts } = deriveConfig(root);
-  const createdChannels = [];
-  for (const name of Array.from(channelSet)) {
-    const f = path.join(root, 'channels', name + '.jsonl');
-    if (!fs.existsSync(f)) {
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, '');
-      createdChannels.push(name);
-    }
-  }
-
-  // 工作区绑定：目标目录可能不在本仓库里，所以每一步都要能被单独拒绝并说清原因，绝不覆盖别人的绑定。
-  const boundWorkspaces = [];
-  const bindingSkipped = [];
-  for (const [name, workdir] of bindings) {
-    const file = path.join(workdir, '.shuttle-channel');
-    const want = name + '\n';
+  const origin = headers.origin;
+  if (origin) {
+    let parsed;
     try {
-      if (!fs.statSync(workdir).isDirectory()) { bindingSkipped.push({ channel: name, workdir, reason: 'not-a-directory' }); continue; }
-      let cur = null;
-      try { cur = fs.readFileSync(file, 'utf8'); } catch { /* 还没绑过 */ }
-      if (cur === want) continue;                                  // 已绑对：幂等
-      if (cur && cur.trim() && cur.trim() !== name) {
-        bindingSkipped.push({ channel: name, workdir, reason: 'bound-to-other', boundTo: cur.trim() });
-        continue;
-      }
-      const tmp = file + '.tmp-' + process.pid;
-      fs.writeFileSync(tmp, want, 'utf8');
-      fs.renameSync(tmp, file);                                    // 同目录 rename：读者看不到半截
-      boundWorkspaces.push({ channel: name, workdir });
-    } catch (e) {
-      bindingSkipped.push({ channel: name, workdir, reason: String((e && e.message) || e) });
-    }
-  }
-
-  const changedCards = [];
-  for (const [id, set] of Object.entries(membership)) {
-    const cur = cards[id];
-    if (!cur) continue;
-    const next = Array.from(set);
-    const prev = cur.channels || [];
-    if (JSON.stringify(next) !== JSON.stringify(prev)) {
-      saveCard(root, { ...cur, channels: next, cardVersion: (cur.cardVersion || 1) + 1 });
-      changedCards.push(id);
-    }
-  }
-  return { createdChannels, changedCards, boundWorkspaces, bindingSkipped, bindingConflicts };
-}
-
-/* ── 工作区绑定视图（2026-12-01）──────────────────────────────────
- * 为什么要有它：绑定只在「新建通道」的对话框里填一次，填完界面上就再也不出现。
- * 于是「这个工作区的议题发到哪条通道」这件决定项目走向的事，界面上是隐形的——
- * 它只能靠人去某个仓库根 `cat .shuttle-channel` 才知道。这是可见性缺口，不是数据缺口。
- *
- * 两件事必须分开显示，别混：
- *   声明（declared）= 已批准的 config op 里写的 workdir —— 可重放、可审计，真相在 decision 通道；
- *   落地（actual）  = 那个目录里 `.shuttle-channel` 现在的值 —— 物理事实，可能被手改、可能压根没落地。
- * 两者不一致就是「说了但没做到」，这正是今天那串「看起来通了」的同一族，必须显示出来。
- * 只读：本函数不写任何文件，也不创建目录（applyConfig 才写，且仍只在 config 闸之后）。
- */
-export function bindingReport(root) {
-  const { bindings, bindingConflicts } = deriveConfig(root);
-  const rows = [];
-  for (const [channel, workdir] of bindings) {
-    const row = { channel, workdir, actual: null, status: 'unknown', reason: null };
-    try {
-      if (!fs.statSync(workdir).isDirectory()) {
-        row.status = 'not-a-directory';
-        row.reason = '声明里的路径不是目录';
-      } else {
-        try {
-          row.actual = (fs.readFileSync(path.join(workdir, '.shuttle-channel'), 'utf8') || '').trim() || null;
-        } catch { row.actual = null; }
-        if (row.actual === channel) row.status = 'bound';
-        else if (row.actual) {
-          row.status = 'bound-to-other';
-          row.reason = `目录里写的是「${row.actual}」——声明与落地不一致`;
-        } else {
-          row.status = 'not-applied';
-          row.reason = '目录里没有 .shuttle-channel：重放没落地，或被人删了';
-        }
-      }
+      parsed = new URL(origin);
     } catch {
-      row.status = 'missing-dir';
-      row.reason = '声明里的路径不存在';
+      return 'Invalid Origin header';
     }
-    rows.push(row);
-  }
-
-  // 反向：卡片声明的工作区里，有没有人绑了一条没有任何 config op 声明过的通道。
-  // 这类绑定是纯手写的，ops 历史里查不到——不显示出来，换台机器就丢了。
-  const declared = new Set(bindings.keys());
-  const orphans = [];
-  const seen = new Set();
-  for (const card of Object.values(loadCards(root))) {
-    for (const w of card.workspaces || []) {
-      if (typeof w !== 'string' || !w || seen.has(w)) continue;
-      seen.add(w);
-      let local = null;
-      try { local = (fs.readFileSync(path.join(w, '.shuttle-channel'), 'utf8') || '').trim() || null; } catch { /* 读不到就是没绑 */ }
-      if (local && !declared.has(local)) {
-        orphans.push({ workdir: w, channel: local, reason: '这条绑定没有对应的已批准 config op（手写的，或早于 ops 机制）' });
-      }
+    const validHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+    const validPort = !allowedPort || Number(parsed.port) === Number(allowedPort);
+    if (!validHost || !validPort) {
+      return `Cross-origin request blocked: ${origin}`;
     }
   }
-  return { rows, conflicts: bindingConflicts, orphans };
+  return null;
 }
 
-/* ── 适配器派生状态（2026-12-01，契约 decision seq 11 批过）─────────────
- * 读 `bus/adapters/<id>.json`：各宿主自己的运行时状态（哪个工作区、绑哪条通道、最近一次唤醒）。
- * 它不是账本、不进哈希链、可整目录删——丢了由适配器重写，所以这里一律「读不到就当没有」，不报错。
- *
- * 读端必须自己再验三件事（写端验过不算，因为文件是共享根里的普通 JSON，谁都能改）：
- *   ③ 含完整 sessionId → invalid（只允许 sessionFingerprint 那种 12 位指纹）
- *   ⑧ host 与身份卡的 host 不一致 → invalid（否则 A 宿主的文件可以冒充 B）
- *   ⑦ 新鲜度：updatedAt 超过 10 分钟标 stale、超过 24 小时标 dead——它是「钩子最后被调用的时刻」，
- *      安静越久越可能是「当前没有活宿主」，把一条三天前的 lastWake 当现状读，又是「看起来通了」那一族。
- */
-const FRESH_MS = 10 * 60 * 1000;
-const DEAD_MS = 24 * 3600 * 1000;
-// 完整会话 id 的形状：带 session- 前缀的（DSH）和不带前缀的裸 UUID（Qoder 那种）都要抓。
-// 只看 12 位指纹（如 7bf84ee86e67）不会命中——它没有连字符，不够 UUID 形状。
-// 口径是「误报优于漏报」：宁可把某个恰好长成 UUID 的值标成 invalid，也不能漏掉一个真会话 id。
-const FULL_SESSION_RE = /(?:session[-=])?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-export function adapterStates(root, now = Date.now()) {
-  const dir = path.join(root, 'adapters');
-  let files;
+function backupFileIfExists(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  const bak = `${filePath}.bak-shuttle`;
   try {
-    files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
-  } catch {
-    return { dir, exists: false, items: [] };   // 目录还没建（没有宿主写过）不是错误
+    fs.copyFileSync(filePath, bak);
+  } catch { /* ignore */ }
+  return bak;
+}
+
+// ── 本机五大工具接入状态自动体检与网页一键接入 ────────────────────────
+
+export function detectLocalHosts({
+  userHome = os.homedir(),
+  shuttleHome = defaultShuttleHome(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
+} = {}) {
+  const u = path.resolve(userHome);
+  const dshPatch = path.join(u, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml');
+  const qoderSettings = path.join(u, '.qoder-cn', 'settings.json');
+  const qoderMcp = path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0', '.mcp.json');
+  const claudeJson = path.join(u, '.claude.json');
+  const codexToml = path.join(u, '.codex', 'config.toml');
+  const agyJson = path.join(u, '.gemini', 'antigravity', 'mcp_config.json');
+
+  const safeRead = (p) => {
+    try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''; } catch { return ''; }
+  };
+
+  const dshInstalled = fs.existsSync(path.join(u, '.dsh'));
+  const dshConnected = safeRead(dshPatch).includes('shuttle-hub');
+
+  const qoderInstalled = fs.existsSync(path.join(u, '.qoder-cn'));
+  let qoderConnected = false;
+  try {
+    const qs = JSON.parse(safeRead(qoderSettings) || '{}');
+    qoderConnected = Boolean(qs?.enabledPlugins?.['shuttle@local']) && fs.existsSync(qoderMcp);
+  } catch { qoderConnected = false; }
+
+  const claudeInstalled = fs.existsSync(claudeJson) || fs.existsSync(path.join(u, '.claude'));
+  let claudeConnected = false;
+  try {
+    const cj = JSON.parse(safeRead(claudeJson) || '{}');
+    claudeConnected = Boolean(cj?.mcpServers?.shuttle);
+  } catch { claudeConnected = false; }
+
+  const codexInstalled = fs.existsSync(path.join(u, '.codex'));
+  const codexConnected = safeRead(codexToml).includes('[mcp_servers.shuttle]');
+
+  const agyInstalled = fs.existsSync(path.join(u, '.gemini', 'antigravity'));
+  let agyConnected = false;
+  try {
+    const aj = JSON.parse(safeRead(agyJson) || '{}');
+    agyConnected = Boolean(aj?.mcpServers?.shuttle);
+  } catch { agyConnected = false; }
+
+  return [
+    {
+      id: 'dsh',
+      name: 'DSH',
+      desc: '原生 7 工具 + 空闲自动唤醒',
+      installed: dshInstalled,
+      connected: dshConnected,
+      configPath: dshPatch.replace(/\\/g, '/'),
+      note: '改完重载或重启一次 DSH 生效',
+    },
+    {
+      id: 'qoder',
+      name: 'Qoder',
+      desc: 'shuttle@local 插件 + Skill',
+      installed: qoderInstalled,
+      connected: qoderConnected,
+      configPath: qoderSettings.replace(/\\/g, '/'),
+      note: '改完重启一次 Qoder 生效',
+    },
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      desc: '全局 ~/.claude.json MCP',
+      installed: claudeInstalled,
+      connected: claudeConnected,
+      configPath: claudeJson.replace(/\\/g, '/'),
+      note: '新开 claude 会话即生效',
+    },
+    {
+      id: 'codex',
+      name: 'Codex',
+      desc: '全局 ~/.codex/config.toml MCP',
+      installed: codexInstalled,
+      connected: codexConnected,
+      configPath: codexToml.replace(/\\/g, '/'),
+      note: '新开 codex 会话即生效',
+    },
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      desc: '全局 mcp_config.json MCP',
+      installed: agyInstalled,
+      connected: agyConnected,
+      configPath: agyJson.replace(/\\/g, '/'),
+      note: '刷新 MCP 列表或新开对话生效',
+    },
+  ];
+}
+
+export function connectLocalHost(hostId, {
+  userHome = os.homedir(),
+  shuttleHome = defaultShuttleHome(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
+  dshPluginPath = DEFAULT_DSH_PLUGIN,
+  nodePath = process.execPath,
+} = {}) {
+  const u = path.resolve(userHome);
+  const normNode = nodePath.replace(/\\/g, '/');
+  const normMcp = path.resolve(mcpScriptPath).replace(/\\/g, '/');
+  const normHome = path.resolve(shuttleHome).replace(/\\/g, '/');
+
+  if (hostId === 'claude') {
+    const file = path.join(u, '.claude.json');
+    backupFileIfExists(file);
+    let data = {};
+    try { if (fs.existsSync(file)) data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { data = {}; }
+    data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
+    data.mcpServers.shuttle = {
+      type: 'stdio',
+      command: normNode,
+      args: [normMcp],
+      env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'claude' },
+    };
+    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
   }
-  const cards = loadCards(root);
-  const items = [];
-  for (const file of files) {
-    const id = file.slice(0, -'.json'.length);
-    const item = { id, file, ok: true, problems: [], freshness: 'unknown', ageMs: null, state: null };
-    let raw;
-    try {
-      raw = fs.readFileSync(path.join(dir, file), 'utf8');
-    } catch (e) {
-      item.ok = false;
-      item.problems.push('读不到：' + ((e && e.message) || e));
-      items.push(item);
-      continue;
-    }
-    let st;
-    try {
-      st = JSON.parse(raw);
-    } catch {
-      item.ok = false;
-      item.problems.push('JSON 解析失败（半截写入？读端按「没有」处理，不覆盖上一个已知值）');
-      items.push(item);
-      continue;
-    }
-    if (FULL_SESSION_RE.test(raw)) {
-      item.ok = false;
-      item.problems.push('含完整 sessionId（契约禁字段：只允许 sessionFingerprint）');
-    }
-    const card = cards[id];
-    if (!card) {
-      item.ok = false;
-      item.problems.push(`找不到身份卡 cards/${id}.json`);
-    } else if (st && st.host !== undefined && card.host !== undefined && st.host !== card.host) {
-      item.ok = false;
-      item.problems.push(`host=${st.host} 与身份卡的 host=${card.host} 不一致`);
-    }
-    if (st && st.fingerprintAlgo !== undefined && st.fingerprintAlgo !== 'sha256:12') {
-      item.problems.push(`fingerprintAlgo=${st.fingerprintAlgo}（已知算法只有 sha256:12，按旧算法读，不判「换了会话」）`);
-    }
-    const at = st && typeof st.updatedAt === 'number' ? st.updatedAt : null;
-    item.ageMs = at === null ? null : Math.max(0, now - at);
-    item.freshness = item.ageMs === null ? 'unknown' : item.ageMs <= FRESH_MS ? 'live' : item.ageMs <= DEAD_MS ? 'stale' : 'dead';
-    item.state = st || null;
-    items.push(item);
+
+  if (hostId === 'antigravity') {
+    const file = path.join(u, '.gemini', 'antigravity', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    backupFileIfExists(file);
+    let data = {};
+    try { if (fs.existsSync(file)) data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { data = {}; }
+    data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
+    data.mcpServers.shuttle = {
+      command: normNode,
+      args: [normMcp],
+      env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'antigravity' },
+    };
+    fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
   }
-  return { dir, exists: true, items };
+
+  if (hostId === 'codex') {
+    const file = path.join(u, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    backupFileIfExists(file);
+    let raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (!raw.includes('[mcp_servers.shuttle]')) {
+      const block = [
+        '',
+        '[mcp_servers.shuttle]',
+        `command = "${normNode}"`,
+        `args = ["${normMcp}"]`,
+        `env = { SHUTTLE_HOME = "${normHome}", SHUTTLE_HOST = "codex" }`,
+        '',
+      ].join('\n');
+      raw = raw.replace(/\s*$/, '') + '\n' + block;
+      fs.writeFileSync(file, raw, 'utf8');
+    }
+    return { hostId, connected: true, configPath: file.replace(/\\/g, '/') };
+  }
+
+  if (hostId === 'qoder') {
+    const pluginDir = path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle', '2.0.0');
+    fs.mkdirSync(path.join(pluginDir, '.qoder-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'skills', 'shuttle'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, '.qoder-plugin', 'plugin.json'), JSON.stringify({
+      name: 'shuttle',
+      displayName: 'Shuttle · 多 Agent 协同中枢',
+      version: '2.0.0',
+      description: '多 Agent 共享工作台与互相唤醒中枢',
+      author: { name: 'Shuttle Hub' },
+    }, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'package.json'), JSON.stringify({
+      name: 'shuttle-qoder-plugin', version: '2.0.0', private: true, type: 'module',
+    }, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, '.mcp.json'), JSON.stringify({
+      mcpServers: {
+        shuttle: {
+          command: '${QODER_NODE_RUNTIME}',
+          args: [normMcp],
+          timeout: 300000,
+          env: { SHUTTLE_HOME: normHome, SHUTTLE_HOST: 'qoder' },
+        },
+      },
+    }, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'skills', 'shuttle', 'SKILL.md'), [
+      '---',
+      'name: shuttle',
+      'description: 多 Agent 协同工作台与实时唤醒习惯。当用户说「上线」「进协同」「去群里报到/待命」「跟 DSH/Claude/隔壁一起做」「你当后端/前端/审查/主控」等日常话语时自动启用，无需用户说出工具函数名。',
+      '---',
+      '',
+      '# Shuttle 多 Agent 自然协同规范',
+      '',
+      '1. **零术语自动上线**',
+      '   - 当用户让你参与多 Agent 协作、上线待命、担任某个角色（如 `lead`、`backend`、`frontend`、`reviewer`、`tester`）时，**直接调用 `shuttle_join`（不传 `room` 参数即自动进入人类当前的焦点主房间！）**。',
+      '   - 不要向用户索要房间 ID，也不要让用户输命令。',
+      '',
+      '2. **收到人类总控台（`human`）消息必须回传房间**',
+      '   - 凡是 `from === "human"` 的消息（例如人类在浏览器总控台群聊里打招呼、提问或派活），处理完后**必须调用 `shuttle_send`** 把你的回复发回房间，这样人类才能在总控台群聊界面直接看到你的回答！',
+      '',
+      '3. **在岗持续待命（切勿自行宣布下线！）**',
+      '   - 在协作进行期间，每当你发完消息、提交了 `submit_review`、或暂时没有可认领任务需要等队友/等人类指令时，**在回合末尾调用 `shuttle_wait`** 保持监听。',
+      '   - 当 `shuttle_wait` 返回 `woke: false, reason: "heartbeat"` 时，表示正常心跳（未超时故障）——只要协作还没彻底结束，**立刻再次调用 `shuttle_wait` 继续安静待命，严禁自作主张发“我下线了”并退出监听**！',
+      '',
+    ].join('\n'), 'utf8');
+
+    const instFile = path.join(u, '.qoder-cn', 'plugins', 'installed_plugins_v2.json');
+    fs.mkdirSync(path.dirname(instFile), { recursive: true });
+    backupFileIfExists(instFile);
+    let inst = { version: 2, plugins: {} };
+    try { if (fs.existsSync(instFile)) inst = JSON.parse(fs.readFileSync(instFile, 'utf8')); } catch {}
+    inst.plugins = inst.plugins || {};
+    inst.plugins['shuttle@local'] = [{
+      scope: 'user',
+      installPath: pluginDir,
+      version: '2.0.0',
+      installedAt: new Date().toISOString(),
+      appRowId: 'local:plugin:shuttle',
+      displayName: 'Shuttle · 多 Agent 协同中枢',
+    }];
+    fs.writeFileSync(instFile, JSON.stringify(inst, null, 2) + '\n', 'utf8');
+
+    const settingsFile = path.join(u, '.qoder-cn', 'settings.json');
+    backupFileIfExists(settingsFile);
+    let settings = {};
+    try { if (fs.existsSync(settingsFile)) settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch {}
+    settings.enabledPlugins = settings.enabledPlugins || {};
+    settings.enabledPlugins['shuttle@local'] = true;
+    fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+    return { hostId, connected: true, configPath: settingsFile.replace(/\\/g, '/') };
+  }
+
+  if (hostId === 'dsh') {
+    const patchFile = path.join(u, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml');
+    fs.mkdirSync(path.dirname(patchFile), { recursive: true });
+    backupFileIfExists(patchFile);
+    let raw = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : '';
+    if (!raw.includes('shuttle-hub')) {
+      const relPlugin = path.relative(path.dirname(patchFile), dshPluginPath).replace(/\\/g, '/');
+      const block = [
+        '',
+        '- insert:',
+        '    - id: shuttle-hub',
+        `      name: '${relPlugin}'`,
+        '      config:',
+        `        home: '${normHome}'`,
+        '',
+      ].join('\n');
+      raw = (!raw.trim() || raw.trim() === '[]') ? block.trimStart() : (raw.replace(/\s*$/, '') + '\n' + block);
+      fs.writeFileSync(patchFile, raw, 'utf8');
+    }
+    return { hostId, connected: true, configPath: patchFile.replace(/\\/g, '/') };
+  }
+
+  throw new ValidationError(`Unsupported hostId: ${hostId}`);
+}
+
+export function ensureMainRoomExists(home = defaultShuttleHome()) {
+  const snap = readRoomSnapshot({ home, room: DEFAULT_MAIN_ROOM });
+  if (!snap) {
+    updateContext({
+      home,
+      room: DEFAULT_MAIN_ROOM,
+      from: 'system',
+      projectName: '主协同室',
+      goal: '',
+    });
+  }
+  const active = getActiveRoom(home);
+  if (!readRoomSnapshot({ home, room: active.roomId })) {
+    setActiveRoom(home, { roomId: DEFAULT_MAIN_ROOM, projectName: '主协同室', workspace: null });
+  }
+}
+
+export function getConsoleOverview({
+  home = defaultShuttleHome(),
+  userHome = os.homedir(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
+  defaultWorkspace,
+} = {}) {
+  ensureMainRoomExists(home);
+  const active = getActiveRoom(home);
+  const rooms = listRoomSummaries(home);
+  const setup = generateSetupGuide({ mcpScriptPath, shuttleHome: home });
+  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath });
+  return {
+    home: path.resolve(home).replace(/\\/g, '/'),
+    activeRoomId: active.roomId,
+    defaultWorkspace: defaultWorkspace ? path.resolve(defaultWorkspace).replace(/\\/g, '/') : null,
+    rooms,
+    hosts,
+    setup,
+  };
+}
+
+export function getRoomDetail({ home = defaultShuttleHome(), room, limit = 150 } = {}) {
+  ensureMainRoomExists(home);
+  const targetRoom = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const snapshot = readRoomSnapshot({ home, room: targetRoom });
+  if (!snapshot) {
+    return { exists: false, room: null, events: [] };
+  }
+  const events = readRoomEvents({ home, room: snapshot.roomId }, { fromSeq: 1, limit: Number(limit) || 150 });
+  return {
+    exists: true,
+    room: snapshot,
+    events,
+  };
+}
+
+export function handleConsoleAction(action, body = {}, {
+  home = defaultShuttleHome(),
+  userHome = os.homedir(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
+  humanId = 'human',
+} = {}) {
+  if (!body || typeof body !== 'object') {
+    throw new ValidationError('Request body must be a JSON object');
+  }
+  const chosenRoom = body.room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const baseTarget = {
+    home,
+    room: chosenRoom,
+  };
+
+  if (action === 'focus-room') {
+    const roomId = validateRoomId(String(body.room || DEFAULT_MAIN_ROOM).trim().toLowerCase());
+    let snap = readRoomSnapshot({ home, room: roomId });
+    if (!snap) {
+      const created = updateContext({
+        home,
+        room: roomId,
+        from: humanId,
+        projectName: body.projectName || roomId,
+        targetWorkspace: body.workspace || null,
+        goal: typeof body.goal === 'string' ? body.goal : '',
+      });
+      snap = created.room;
+    }
+    const active = setActiveRoom(home, {
+      roomId: snap.roomId,
+      projectName: snap.projectName,
+      workspace: snap.workspace,
+    });
+    return { ok: true, active, room: snap };
+  }
+
+  if (action === 'delete-room') {
+    const roomId = validateRoomId(String(body.room || '').trim().toLowerCase());
+    if (roomId === DEFAULT_MAIN_ROOM) {
+      throw new ValidationError('默认主协同室（main）不能删除，可使用「开启新一轮」清空内容');
+    }
+    const dir = path.join(path.resolve(home), 'rooms', roomId);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const active = getActiveRoom(home);
+    if (active.roomId === roomId) {
+      setActiveRoom(home, { roomId: DEFAULT_MAIN_ROOM, projectName: '主协同室', workspace: null });
+    }
+    return { ok: true, deletedRoomId: roomId, activeRoomId: getActiveRoom(home).roomId };
+  }
+
+  if (action === 'init-room') {
+    const roomId = body.room
+      ? validateRoomId(String(body.room).trim().toLowerCase())
+      : DEFAULT_MAIN_ROOM;
+    const out = updateContext({
+      home,
+      room: roomId,
+      from: humanId,
+      projectName: body.projectName || undefined,
+      targetWorkspace: body.workspace !== undefined ? body.workspace : undefined,
+      goal: typeof body.goal === 'string' ? body.goal : '',
+      notify: body.goal ? ['*'] : [],
+    });
+    setActiveRoom(home, {
+      roomId: out.room.roomId,
+      projectName: out.room.projectName,
+      workspace: out.room.workspace,
+    });
+    return { ok: true, room: out.room, event: out.event };
+  }
+
+  if (action === 'context') {
+    const out = updateContext({
+      ...baseTarget,
+      from: humanId,
+      goal: body.goal,
+      projectName: body.projectName,
+      targetWorkspace: body.targetWorkspace,
+      key: body.key,
+      value: body.value,
+      deleteKey: body.deleteKey,
+      notify: body.notify,
+    });
+    if (body.targetWorkspace !== undefined || body.projectName) {
+      const curActive = getActiveRoom(home);
+      if (curActive.roomId === out.room.roomId) {
+        setActiveRoom(home, {
+          roomId: out.room.roomId,
+          projectName: out.room.projectName,
+          workspace: out.room.workspace,
+        });
+      }
+    }
+    return { ok: true, room: out.room, event: out.event };
+  }
+
+  if (action === 'task') {
+    const out = mutateTask({
+      ...baseTarget,
+      from: humanId,
+      action: body.action,
+      taskId: body.taskId,
+      title: body.title,
+      description: body.description,
+      role: body.role,
+      assignee: body.assignee,
+      reviewer: body.reviewer,
+      dependsOn: body.dependsOn,
+      paths: body.paths,
+      tasks: body.tasks,
+      result: body.result,
+      reviewNote: body.reviewNote,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'archive-round') {
+    const out = archiveRoomRound({
+      ...baseTarget,
+      from: humanId,
+      onlyDone: body.onlyDone !== false,
+      clearGoal: Boolean(body.clearGoal),
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'agent-remove') {
+    const out = removeRoomAgent({
+      ...baseTarget,
+      from: humanId,
+      targetAgentId: body.agentId,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'claim-release') {
+    const out = manageClaim({
+      ...baseTarget,
+      from: humanId,
+      action: 'release',
+      claimId: body.claimId,
+      paths: body.paths,
+      force: true,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'message') {
+    const out = postMessage({
+      ...baseTarget,
+      from: humanId,
+      to: body.to || ['*'],
+      kind: body.kind || 'handoff',
+      text: body.text,
+      files: body.files,
+      taskId: body.taskId,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'connect-host') {
+    const res = connectLocalHost(body.hostId, {
+      userHome,
+      shuttleHome: home,
+      mcpScriptPath,
+    });
+    return {
+      ok: true,
+      ...res,
+      hosts: detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }),
+    };
+  }
+
+  throw new ValidationError(`Unknown console action: ${action}`);
 }

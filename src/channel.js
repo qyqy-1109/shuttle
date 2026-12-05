@@ -3,10 +3,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { canonical, hashLine, GENESIS_HASH } from './canonical.js';
 import { withLock } from './lock.js';
-import { validateMessageShape } from './message.js';
+import { validateMessageShape, ValidationError } from './message.js';
 import { claimConflict } from './claims.js';
 
 export const MAX_LINE_BYTES = 64 * 1024;
+export const CHANNEL_NAME_RE = /^[a-z0-9_-]+$/;
 
 export class ClaimConflictError extends Error {
   constructor(conflict) {
@@ -25,6 +26,9 @@ export class LineTooLargeError extends Error {
 }
 
 export function channelPath(root, channel) {
+  if (typeof channel !== 'string' || !CHANNEL_NAME_RE.test(channel)) {
+    throw new ValidationError(`invalid channel name "${channel}": only [a-z0-9_-] allowed`);
+  }
   return path.join(root, 'channels', channel + '.jsonl');
 }
 

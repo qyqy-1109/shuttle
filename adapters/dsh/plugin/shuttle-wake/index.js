@@ -195,6 +195,15 @@ export function apply(ctx, config) {
       // id 必须唯一：收件箱按 id 去重，重用一个 id（包括 undefined）会抛
       // `message "undefined" is already pending`——实测踩到过
       id: 'shuttle-wake-' + randomUUID(),
+      // role 不能省：followup 收的是 UserMessage，正常由宿主的
+      // createUserMessage() 补上（{...input, role:'user'}）。这里手搓对象，
+      // 少了它 live 路径照跑（唤醒当时一切正常），但**落盘日志的校验器**
+      // 要求 user/message 的 data 是一条 role='user' 的消息
+      // （dsh assertMessageEventShape + MESSAGE_ROLE_BY_TYPE）。
+      // 后果不是少一次唤醒：整个会话重启后打不开——
+      //   stored session "…" failed validation: session event at seq N message must have role "user"
+      // 2026-12-01 实测：9b0abce5 里 27 条唤醒把 2501 事件的会话写死。
+      role: 'user',
       content: [{ type: 'text', text }],
       source: { kind: 'shuttle-wake' },
     })

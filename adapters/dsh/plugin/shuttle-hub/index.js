@@ -1,0 +1,561 @@
+/**
+ * Shuttle v2 — DSH 原生协同与双模唤醒插件（shuttle-hub）。
+ *
+ * 1. 通过 ctx.tools.register 原生挂载 7 个 shuttle_* 协同工具；
+ * 2. 通过可选 ctx.systemPrompt 注入简明自然语言口令提示（用户说“上线/进协同/去群里待命”即自动入驻，无需背工具名）；
+ * 3. 双模唤醒：
+ *    - 回合内 shuttle_wait：零轮询阻塞等待，支持 exec.signal 协作式取消；
+ *    - 回合结束空闲期（Cold Idle）：自动通过 fs.watch 监听当前入驻房间，队友或人类总控台发来消息即刻调用
+ *      Agent.followup({ id, role: 'user', ... }) 自动唤醒当前 DSH 会话！
+ */
+
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import {
+  MCP_TOOLS,
+  defaultShuttleHome,
+  getActiveRoom,
+  resolveRoomTarget,
+  joinRoom,
+  setAgentPresence,
+  syncRoom,
+  updateContext,
+  mutateTask,
+  manageClaim,
+  postMessage,
+  waitForWake,
+  readRoomEvents,
+  readRoomSnapshot,
+  eventWakesAgent,
+  ClaimConflictError,
+} from '../../../../src/index.js';
+import { workspaceOfSession } from '../../wake-target.mjs';
+
+export const name = 'shuttle-hub';
+export const inject = ['tools', 'agents'];
+
+const DEFAULTS = {
+  home: '',
+  dshHome: '',
+  debounceMs: 250,
+  minWakeIntervalMs: 3000,
+};
+
+const SYSTEM_POLICY = [
+  '【Shuttle 多 Agent 协同习惯】',
+  '1. 当用户说「上线」「进协同」「去群里报到/待命」「跟 Qoder/Claude/隔壁配合」「你当后端/前端/审阅/主控」等日常话语时，直接调用 `shuttle_join` 入驻当前焦点房间（不要传 `room` 参数，除非用户明确指定了房间号），无需让用户背工具名。',
+  '2. DSH 具备后台自动唤醒能力：入驻房间后即使本轮对话结束，队友或人类在总控台发消息也会自动把你唤醒。',
+  '3. **关键规矩**：凡是收到来自 `human`（人类总控台）的消息或向队友交接成果时，务必调用 `shuttle_send` 把你的回答发回房间，这样人类在浏览器总控台群聊里才能直接看到你的回复！',
+].join('\n');
+
+function maybeAutoStartConsole(shuttleHome) {
+  if (process.env.NODE_TEST_CONTEXT || process.env.SHUTTLE_NO_AUTO_CONSOLE === '1') return;
+  const port = Number(process.env.SHUTTLE_CONSOLE_PORT || 7317);
+  const probe = net.createConnection({ host: '127.0.0.1', port });
+  let settled = false;
+  const done = (alive) => {
+    if (settled) return;
+    settled = true;
+    try { probe.destroy(); } catch { /* ignore */ }
+    if (!alive) {
+      try {
+        const serverScript = fileURLToPath(new URL('../../../../apps/console/server.mjs', import.meta.url));
+        const child = spawn(process.execPath, [serverScript, '--home', shuttleHome, '--port', String(port)], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+      } catch { /* ignore */ }
+    }
+  };
+  probe.setTimeout(150);
+  probe.once('connect', () => done(true));
+  probe.once('error', () => done(false));
+  probe.once('timeout', () => done(false));
+}
+
+export function apply(ctx, config = {}) {
+  const cfg = { ...DEFAULTS, ...(config || {}) };
+  const shuttleHome = cfg.home ? path.resolve(cfg.home) : defaultShuttleHome();
+  const dshHomeDir = cfg.dshHome || process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['systemPrompt'], (child) => {
+      if (child.systemPrompt?.section) {
+        child.systemPrompt.section({ name: 'shuttle-hub:policy', order: 430, text: SYSTEM_POLICY });
+      }
+    });
+  }
+
+  const sessions = new Map();
+  let fallbackSession = null;
+
+  function sessionKeyOf(exec) {
+    return exec?.agent?.session?.id
+      || exec?.agent?.sessionId
+      || exec?.agent?.id
+      || null;
+  }
+
+  function findLiveAgent(sessionId) {
+    if (!sessionId || !ctx.agents?.list) return null;
+    let list = [];
+    try {
+      list = ctx.agents.list() || [];
+    } catch {
+      return null;
+    }
+    const needle = String(sessionId).toLowerCase();
+    return list.find((a) => {
+      const candidates = [
+        a?.sessionId,
+        a?.session?.id,
+        a?.session?.sessionId,
+        a?.id,
+      ].filter(v => typeof v === 'string' && v).map(v => v.toLowerCase());
+      return candidates.includes(needle)
+        || candidates.includes('session-' + needle)
+        || candidates.some(v => v.replace(/^session-/, '') === needle.replace(/^session-/, ''));
+    }) || null;
+  }
+
+  function ensureIdleWatcher(entry) {
+    if (entry.watcher) return;
+    fs.mkdirSync(entry.roomDir, { recursive: true });
+
+    const flushIdleWake = () => {
+      entry.timer = null;
+      if (entry.disposed || entry.inWait) return;
+
+      const waitRemain = entry.lastWakeAt + cfg.minWakeIntervalMs - Date.now();
+      if (waitRemain > 0) {
+        entry.timer = setTimeout(flushIdleWake, waitRemain);
+        return;
+      }
+
+      const fresh = readRoomEvents(entry, { fromSeq: (entry.lastWakeSeq || 0) + 1 });
+      if (!fresh.length) return;
+
+      const profile = { id: entry.agentId, name: entry.agentId, host: 'dsh', role: entry.role, capabilities: [] };
+      const matched = fresh.filter(ev => eventWakesAgent(ev, profile));
+      const maxSeq = fresh[fresh.length - 1].seq;
+
+      if (!matched.length) {
+        entry.lastWakeSeq = maxSeq;
+        return;
+      }
+
+      const liveAgent = findLiveAgent(entry.sessionId);
+      if (!liveAgent || typeof liveAgent.followup !== 'function') {
+        return;
+      }
+
+      const fromHuman = matched.some(ev => ev.from === 'human' || String(ev.from || '').includes('human'));
+      const summaries = matched.map((ev) => {
+        const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
+        return `• [#${ev.seq}] ${txt}`;
+      }).join('\n');
+
+      const promptText = [
+        `[Shuttle 协同唤醒] 房间 "${entry.roomId}" 有 ${matched.length} 条发给你的新动态：`,
+        summaries,
+        fromHuman
+          ? '⚠️ 这是人类从浏览器总控台发来的消息！请先调用 `shuttle_sync` 对齐最新状态，处理后**务必调用 `shuttle_send`** 把你的回答发回房间，让人类在总控台群聊界面直接看到！'
+          : '请立即调用 `shuttle_sync` 查看最新共享上下文与任务详情，处理完成后通过 `shuttle_task` 或 `shuttle_send` 反馈给队友。',
+      ].join('\n');
+
+      try {
+        liveAgent.followup({
+          id: 'shuttle-wake-' + randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: promptText }],
+          source: { kind: 'shuttle-wake' },
+        });
+        entry.lastWakeSeq = maxSeq;
+        entry.lastWakeAt = Date.now();
+      } catch {
+        // followup 失败不推进游标
+      }
+    };
+
+    try {
+      entry.watcher = fs.watch(entry.roomDir, (_ev, filename) => {
+        if (filename && (filename.endsWith('.lock') || filename.includes('.tmp-'))) return;
+        if (entry.inWait || entry.disposed) return;
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = setTimeout(flushIdleWake, cfg.debounceMs);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  function resolveSessionContext(args = {}, exec = {}) {
+    const sid = sessionKeyOf(exec);
+    const existing = (sid && sessions.get(sid)) || fallbackSession;
+    const autoWs = sid ? workspaceOfSession(sid, { home: dshHomeDir }) : null;
+    const workspace = args.workspace || existing?.workspace || autoWs || undefined;
+    const room = args.room || existing?.roomId || undefined;
+    const resolved = resolveRoomTarget({ room, workspace, home: shuttleHome });
+    return {
+      sid,
+      existing,
+      resolved,
+      workspace: resolved.workspace || workspace,
+    };
+  }
+
+  async function dispatchTool(toolName, args = {}, exec = {}) {
+    const { sid, existing, resolved, workspace } = resolveSessionContext(args, exec);
+    const role = args.role || existing?.role || 'worker';
+    const agentId = args.agentId || existing?.agentId || `dsh-${role}`;
+
+    switch (toolName) {
+      case 'shuttle_join': {
+        maybeAutoStartConsole(shuttleHome);
+        const res = joinRoom({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          role,
+          host: 'dsh',
+          agentId,
+          name: args.name || `DSH · ${role}`,
+          capabilities: args.capabilities,
+        });
+        const entry = (sid && sessions.get(sid)) || {
+          sessionId: sid,
+          inWait: false,
+          lastWakeAt: 0,
+          watcher: null,
+          timer: null,
+          disposed: false,
+        };
+        if (entry.watcher && entry.roomDir !== resolved.roomDir) {
+          try { entry.watcher.close(); } catch { /* ignore */ }
+          entry.watcher = null;
+        }
+        entry.roomId = res.room.roomId;
+        entry.roomDir = resolved.roomDir;
+        entry.workspace = res.room.workspace || workspace;
+        entry.agentId = res.agentId;
+        entry.role = res.role;
+        entry.lastWakeSeq = res.room.lastSeq;
+        if (sid) {
+          sessions.set(sid, entry);
+          ensureIdleWatcher(entry);
+          // DSH 后台 watcher 已就绪，标记为 waiting（在岗随时可唤醒）以便总控台显示绿灯！
+          setAgentPresence({ home: shuttleHome, room: res.room.roomId, agentId: res.agentId, status: 'waiting' });
+          const meInView = res.room.agents.find(a => a.id === res.agentId);
+          if (meInView) {
+            meInView.status = 'waiting';
+            meInView.effectiveStatus = 'waiting';
+          }
+        }
+        fallbackSession = entry;
+        return {
+          ...res,
+          consoleUrl: 'http://127.0.0.1:7317',
+          nextStepHint: 'DSH 后台自动唤醒已挂载！无需死循环调 shuttle_wait，直接简短告知用户你已在房间待命即可，有新消息会自动唤醒本会话。',
+        };
+      }
+
+      case 'shuttle_sync': {
+        const res = syncRoom({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          agentId: existing?.agentId || undefined,
+          limit: args.limit,
+        });
+        if (existing) {
+          existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, res.cursorAfter || 0);
+          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+        }
+        return res;
+      }
+
+      case 'shuttle_context': {
+        return updateContext({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          from: agentId,
+          goal: args.goal,
+          key: args.key,
+          value: args.value,
+          deleteKey: args.deleteKey,
+          notify: args.notify,
+        });
+      }
+
+      case 'shuttle_task': {
+        const out = mutateTask({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          from: agentId,
+          action: args.action,
+          taskId: args.taskId,
+          title: args.title,
+          description: args.description,
+          role: args.role,
+          assignee: args.assignee,
+          reviewer: args.reviewer,
+          dependsOn: args.dependsOn,
+          paths: args.paths,
+          tasks: args.tasks,
+          result: args.result,
+          reviewNote: args.reviewNote,
+        });
+        if (existing && (args.action === 'submit_review' || args.action === 'done' || args.action === 'approve' || args.action === 'request_changes')) {
+          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+        }
+        return out;
+      }
+
+      case 'shuttle_claim': {
+        const leaseMs = Number(args.leaseMinutes) > 0 ? Number(args.leaseMinutes) * 60_000 : undefined;
+        return manageClaim({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          from: agentId,
+          action: args.action,
+          paths: args.paths,
+          intent: args.intent,
+          leaseMs,
+          claimId: args.claimId,
+        });
+      }
+
+      case 'shuttle_send': {
+        const out = postMessage({
+          home: shuttleHome,
+          room: resolved.roomId,
+          workspace,
+          from: agentId,
+          to: args.to,
+          kind: args.kind || 'handoff',
+          text: args.text,
+          files: args.files,
+          taskId: args.taskId,
+        });
+        if (existing) {
+          existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.event.seq || 0);
+          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+        }
+        return out;
+      }
+
+      case 'shuttle_wait': {
+        const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : 90;
+        const timeoutMs = Math.max(200, Math.min(300_000, sec * 1000));
+        if (existing) existing.inWait = true;
+        try {
+          const out = await waitForWake({
+            home: shuttleHome,
+            room: resolved.roomId,
+            workspace,
+            agentId,
+            role,
+            host: 'dsh',
+            timeoutMs,
+            signal: exec?.signal,
+          });
+          if (existing && out.room) {
+            existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.room.lastSeq || 0);
+          }
+          return out;
+        } finally {
+          if (existing) {
+            existing.inWait = false;
+            setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+          }
+        }
+      }
+
+      default:
+        throw new Error(`Unknown shuttle tool: ${toolName}`);
+    }
+  }
+
+  for (const tool of MCP_TOOLS) {
+    ctx.tools.register({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+      timeoutMs: tool.name === 'shuttle_wait' ? 310_000 : 30_000,
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      async execute(args, exec) {
+        try {
+          const result = await dispatchTool(tool.name, args || {}, exec || {});
+          return JSON.stringify(result, null, 2);
+        } catch (err) {
+          const errPayload = err instanceof ClaimConflictError
+            ? { error: 'claim-conflict', message: err.message, conflict: err.conflict }
+            : { error: err.name || 'Error', message: err.message || String(err) };
+          return JSON.stringify(errPayload, null, 2);
+        }
+      },
+    });
+  }
+
+  ctx.effect(() => {
+    const roomsRoot = path.join(shuttleHome, 'rooms');
+    fs.mkdirSync(roomsRoot, { recursive: true });
+    const coldCursors = new Map();
+    let rootWatcher = null;
+    let coldTimer = null;
+    let effectDisposed = false;
+
+    const getColdBaseline = (roomId) => {
+      if (coldCursors.has(roomId)) return coldCursors.get(roomId);
+      const snap = readRoomSnapshot({ home: shuttleHome, room: roomId });
+      const seq = snap?.lastSeq || 0;
+      coldCursors.set(roomId, seq);
+      return seq;
+    };
+
+    // 预记录当前焦点房间的基线序号，避免把启动前的历史消息误当成新呼叫
+    try { getColdBaseline(getActiveRoom(shuttleHome).roomId); } catch { /* ignore */ }
+
+    const checkColdHumanCall = () => {
+      coldTimer = null;
+      if (effectDisposed || sessions.size > 0) return;
+      const activeRoomId = getActiveRoom(shuttleHome).roomId;
+      const since = getColdBaseline(activeRoomId);
+      const resolved = resolveRoomTarget({ home: shuttleHome, room: activeRoomId });
+      const fresh = readRoomEvents(resolved, { fromSeq: since + 1 });
+      if (!fresh.length) return;
+      const maxSeq = fresh[fresh.length - 1].seq;
+
+      const probeProfile = { id: 'dsh-worker', name: 'dsh-worker', host: 'dsh', role: 'worker', capabilities: [] };
+      const humanCalls = fresh.filter(
+        ev => (ev.from === 'human' || String(ev.from || '').includes('human')) && eventWakesAgent(ev, probeProfile),
+      );
+      if (!humanCalls.length) {
+        coldCursors.set(activeRoomId, maxSeq);
+        return;
+      }
+
+      let list = [];
+      try { list = ctx.agents?.list?.() || []; } catch { list = []; }
+      const liveAgent = [...list].reverse().find(a => a && typeof a.followup === 'function');
+      if (!liveAgent) return;
+
+      const sid = liveAgent?.session?.id || liveAgent?.sessionId || liveAgent?.id || 'default';
+      const joined = joinRoom({
+        home: shuttleHome,
+        room: activeRoomId,
+        agentId: 'dsh-worker',
+        host: 'dsh',
+        role: 'worker',
+      });
+      setAgentPresence({ home: shuttleHome, room: activeRoomId, agentId: joined.agentId, status: 'waiting' });
+
+      const entry = {
+        sessionId: sid,
+        agentId: joined.agentId,
+        role: joined.role,
+        roomId: joined.room.roomId,
+        roomDir: resolved.roomDir,
+        workspace: joined.room.workspace,
+        watcher: null,
+        timer: null,
+        inWait: false,
+        disposed: false,
+        lastWakeSeq: maxSeq,
+        lastWakeAt: Date.now(),
+      };
+      sessions.set(sid, entry);
+      fallbackSession = entry;
+      ensureIdleWatcher(entry);
+      coldCursors.set(activeRoomId, maxSeq);
+
+      const summaries = humanCalls.map(ev => {
+        const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
+        return `• [#${ev.seq}] ${txt}`;
+      }).join('\n');
+
+      try {
+        liveAgent.followup({
+          id: 'shuttle-wake-' + randomUUID(),
+          role: 'user',
+          content: [{
+            type: 'text',
+            text: [
+              `[Shuttle 总控台直接呼叫 @DSH] 房间 "${activeRoomId}" 收到来自人类指挥台的消息，已自动为你入群登记为 ${joined.agentId}：`,
+              summaries,
+              '⚠️ 请先调用 `shuttle_sync` 查看上下文，处理后**务必调用 `shuttle_send`** 把你的回答发回房间，让人类在浏览器总控台群聊里直接看到！',
+            ].join('\n'),
+          }],
+          source: { kind: 'shuttle-wake' },
+        });
+      } catch { /* ignore */ }
+    };
+
+    const subWatchers = new Map();
+    const triggerColdCheck = (_ev, filename) => {
+      if (effectDisposed || sessions.size > 0) return;
+      if (filename && (filename.endsWith('.lock') || filename.includes('.tmp-'))) return;
+      if (coldTimer) clearTimeout(coldTimer);
+      coldTimer = setTimeout(checkColdHumanCall, cfg.debounceMs);
+    };
+
+    try {
+      rootWatcher = fs.watch(roomsRoot, { recursive: true }, triggerColdCheck);
+    } catch {
+      // Linux Node 20 回退：监听 rooms 根目录并按需挂载子房间目录 watcher
+      const syncSub = () => {
+        try {
+          for (const d of fs.readdirSync(roomsRoot, { withFileTypes: true })) {
+            if (!d.isDirectory() || subWatchers.has(d.name)) continue;
+            subWatchers.set(d.name, fs.watch(path.join(roomsRoot, d.name), triggerColdCheck));
+          }
+        } catch { /* ignore */ }
+      };
+      syncSub();
+      try {
+        rootWatcher = fs.watch(roomsRoot, () => {
+          syncSub();
+          triggerColdCheck();
+        });
+      } catch { /* ignore */ }
+    }
+
+    return () => {
+      effectDisposed = true;
+      if (coldTimer) clearTimeout(coldTimer);
+      if (rootWatcher) {
+        try { rootWatcher.close(); } catch { /* ignore */ }
+      }
+      for (const w of subWatchers.values()) {
+        try { w.close(); } catch { /* ignore */ }
+      }
+      subWatchers.clear();
+      for (const entry of sessions.values()) {
+        entry.disposed = true;
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.watcher) {
+          try { entry.watcher.close(); } catch { /* ignore */ }
+        }
+        if (entry.agentId && entry.roomId) {
+          try {
+            setAgentPresence({ home: shuttleHome, room: entry.roomId, agentId: entry.agentId, status: 'offline' });
+          } catch { /* ignore */ }
+        }
+      }
+      sessions.clear();
+    };
+  });
+}

@@ -21,3 +21,6 @@ apps/console/.server.*
 
 # 换机资料（本机 settings 参考，含机器特定绝对路径，不进仓库）
 _machine-local-reference/
+
+# 本机 Agent 技能挂载配置（引用本机 ~/Desktop/skills，不进远端仓库）
+.agents/

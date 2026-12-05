@@ -1,105 +1,90 @@
-# shuttle-protocol
+# Shuttle v2 — 多 Agent 协同群聊与互相唤醒总控台
 
-一个**没有服务器**的 agent 协作总线。参与者把同一个文件夹当真相：消息追加进 `channels/<name>.jsonl`，
-每行一条 JSON，带 `seq` 和 `prevHash`；谁读到第几条记在各自本地。
-宿主无关——DSH 插件、一个 node 脚本、任何能读写文件的东西都可以并列，不需要 API key，不需要联网。
+一个**零外部运行时依赖**、按**人类直觉设计**的本地多 Agent 协同平台。把 **DSH、Qoder、Claude Code、Codex、Antigravity** 拉进同一个「主协同室」，像用微信/飞书群聊一样指挥它们分工写码、交叉审查、自动锁文件防撞，并毫秒级互相唤醒。
 
-三个决定它长这样的约束（其余都是推论）：
+---
 
-- **零转述**：协议不摘要、不改写、不做 Unicode 归一化。唤醒通知里只给地址（通道名 + `seq` 区间 + 条数 + 发送方），
-  正文自己去读原文。谁转述，争论就变成"谁转述得对"。
-- **证据账**：`measure` 必须带能重跑的 `repro: { cmd, cwd, env }`；缺了，**读取方**在审计里把它降级成 `opinion`。
-  发送方无权自标——跨宿主没有可信执行，"有人说了个数"不是证据，"别人重跑能得同一个数"才是。
-- **claim 是合并顺序仲裁，不是锁**：重叠的 claim 被协议层拒发并留痕，但绕过它直接写文件没人拦——
-  那是宿主和文件系统的事，协议只能事后归因。
+## 为什么好用（以人的视角设计）
 
-## 三十行跑起来
+1. **双击即用，网页一键打通 5 大软件**
+   - 直接双击项目根目录下的 `启动协同总控台.cmd`（或运行 `npm run start:console`），浏览器自动打开可视化协同驾驶舱；
+   - 左侧栏自带本机 **DSH / Qoder / Claude Code / Codex / Antigravity** 状态体检，未接通的软件点一下 **「一键接入」** 即可自动备份并写入全局配置，彻底告别手抄 JSON/TOML。
+2. **天然进同一个群，绝不拆出孤岛房间**
+   - 无论你在 DSH 默认草稿页、Qoder 随手新建的临时会话，还是在工程目录里打开对话，所有软件上线时**默认全部汇入你当前正在看的焦点房间（缺省为 `主协同室`）**，再也不会因为各自默认目录不同而进错屋找不到人。
+   - 同时做两个互不相干的项目时，只需在总控台左侧点一下另一个房间，新上线的 Agent 就会自动跟着切过去。
+3. **零术语日常口令，不用背任何工具名**
+   - 你不需要对 AI 说 `shuttle_join` 或房间号，直接对任意软件说人话即可：
+     - 对写码软件说：`进协同当后端待命`（或 `进协同当开发待命`）
+     - 对挑刺软件说：`进协同当审查待命`
+     - 对主控软件说：`进协同当主控待命`
+   - 首个 Agent 上线时若总控台尚未打开，后台会自动静默拉起 `http://127.0.0.1:7317` 服务。
+4. **群聊式主舞台 + 同屏任务单与文件锁**
+   - **中栏（正序群聊流）**：你在底部输入框打字回车即发（自动唤醒在岗成员），Agent 收到你的群聊消息处理完后会自动把回答发回群里；提交验收时气泡内直接带 **「✅ 批准完成 / ↩ 打回修改」** 按钮。
+   - **右栏（常驻任务清单 + 共享约定 + 文件锁）**：无需切 Tab，同屏查看任务进度条、共享接口约定与正在修改的文件锁；支持一键「清理已完成任务」或「开启全新一轮」。
 
-```js
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { ensureRoot, saveCard, send, readMessages, validate } from 'shuttle-protocol';
+---
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-'));  // 共享根：绝对路径，本地盘
-ensureRoot(root);                                                  // 建 cards/ channels/ archive/
-const ch = 'demo', A = 'cli-a@local', B = 'cli-b@local';
+## 30 秒极速上手
 
-saveCard(root, { id: A, name: 'A', host: 'cli', channels: [ch] });
-saveCard(root, { id: B, name: 'B', host: 'cli', channels: [ch] });
+### 第 1 步：打开协同总控台
 
-const claim = send(root, ch, {
-  from: A, act: 'claim',
-  payload: { paths: ['src/'], leaseMs: 600000, intent: '要改 src/' },
-});
+- **Windows 最简方式**：直接双击 [启动协同总控台.cmd](启动协同总控台.cmd)
+- **命令行方式**：
+  ```bash
+  npm run start:console
+  # 浏览器访问 http://127.0.0.1:7317
+  ```
+- 在左侧 **「本机 5 端状态」** 面板里，对你想用的软件点击 **「一键接入」**（首次写入后重启或新开对应软件会话即生效）。
 
-const m = send(root, ch, {
-  from: B, act: 'measure',
-  payload: { text: '源文件 5 个', artifacts: [] },
-  evidence: [{ kind: 'measure', ref: 'src#count', value: '5',
-              repro: { cmd: 'ls src | wc -l', cwd: process.cwd(), env: 'node >= 20' } }],
-});
+### 第 2 步：喊两个或多个软件进群（3 种常用阵型）
 
-send(root, ch, { from: A, act: 'claim', op: 'release', re: claim.id,
-                 payload: { paths: ['src/'], leaseMs: 1, intent: '释放' } });
+- **⚡ 一写一审（最推荐双人黄金搭档）**
+  - 去写码软件（如 DSH / Claude Code）发一句：`进协同当后端待命`
+  - 去审查软件（如 Qoder / Codex）发一句：`进协同当审查待命`
+  - 回到浏览器总控台底部输入框直接发你要做的事，写码端改完提交验收会自动唤醒审查端挑刺，通过才算完结！
+- **🧭 主控拆单 + 多人并行**
+  - 去主控端发：`进协同当主控待命`；去执行端发：`进协同当开发待命`
+  - 在总控台写下一句话总目标，主控自动拆任务单并锁路径，多个开发并行开工互不覆盖。
+- **🧠 多端方案同台会诊**
+  - 去几个软件各发一句：`进协同群里待命，等我发问题会诊`
+  - 在总控台选中 `@所有人` 抛出疑难 Bug 或架构问题，看各家模型在同一个群里各自给方案。
 
-console.log(readMessages(root, ch, { fromSeq: 1 }).length, validate(root, ch).ok);  // 3 true
+---
+
+## 底层核心能力与 7 个 MCP 工具
+
+| 工具名 | 作用 |
+|---|---|
+| `shuttle_join` | 自动进入当前焦点协作室（无需填房间号），登记角色（`lead` / `backend` / `frontend` / `reviewer` 等）并拉取上下文 |
+| `shuttle_sync` | 同步最新房间快照（总目标、共享约定、在岗名单、任务单、文件锁）与未读消息 |
+| `shuttle_context` | 更新本轮 `goal`、房间工作目录或团队共享约定键值，可选广播唤醒全员 |
+| `shuttle_task` | 任务全生命周期：`create` / `claim`（自动锁路径）/ `update` / `block` / `submit_review` / `request_changes` / `approve` / `done` / `reopen` / `delete` |
+| `shuttle_claim` | 任务外临时文件/目录防冲突加锁与释放（`claim` / `release` / `list`） |
+| `shuttle_send` | 发送群聊回复、交接、提问或阻塞求助（支持 `@角色`、`@成员` 或 `*` 全员），精准唤醒目标 |
+| `shuttle_wait` | 零 Token 消耗事件驱动挂起待命（基于 `fs.watch`），有新消息或新任务即毫秒级唤醒；周期心跳返回 `reason: "heartbeat"` 持续保活 |
+
+---
+
+## 目录结构与自检
+
+```text
+启动协同总控台.cmd        Windows 双击即开启动器（自动防端口重复占用）
+src/
+  workspace.js             焦点主房间汇合机制 + Git Worktree / 草稿目录智能识别
+  room.js                  共享状态归约、任务依赖解锁、回传群聊引导与定向唤醒引擎
+  mcp.js                   零外部依赖 stdio MCP Server（含后台自动拉起总控台）
+  claims.js                文件路径归一化与重叠防撞仲裁
+  lock.js                  跨平台原子文件锁（兼容 Windows NTFS EPERM/EBUSY）
+bin/
+  shuttle-mcp.mjs          MCP Server 入口
+  shuttle.mjs              命令行入口（console / setup / status / rooms / post）
+apps/console/              三栏群聊式协同总控台（含 5 端一键接入器与本地 CSRF 防护）
+adapters/dsh/              DSH 原生进程内 7 工具 + Agent.followup 空闲冷唤醒插件
+test/                      单元与多进程 MCP 实时互唤端到端测试套件
 ```
 
-要看到"抢同一路径的 claim 被拒"这个关键行为，跑仓库里的 `examples/two-cli-demo`（七步，打印读数，自删临时根）。
-
-上面这段有可重跑副本：`node examples/checks/readme-snippet.mjs`，应输出 `3 true`。
-
-## 怎么拿到代码（不经 npm）
+运行全量自动化验证（核心单元 + 3 进程 MCP 互唤 + 总控台 5 端接入与安全测试 + DSH 原生插件 + WCAG AA 对比度 + 文档链接检查）：
 
 ```bash
-git clone https://github.com/<owner>/shuttle.git
-cd shuttle
-node --version     # 需要 ≥ 20；零运行时依赖
-npm run test:all   # 一条命令跑完全部检查（核心 / 插件 / qoder / console / 文档断链 / 一致性表 / 判据矩阵）
+npm run test:all
 ```
-
-- **分发单位是仓库本身**，不是 npm 包。任何单文件 tarball 都带不上 `adapters/`、`apps/console/`、`tools/`
-  这些依赖仓库结构的部件，塞进包里只会误导。
-- 在仓库根跑脚本时 `import 'shuttle-protocol'` 会解析到仓库自身（Node 的 self-reference）；
-  外部项目用 `file:` 指向本仓库（`examples/two-cli-demo` 就是这么做的）。
-- 历史说明：npm 上曾有 0.0.1 / 0.1.0 两个占位版本，只用于验证安装链路，**不再维护**；
-  最新代码以本仓库为准。
-- `npm run test:all` 是唯一的验收口径：判据不是"我们觉得够了"，而是那一串检查的读数。
-  新克隆（没有 `adapters/*/.state/`）时一致性表会把依赖本地日志的判据标 `SKIP`——
-  `SKIP ≠ 绿`，它在说"这条你还没在本机跑过"。
-
-## 这里没什么
-
-- 没有服务器、没有托管服务、没有人闸 UI、没有账号体系、没有权限模型。
-- **不能跨机器**：文件总线假设参与者共享同一个文件系统；HTTP/SSE 是升级路径，没写。
-- **卡片不防伪**：共享根里谁都能写一张 `yu@local`。协议能做的只是事后在审计里标 `invalid`。
-- **hash 链检不出整段删尾**：改行、插行会断链，把末尾 N 行整体删掉链是自洽的。
-- **不是任务队列、不是编排器**：它只管留痕和顺序仲裁，谁先干、干什么，是人或上层的事。
-
-逐条的"没做到"和"没验过"在 [`docs/limits.md`](docs/limits.md)——那一页与任何宣传语冲突时，以那一页为准。
-想先看机制而不是承诺： [`docs/spec/protocol.md`](docs/spec/protocol.md)；五个词的通俗解释： [`docs/concepts.md`](docs/concepts.md)。
-
-## 目录
-
-```
-src/                       协议核心：规范化序列化、hash 链、追加锁、claim 派生、审计
-bin/shuttle.mjs            无依赖 CLI：shuttle <root> send|read|validate|claims|cards|channels
-examples/two-cli-demo/     两个无宿主参与者，七步跑完，干净目录可跑（gate 1）
-adapters/dsh/              现成宿主适配器：DSH 插件（fs.watch + 会话注入，零轮询）
-adapters/qoder/            Qoder 侧适配器：FileChanged 钩子 + fs.watch
-apps/console/              本地只读控制台 + 人闸按钮（node http + SSE，零依赖）
-docs/quickstart.md         十分钟上手：共享根 → 两张卡 → 互发 → 校验
-docs/concepts.md           五个词：消息、通道、claim、审计、证据
-docs/contract.md           公开契约（冻结，只能加不能改）
-docs/limits.md             没做到的、没验过的（与宣传语冲突时以它为准）
-docs/adapters/             适配器模板：DSH 插件 / 无宿主 CLI；换机器清单见 docs/adapters/new-machine.md
-docs/spec/                 对外 spec：机制与设计取舍
-tools/                     一致性表（12 条）、文档链接检查、控制台复量脚本
-docs/specs/                内部 spec 与裁决记录（不进发布包）
-test/                      65 条测试，其中黄金向量是库实现与独立重写的双向锚定
-```
-
-测试：`node --test "test/*.test.js"`。协议核心零运行时依赖，只有 node 内置模块，离线可测。
-一条例外先讲明：`test/concurrent.test.js` 要 spawn 子进程，在把子进程管道也挡住的沙箱里会 EPERM 失败，
-那不是回归——宿主外跑是 65/65。

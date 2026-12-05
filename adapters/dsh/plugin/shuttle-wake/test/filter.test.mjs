@@ -84,6 +84,25 @@ test('status from the other side wakes the session', async () => {
   } finally { h.dispose(); }
 });
 
+// 起因 3（2026-12-01）：followup 手动搓的信封少了 role:'user'。live 路径不看这个字段，
+// 唤醒当时全对；但宿主把每次唤醒都写进会话日志，重启时日志校验器（dsh
+// assertMessageEventShape）要求 user/message 的 data 是一条 role='user' 的 UserMessage，
+// 27 条唤醒把 session-9b0abce5（2501 事件）写成「打不开」。
+// 所以这里钉的是**信封形状**，不是文案：role/source/id 三件缺一不可。
+test('wake message is a well-formed user message (role/source/id)', async () => {
+  const h = harness();
+  try {
+    send(h.root, 'c', status(OTHER));
+    await settle();
+    assert.equal(h.calls.length, 1);
+    const m = h.calls[0];
+    assert.equal(m.role, 'user');
+    assert.equal(m.source.kind, 'shuttle-wake');
+    assert.match(String(m.id), /^shuttle-wake-/);
+    assert.ok(Array.isArray(m.content));
+  } finally { h.dispose(); }
+});
+
 test('claim does NOT wake; it is logged as suppressed instead', async () => {
   const h = harness();
   try {

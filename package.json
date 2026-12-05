@@ -1,55 +1,43 @@
 {
   "name": "shuttle-protocol",
-  "version": "0.1.1",
-  "description": "Host-agnostic agent collaboration bus: verbatim artifacts, evidence accounting, audit-level human gates, append-only hash-chained audit.",
+  "version": "2.0.0",
+  "description": "Zero-dependency multi-agent collaboration & mutual wakeup hub over MCP (Qoder, DSH, Claude Code, Codex, Antigravity).",
   "type": "module",
   "license": "MIT",
   "keywords": [
     "agent",
     "multi-agent",
+    "mcp",
     "collaboration",
-    "protocol",
-    "audit",
-    "append-only",
-    "hash-chain",
-    "human-in-the-loop",
-    "file-based"
+    "wakeup",
+    "blackboard",
+    "claude-code",
+    "codex",
+    "qoder",
+    "antigravity"
   ],
   "files": [
     "src",
     "bin",
-    "docs/quickstart.md",
-    "docs/concepts.md",
-    "docs/contract.md",
-    "docs/limits.md",
-    "docs/adapters",
-    "docs/spec"
+    "apps/console"
   ],
   "exports": "./src/index.js",
   "bin": {
-    "shuttle": "bin/shuttle.mjs"
+    "shuttle": "bin/shuttle.mjs",
+    "shuttle-mcp": "bin/shuttle-mcp.mjs"
   },
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
-    "test:plugin": "node --test \"adapters/dsh/plugin/shuttle-wake/test/*.test.mjs\"",
-    "test:dsh": "node --test \"adapters/dsh/test/*.test.mjs\"",
     "test:console": "node --test \"apps/console/test/*.test.mjs\"",
-    "test:conformance": "node tools/adapter-conformance.mjs",
-    "test:matrix": "node tools/conformance-matrix.mjs",
+    "test:plugin": "node --test \"adapters/dsh/plugin/shuttle-wake/test/*.test.mjs\" \"adapters/dsh/plugin/shuttle-hub/test/*.test.mjs\"",
     "test:docs": "node tools/docs-links.mjs",
+    "test:contrast": "node apps/console/tools/contrast-check.mjs",
+    "test:all": "npm run test && npm run test:console && npm run test:plugin && npm run test:docs && npm run test:contrast",
     "start:console": "node apps/console/server.mjs",
-    "test:all": "npm run test && npm run test:plugin && npm run test:dsh && npm run test:qoder && npm run test:console && npm run test:docs && npm run test:conformance && npm run test:matrix",
-    "test:qoder": "node --test \"adapters/qoder/test/*.test.mjs\""
+    "mcp": "node bin/shuttle-mcp.mjs",
+    "setup": "node bin/shuttle.mjs setup"
   },
   "engines": {
     "node": ">=20"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/OWNER/shuttle.git"
-  },
-  "homepage": "https://github.com/OWNER/shuttle#readme",
-  "bugs": {
-    "url": "https://github.com/OWNER/shuttle/issues"
   }
 }

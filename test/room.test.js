@@ -1,0 +1,223 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  deriveRoomForWorkspace,
+  setActiveRoom,
+  validateRoomId,
+  joinRoom,
+  syncRoom,
+  updateContext,
+  mutateTask,
+  archiveRoomRound,
+  removeRoomAgent,
+  manageClaim,
+  postMessage,
+  waitForWake,
+  rebuildRoomState,
+  ClaimConflictError,
+  ValidationError,
+} from '../src/index.js';
+
+function withTempEnv(fn) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-v2-home-'));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-v2-ws-'));
+  fs.mkdirSync(path.join(ws, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'src', 'sub'), { recursive: true });
+  const cleanup = () => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(ws, { recursive: true, force: true });
+  };
+  const res = fn({ home, ws });
+  if (res && typeof res.then === 'function') {
+    return res.finally(cleanup);
+  }
+  cleanup();
+  return res;
+}
+
+test('workspace room derivation matches root, subdirectories, and linked worktrees', () => withTempEnv(({ ws }) => {
+  const fromRoot = deriveRoomForWorkspace(ws);
+  const fromSub = deriveRoomForWorkspace(path.join(ws, 'src', 'sub'));
+  assert.equal(fromRoot.roomId, fromSub.roomId);
+
+  // 模拟 linked git worktree (.git 为指向主树 .git/worktrees/codex 的文件)
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-wt-'));
+  try {
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(ws, '.git', 'worktrees', 'codex')}\n`, 'utf8');
+    const fromWt = deriveRoomForWorkspace(wt);
+    assert.equal(fromWt.roomId, fromRoot.roomId);
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+
+  assert.throws(() => validateRoomId('../escape'), ValidationError);
+  assert.throws(() => validateRoomId('UpperCase'), ValidationError);
+}));
+
+test('shared context, task dependency DAG, path claim protection, and review handoff', () => withTempEnv(({ home, ws }) => {
+  const target = { home, workspace: ws };
+
+  const lead = joinRoom({ ...target, agentId: 'agy-lead', host: 'antigravity', role: 'lead' });
+  const backend = joinRoom({ ...target, agentId: 'claude-backend', host: 'claude', role: 'backend' });
+  const frontend = joinRoom({ ...target, agentId: 'qoder-frontend', host: 'qoder', role: 'frontend' });
+  const reviewer = joinRoom({ ...target, agentId: 'codex-reviewer', host: 'codex', role: 'reviewer' });
+  assert.equal(lead.room.roomId, reviewer.room.roomId);
+
+  // Lead 置顶总目标与共享接口契约
+  updateContext({
+    ...target,
+    from: 'agy-lead',
+    goal: 'Build JWT auth end-to-end',
+    key: 'api_contract',
+    value: 'POST /api/login -> { token, expiresAt }',
+  });
+
+  const syncedFe = syncRoom({ ...target, agentId: 'qoder-frontend' });
+  assert.equal(syncedFe.room.goal, 'Build JWT auth end-to-end');
+  assert.equal(syncedFe.room.context.api_contract.value, 'POST /api/login -> { token, expiresAt }');
+
+  // Lead 一次性批量建 3 个任务：T1(backend)、T2(frontend) 可立即开工，T3(reviewer) 依赖 T1 & T2
+  const created = mutateTask({
+    ...target,
+    from: 'agy-lead',
+    action: 'create',
+    tasks: [
+      { title: 'Auth API', role: 'backend', paths: ['src/api/'] },
+      { title: 'Login Form', role: 'frontend', paths: ['src/ui/'] },
+      { title: 'Full Integration Review', role: 'reviewer', dependsOn: ['T1', 'T2'] },
+    ],
+  });
+  assert.deepEqual(created.tasks.map(t => t.id), ['T1', 'T2', 'T3']);
+  // 只有 T1 和 T2 满足依赖，因此唤醒列表只包含 @backend 与 @frontend，不会提前吵醒 @reviewer
+  assert.deepEqual(created.event.wakeTargets.sort(), ['@backend', '@frontend']);
+
+  // Backend 认领 T1，自动锁住 src/api/
+  mutateTask({ ...target, from: 'claude-backend', action: 'claim', taskId: 'T1' });
+
+  // Frontend 试图越界抢占 src/api/login.js -> 必须被路径锁拦截
+  assert.throws(
+    () => manageClaim({ ...target, from: 'qoder-frontend', action: 'claim', paths: ['src/api/login.js'] }),
+    ClaimConflictError,
+  );
+
+  // Frontend 认领自己的 T2 (src/ui/) -> 正常通过
+  mutateTask({ ...target, from: 'qoder-frontend', action: 'claim', taskId: 'T2' });
+
+  // Backend 提交 Review -> 自动释放 T1 文件锁并定向唤醒 @reviewer
+  const sub = mutateTask({
+    ...target,
+    from: 'claude-backend',
+    action: 'submit_review',
+    taskId: 'T1',
+    result: 'Implemented src/api/login.js',
+  });
+  assert.ok(sub.event.wakeTargets.includes('@reviewer'));
+
+  // Reviewer 打回修改 -> 定向唤醒原负责人 claude-backend
+  const reqChg = mutateTask({
+    ...target,
+    from: 'codex-reviewer',
+    action: 'request_changes',
+    taskId: 'T1',
+    reviewNote: 'Missing rate limit check',
+  });
+  assert.deepEqual(reqChg.event.wakeTargets, ['claude-backend']);
+  assert.equal(reqChg.task.status, 'in_progress');
+
+  // Reviewer 批准 T1 完成：此时 T2 尚未完成，T3 仍未解锁
+  const app1 = mutateTask({ ...target, from: 'codex-reviewer', action: 'approve', taskId: 'T1', reviewNote: 'LGTM' });
+  assert.deepEqual(app1.unlockedTasks, []);
+
+  // Frontend 完成 T2 -> T3 的前置依赖 [T1, T2] 全部满足，自动解锁 T3 并唤醒 @reviewer！
+  const done2 = mutateTask({ ...target, from: 'qoder-frontend', action: 'done', taskId: 'T2', result: 'Login form ready' });
+  assert.deepEqual(done2.unlockedTasks, ['T3']);
+  assert.ok(done2.event.wakeTargets.includes('@reviewer'));
+
+  // 验证灾难恢复：删掉 state.json，从 events.jsonl 重建后状态完全一致
+  const stateFile = path.join(home, 'rooms', lead.room.roomId, 'state.json');
+  fs.unlinkSync(stateFile);
+  const rebuilt = rebuildRoomState(target);
+  assert.equal(rebuilt.goal, 'Build JWT auth end-to-end');
+  assert.equal(rebuilt.tasks.T1.status, 'done');
+  assert.equal(rebuilt.tasks.T2.status, 'done');
+  assert.equal(rebuilt.tasks.T3.status, 'todo');
+}));
+
+test('waitForWake wakes targeted role in real time and ignores unrelated traffic', async () => withTempEnv(async ({ home, ws }) => {
+  const target = { home, workspace: ws };
+  joinRoom({ ...target, agentId: 'claude-backend', host: 'claude', role: 'backend' });
+  joinRoom({ ...target, agentId: 'qoder-frontend', host: 'qoder', role: 'frontend' });
+
+  const t0 = Date.now();
+  const backendWait = waitForWake({ ...target, agentId: 'claude-backend', role: 'backend', timeoutMs: 4000 });
+
+  // 先给 @frontend 发一条消息：@backend 不应被误唤醒
+  await new Promise(r => setTimeout(r, 60));
+  postMessage({ ...target, from: 'agy-lead', to: ['@frontend'], kind: 'handoff', text: 'Only for frontend' });
+
+  // 再给 @backend 发交接消息：@backend 应立即唤醒
+  await new Promise(r => setTimeout(r, 60));
+  postMessage({ ...target, from: 'qoder-frontend', to: ['@backend'], kind: 'handoff', text: 'Need /api/me endpoint' });
+
+  const res = await backendWait;
+  const elapsed = Date.now() - t0;
+  assert.equal(res.woke, true);
+  assert.equal(res.events.length, 1);
+  assert.equal(res.events[0].data.text, 'Need /api/me endpoint');
+  assert.ok(elapsed < 2500, `Expected fast wake, got ${elapsed}ms`);
+}));
+
+test('human UX: scratch workspaces converge into active main room, heartbeat keep-alive, and round cleanup', async () => withTempEnv(async ({ home }) => {
+  const dshScratch = 'C:/Users/Alice/Documents/deepseek-harness/default-workspace';
+  const qoderScratch = 'C:/Users/Alice/Documents/Qoder/2026-12-05/1287fbee';
+
+  const a = joinRoom({ home, workspace: dshScratch, agentId: 'dsh-backend', host: 'dsh', role: 'backend' });
+  const b = joinRoom({ home, workspace: qoderScratch, agentId: 'qoder-reviewer', host: 'qoder', role: 'reviewer' });
+  assert.equal(a.room.roomId, 'main');
+  assert.equal(b.room.roomId, 'main', 'DSH and Qoder scratch chats must converge into main room');
+
+  // 人类在群聊中发话唤醒，返回值必须附带 replyInstruction 提醒回传 shuttle_send
+  const waitP = waitForWake({ home, agentId: 'dsh-backend', role: 'backend', timeoutMs: 2000 });
+  await new Promise(r => setTimeout(r, 40));
+  postMessage({ home, from: 'human', to: ['*'], text: '你们好' });
+  const woke = await waitP;
+  assert.equal(woke.woke, true);
+  assert.match(woke.replyInstruction, /shuttle_send/);
+
+  // 按软件名 @dsh 也能精准唤醒 dsh-backend，且不会误唤醒 qoder-reviewer
+  const dshHostWait = waitForWake({ home, agentId: 'dsh-backend', host: 'dsh', role: 'backend', timeoutMs: 2000 });
+  await new Promise(r => setTimeout(r, 40));
+  postMessage({ home, from: 'human', to: ['@dsh'], text: 'DSH 请帮我看一下接口' });
+  const wokeByHost = await dshHostWait;
+  assert.equal(wokeByHost.woke, true);
+  assert.equal(wokeByHost.events[0].data.text, 'DSH 请帮我看一下接口');
+
+  // 正常等待周期结束返回 heartbeat + autoContinue，不误导模型宣布下线
+  const hb = await waitForWake({ home, agentId: 'dsh-backend', role: 'backend', timeoutMs: 120 });
+  assert.equal(hb.woke, false);
+  assert.equal(hb.reason, 'heartbeat');
+  assert.equal(hb.autoContinue, true);
+
+  // 任务重开、删除、归档新一轮与离线成员清理
+  mutateTask({ home, from: 'human', action: 'create', title: 'Task A', role: 'backend' });
+  mutateTask({ home, from: 'human', action: 'create', title: 'Task B', role: 'reviewer' });
+  mutateTask({ home, from: 'dsh-backend', action: 'done', taskId: 'T1' });
+  const reop = mutateTask({ home, from: 'human', action: 'reopen', taskId: 'T1' });
+  assert.equal(reop.task.status, 'todo');
+  mutateTask({ home, from: 'dsh-backend', action: 'done', taskId: 'T1' });
+
+  const archived = archiveRoomRound({ home, from: 'human', onlyDone: true });
+  assert.deepEqual(archived.room.tasks.map(t => t.id), ['T2']);
+
+  mutateTask({ home, from: 'human', action: 'delete', taskId: 'T2' });
+  const afterRemove = removeRoomAgent({ home, from: 'human', targetAgentId: 'qoder-reviewer' });
+  assert.deepEqual(afterRemove.room.agents.map(x => x.id), ['dsh-backend']);
+
+  // 切换焦点房间后，新进场的默认 Agent 自动进入新焦点房间
+  setActiveRoom(home, { roomId: 'project-x', projectName: 'X 项目' });
+  const c = joinRoom({ home, agentId: 'claude-lead', host: 'claude', role: 'lead' });
+  assert.equal(c.room.roomId, 'project-x');
+}));

@@ -8,3 +8,5 @@
 # 要让现存工作树也统一成 LF，得显式重签（git rm --cached -r . && git reset --hard）。
 # 本轮没做重签：主树有 Qoder 未提交的 bin/shuttle.mjs，重签会连它一起改字节。
 * text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

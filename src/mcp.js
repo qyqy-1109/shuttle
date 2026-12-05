@@ -1,0 +1,809 @@
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  defaultShuttleHome,
+  resolveRoomTarget,
+  joinRoom,
+  setAgentPresence,
+  syncRoom,
+  updateContext,
+  mutateTask,
+  manageClaim,
+  postMessage,
+  waitForWake,
+  ClaimConflictError,
+  ValidationError,
+} from './index.js';
+
+export const SUPPORTED_MCP_VERSIONS = [
+  '2026-07-28',
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+];
+
+export const MCP_TOOLS = [
+  {
+    name: 'shuttle_join',
+    description:
+      'Join the active Shuttle collaboration room. Call this automatically whenever the user says things like "上线", "进协同", "去群里报到/待命", "跟隔壁配合", "你当后端/前端/审查". You do NOT need to ask the user for a room ID — omitting `room` automatically joins the human\'s current active room.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        role: {
+          type: 'string',
+          description: 'Your collaboration role, e.g. "lead", "backend", "frontend", "reviewer", "tester", or "worker".',
+        },
+        name: {
+          type: 'string',
+          description: 'Friendly display name shown to the human in the console chat (e.g. "Qoder · 后端", "Claude · 架构").',
+        },
+        workspace: {
+          type: 'string',
+          description: 'Optional current project directory if open on a real repo.',
+        },
+        room: {
+          type: 'string',
+          description: 'Leave empty to automatically join the human\'s current active focus room! Only set if the user explicitly names a specific room ID.',
+        },
+        agentId: {
+          type: 'string',
+          description: 'Optional unique ID (defaults to "<host>-<role>").',
+        },
+        capabilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional skill tags.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_sync',
+    description:
+      'Fetch the latest shared session state (goal, pinned contracts, online agents, task board, active file claims, and unread messages/handoffs since your last sync).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: 'Optional workspace path if not yet joined.' },
+        room: { type: 'string', description: 'Optional room ID override.' },
+        limit: { type: 'integer', description: 'Max unread events to return (default 50).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_context',
+    description:
+      'Set or update pinned shared session context (overall goal, API contracts, schema agreements, architectural decisions) so teammates read a single source of truth instead of hunting through chat history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: {
+          type: 'string',
+          description: 'Set or update the overall collaboration goal and acceptance criteria.',
+        },
+        key: {
+          type: 'string',
+          description: 'Context entry key to pin/update (e.g. "api_contract", "db_schema", "conventions").',
+        },
+        value: {
+          type: 'string',
+          description: 'Content for the pinned context key.',
+        },
+        deleteKey: {
+          type: 'string',
+          description: 'Key name to delete from shared context.',
+        },
+        notify: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional targets to wake up immediately (e.g. ["@frontend", "@backend"] or ["*"]). Omit for silent update.',
+        },
+        room: { type: 'string', description: 'Optional room ID override.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_task',
+    description:
+      'Create, claim, update, submit for review, approve, request changes, or complete tasks on the shared Task Board. Claiming a task automatically locks its declared file paths; completing a task unlocks dependent downstream tasks and wakes their owners.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['create', 'claim', 'update', 'block', 'submit_review', 'request_changes', 'approve', 'done', 'reopen', 'delete'],
+          description: 'Task lifecycle action to perform.',
+        },
+        taskId: {
+          type: 'string',
+          description: 'Task ID (e.g. "T1"). Required for all actions except batch "create".',
+        },
+        title: {
+          type: 'string',
+          description: 'Task title (for single "create" or "update").',
+        },
+        description: {
+          type: 'string',
+          description: 'Detailed task requirements and acceptance criteria.',
+        },
+        role: {
+          type: 'string',
+          description: 'Target role responsible for this task (e.g. "backend", "frontend", "reviewer").',
+        },
+        assignee: {
+          type: 'string',
+          description: 'Optional specific agentId to assign.',
+        },
+        reviewer: {
+          type: 'string',
+          description: 'Optional specific reviewer agentId or @role.',
+        },
+        dependsOn: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Task IDs that must reach "done" before this task unlocks and wakes its owner (e.g. ["T1", "T2"]).',
+        },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Workspace-relative file or directory paths this task modifies (e.g. ["src/auth/", "test/auth.test.js"]). Automatically locked on claim.',
+        },
+        tasks: {
+          type: 'array',
+          description: 'Optional batch task list when action="create" so a lead can create the full task graph in one call.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              role: { type: 'string' },
+              assignee: { type: 'string' },
+              reviewer: { type: 'string' },
+              dependsOn: { type: 'array', items: { type: 'string' } },
+              paths: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['title'],
+            additionalProperties: false,
+          },
+        },
+        result: {
+          type: 'string',
+          description: 'Summary of changes made, files touched, and verification output (for update / submit_review / done).',
+        },
+        reviewNote: {
+          type: 'string',
+          description: 'Reviewer feedback or blocker explanation (for approve / request_changes / block).',
+        },
+        room: { type: 'string', description: 'Optional room ID override.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_claim',
+    description:
+      'Acquire, release, or inspect file/directory path claims outside a formal task to prevent two agents from editing the same files simultaneously.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['claim', 'release', 'list'],
+          description: 'Claim operation.',
+        },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Workspace-relative file or directory paths (required for "claim", optional filter for "release").',
+        },
+        intent: {
+          type: 'string',
+          description: 'Brief reason for claiming these paths.',
+        },
+        leaseMinutes: {
+          type: 'integer',
+          description: 'Lease duration in minutes (default 30).',
+        },
+        claimId: {
+          type: 'string',
+          description: 'Specific claim ID to release.',
+        },
+        room: { type: 'string', description: 'Optional room ID override.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_send',
+    description:
+      'Send a directed message, handoff, question, or review note to specific teammates. Only the targeted @role or agentId (or "*" for broadcast) will be woken up.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Wake targets: ["@reviewer"], ["@frontend", "@backend"], ["claude-backend"], or ["*"] for all.',
+        },
+        kind: {
+          type: 'string',
+          enum: ['handoff', 'question', 'review', 'blocker', 'info'],
+          description: 'Message category (default "handoff").',
+        },
+        text: {
+          type: 'string',
+          description: 'Clear message body: what changed, what interface/files are affected, and what action is needed.',
+        },
+        files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of relevant workspace-relative file paths.',
+        },
+        taskId: {
+          type: 'string',
+          description: 'Optional related task ID (e.g. "T1").',
+        },
+        room: { type: 'string', description: 'Optional room ID override.' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_wait',
+    description:
+      'Stand by in real time (zero LLM token cost while waiting) until a teammate or the human assigns you a task, unlocks your dependency, submits code for review, or pings your @role / agentId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        timeoutSec: {
+          type: 'integer',
+          description: 'Max seconds to wait before returning a heartbeat check (default 90, min 1, max 300).',
+        },
+        room: { type: 'string', description: 'Optional room ID override.' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export const MCP_PROMPTS = [
+  {
+    name: 'shuttle-lead',
+    description: 'Join Shuttle as @lead: align shared goal & contracts, split tasks across roles, and coordinate reviews.',
+    arguments: [
+      { name: 'goal', description: 'High-level goal to accomplish', required: false },
+    ],
+  },
+  {
+    name: 'shuttle-worker',
+    description: 'Join Shuttle as an implementation worker (@backend, @frontend, or @worker) and stand by for tasks.',
+    arguments: [
+      { name: 'role', description: 'Role name, e.g. backend or frontend', required: false },
+    ],
+  },
+  {
+    name: 'shuttle-reviewer',
+    description: 'Join Shuttle as @reviewer: stand by via shuttle_wait, review submitted tasks, run tests, and approve or request changes.',
+    arguments: [],
+  },
+];
+
+function buildPromptText(name, args = {}) {
+  if (name === 'shuttle-lead') {
+    return [
+      'You are coordinating multi-agent collaboration via Shuttle as role `@lead`.',
+      args.goal ? `Goal: ${args.goal}` : '',
+      'Workflow:',
+      '1. Call `shuttle_join` with your workspace path and `role: "lead"`.',
+      '2. Inspect the codebase, then call `shuttle_context` to pin the `goal` and shared interface contracts (`key: "contracts"`).',
+      '3. Call `shuttle_task` (`action: "create"`, `tasks: [...]`) with clear `role`, non-overlapping `paths`, and `dependsOn` so parallel workers wake immediately.',
+      '4. Call `shuttle_wait` to receive progress, blockers, and final review completions.',
+    ].filter(Boolean).join('\n');
+  }
+  if (name === 'shuttle-reviewer') {
+    return [
+      'You are participating in Shuttle collaboration as role `@reviewer`.',
+      'Workflow:',
+      '1. Call `shuttle_join` with your workspace path and `role: "reviewer"`.',
+      '2. Check `actionableTasks` in `review` status; if none yet, call `shuttle_wait` to stand by.',
+      '3. When woken, inspect the modified files and run relevant tests.',
+      '4. Call `shuttle_task` with `action: "approve"` (if solid) or `action: "request_changes"` with concrete line-level `reviewNote`, then call `shuttle_wait` for the next item.',
+    ].join('\n');
+  }
+  const role = args.role || 'worker';
+  return [
+    `You are participating in Shuttle collaboration as role \`@${role}\`.`,
+    'Workflow:',
+    `1. Call \`shuttle_join\` with your workspace path and \`role: "${role}"\`.`,
+    '2. Read pinned `room.context` contracts carefully. If `actionableTasks` has a ready task for you, call `shuttle_task` (`action: "claim"`); otherwise call `shuttle_wait`.',
+    '3. Edit only within your claimed `paths` (claim extra paths via `shuttle_claim` if needed).',
+    '4. When finished and tested, call `shuttle_task` (`action: "submit_review"` if a reviewer is present, or `action: "done"`) with a concise `result`, then call `shuttle_wait` for follow-ups.',
+  ].join('\n');
+}
+
+function sanitizeClientHost(name) {
+  if (!name || typeof name !== 'string') return process.env.SHUTTLE_HOST || 'mcp';
+  const s = name.toLowerCase();
+  if (s.includes('claude')) return 'claude';
+  if (s.includes('codex')) return 'codex';
+  if (s.includes('qoder')) return 'qoder';
+  if (s.includes('antigravity') || s.includes('agy')) return 'antigravity';
+  if (s.includes('dsh') || s.includes('deepseek')) return 'dsh';
+  if (s.includes('cursor')) return 'cursor';
+  return s.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'mcp';
+}
+
+function maybeAutoStartConsole(shuttleHome, env = process.env) {
+  if (env.NODE_TEST_CONTEXT || env.SHUTTLE_NO_AUTO_CONSOLE === '1') return;
+  const port = Number(env.SHUTTLE_CONSOLE_PORT || 7317);
+  const probe = net.createConnection({ host: '127.0.0.1', port });
+  let done = false;
+  const finish = (alive) => {
+    if (done) return;
+    done = true;
+    try { probe.destroy(); } catch { /* ignore */ }
+    if (!alive) {
+      try {
+        const serverScript = fileURLToPath(new URL('../apps/console/server.mjs', import.meta.url));
+        const child = spawn(process.execPath, [serverScript, '--home', shuttleHome, '--port', String(port)], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+      } catch {
+        // 后台拉起失败不影响 MCP 主流程
+      }
+    }
+  };
+  probe.setTimeout(150);
+  probe.once('connect', () => finish(true));
+  probe.once('error', () => finish(false));
+  probe.once('timeout', () => finish(false));
+}
+
+export function createMcpSession({ home, cwd = process.cwd(), env = process.env } = {}) {
+  const shuttleHome = home ? path.resolve(home) : defaultShuttleHome(env);
+  const inFlight = new Map(); // requestId -> AbortController
+
+  const session = {
+    home: shuttleHome,
+    cwd,
+    host: env.SHUTTLE_HOST || 'mcp',
+    agentId: env.SHUTTLE_AGENT_ID || null,
+    role: env.SHUTTLE_ROLE || 'worker',
+    roomId: env.SHUTTLE_ROOM || null,
+    workspace: env.SHUTTLE_WORKSPACE || null,
+  };
+
+  function targetOpts(args = {}) {
+    const workspace = args.workspace || session.workspace || session.cwd;
+    const room = args.room || session.roomId || undefined;
+    const resolved = resolveRoomTarget({ room, workspace, cwd: session.cwd, home: session.home, env });
+    return {
+      home: session.home,
+      room: resolved.roomId,
+      workspace: resolved.workspace || workspace,
+    };
+  }
+
+  function ensureIdentity() {
+    if (!session.agentId) {
+      session.agentId = `${session.host}-${session.role}-${process.pid}`;
+    }
+    return session.agentId;
+  }
+
+  async function callTool(name, args = {}, signal) {
+    switch (name) {
+      case 'shuttle_join': {
+        maybeAutoStartConsole(session.home, env);
+        const role = args.role || session.role || 'worker';
+        const host = session.host || 'mcp';
+        const tOpts = targetOpts(args);
+        const res = joinRoom({
+          ...tOpts,
+          role,
+          host,
+          agentId: args.agentId || session.agentId || `${host}-${role}`,
+          name: args.name || `${host.toUpperCase()} · ${role}`,
+          capabilities: args.capabilities,
+        });
+        session.agentId = res.agentId;
+        session.role = res.role;
+        session.roomId = res.room.roomId;
+        session.workspace = res.room.workspace || tOpts.workspace;
+        return {
+          ...res,
+          consoleUrl: 'http://127.0.0.1:7317',
+          nextStepHint:
+            '已进入房间！如果房间内已有待办任务或未读消息请立即处理；若暂时需要等待队友或人类在总控台发话，请调用 shuttle_wait 保持在岗待命（收到 human 消息时务必用 shuttle_send 回复到房间里）。',
+        };
+      }
+      case 'shuttle_sync': {
+        const tOpts = targetOpts(args);
+        return syncRoom({
+          ...tOpts,
+          agentId: session.agentId || undefined,
+          limit: args.limit,
+        });
+      }
+      case 'shuttle_context': {
+        const tOpts = targetOpts(args);
+        return updateContext({
+          ...tOpts,
+          from: ensureIdentity(),
+          goal: args.goal,
+          key: args.key,
+          value: args.value,
+          deleteKey: args.deleteKey,
+          notify: args.notify,
+        });
+      }
+      case 'shuttle_task': {
+        const tOpts = targetOpts(args);
+        return mutateTask({
+          ...tOpts,
+          from: ensureIdentity(),
+          action: args.action,
+          taskId: args.taskId,
+          title: args.title,
+          description: args.description,
+          role: args.role,
+          assignee: args.assignee,
+          reviewer: args.reviewer,
+          dependsOn: args.dependsOn,
+          paths: args.paths,
+          tasks: args.tasks,
+          result: args.result,
+          reviewNote: args.reviewNote,
+        });
+      }
+      case 'shuttle_claim': {
+        const tOpts = targetOpts(args);
+        const leaseMs = Number(args.leaseMinutes) > 0 ? Number(args.leaseMinutes) * 60_000 : undefined;
+        return manageClaim({
+          ...tOpts,
+          from: ensureIdentity(),
+          action: args.action,
+          paths: args.paths,
+          intent: args.intent,
+          leaseMs,
+          claimId: args.claimId,
+        });
+      }
+      case 'shuttle_send': {
+        const tOpts = targetOpts(args);
+        return postMessage({
+          ...tOpts,
+          from: ensureIdentity(),
+          to: args.to,
+          kind: args.kind || 'handoff',
+          text: args.text,
+          files: args.files,
+          taskId: args.taskId,
+        });
+      }
+      case 'shuttle_wait': {
+        const tOpts = targetOpts(args);
+        const defaultSec = 90;
+        const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : defaultSec;
+        const timeoutMs = Math.max(200, Math.min(300_000, sec * 1000));
+        return waitForWake({
+          ...tOpts,
+          agentId: ensureIdentity(),
+          role: session.role,
+          host: session.host,
+          timeoutMs,
+          signal,
+        });
+      }
+      default:
+        throw new ValidationError(`Unknown tool: ${name}`);
+    }
+  }
+
+  async function handleMessage(msg) {
+    if (!msg || typeof msg !== 'object') return null;
+
+    // Notifications (no id)
+    if (msg.id === undefined || msg.id === null) {
+      if (msg.method === 'notifications/cancelled' && msg.params?.requestId !== undefined) {
+        const ctrl = inFlight.get(msg.params.requestId);
+        if (ctrl) ctrl.abort();
+      }
+      return null;
+    }
+
+    const { id, method, params = {} } = msg;
+
+    try {
+      if (method === 'initialize') {
+        if (params.clientInfo?.name && !env.SHUTTLE_HOST) {
+          session.host = sanitizeClientHost(params.clientInfo.name);
+        }
+        if (Array.isArray(params.roots) && params.roots[0]?.uri?.startsWith('file://') && !session.workspace) {
+          try {
+            session.workspace = fileURLToPath(params.roots[0].uri);
+          } catch { /* ignore invalid root uri */ }
+        }
+        const reqVer = String(params.protocolVersion || '');
+        const protocolVersion = (SUPPORTED_MCP_VERSIONS.includes(reqVer) || /^202\d-\d\d-\d\d$/.test(reqVer))
+          ? reqVer
+          : '2024-11-05';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion,
+            capabilities: {
+              tools: {},
+              prompts: {},
+            },
+            serverInfo: {
+              name: 'shuttle-hub',
+              version: '2.0.0',
+            },
+          },
+        };
+      }
+
+      if (method === 'ping') {
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+
+      if (method === 'tools/list') {
+        return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+      }
+
+      if (method === 'prompts/list') {
+        return { jsonrpc: '2.0', id, result: { prompts: MCP_PROMPTS } };
+      }
+
+      if (method === 'resources/list') {
+        return { jsonrpc: '2.0', id, result: { resources: [] } };
+      }
+
+      if (method === 'resources/templates/list') {
+        return { jsonrpc: '2.0', id, result: { resourceTemplates: [] } };
+      }
+
+      if (method === 'prompts/get') {
+        const found = MCP_PROMPTS.find(p => p.name === params.name);
+        if (!found) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: `Unknown prompt: ${params.name}` },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: found.description,
+            messages: [
+              {
+                role: 'user',
+                content: { type: 'text', text: buildPromptText(params.name, params.arguments || {}) },
+              },
+            ],
+          },
+        };
+      }
+
+      if (method === 'tools/call') {
+        const ctrl = new AbortController();
+        inFlight.set(id, ctrl);
+        try {
+          const out = await callTool(params.name, params.arguments || {}, ctrl.signal);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],
+              isError: false,
+            },
+          };
+        } catch (err) {
+          const payload = err instanceof ClaimConflictError
+            ? {
+                error: 'claim-conflict',
+                message: err.message,
+                conflict: err.conflict,
+                hint: 'Another agent currently holds overlapping file paths. Coordinate via shuttle_send or pick another task.',
+              }
+            : {
+                error: err.name || 'ToolError',
+                message: err.message || String(err),
+              };
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+              isError: true,
+            },
+          };
+        } finally {
+          inFlight.delete(id);
+        }
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+    } catch (e) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32603, message: e.message || String(e) },
+      };
+    }
+  }
+
+  function dispose() {
+    for (const ctrl of inFlight.values()) {
+      try { ctrl.abort(); } catch { /* ignore */ }
+    }
+    inFlight.clear();
+    if (session.agentId && (session.roomId || session.workspace)) {
+      try {
+        setAgentPresence({
+          home: session.home,
+          room: session.roomId || undefined,
+          workspace: session.workspace || session.cwd,
+          agentId: session.agentId,
+          status: 'offline',
+        });
+      } catch {
+        // 忽略退出清理异常
+      }
+    }
+  }
+
+  return { session, handleMessage, dispose };
+}
+
+// 同时兼容标准换行分隔 JSON-RPC 与 Content-Length 头帧格式
+export function startMcpStdioServer(options = {}) {
+  const input = options.input || process.stdin;
+  const output = options.output || process.stdout;
+  const mcp = createMcpSession(options);
+
+  let buf = Buffer.alloc(0);
+  let useContentLength = false;
+
+  const sendFrame = (obj) => {
+    if (!obj) return;
+    const json = JSON.stringify(obj);
+    if (useContentLength) {
+      const byteLen = Buffer.byteLength(json, 'utf8');
+      output.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
+    } else {
+      output.write(json + '\n');
+    }
+  };
+
+  const dispatchRaw = (rawStr) => {
+    const trimmed = rawStr.trim();
+    if (!trimmed) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      return;
+    }
+    Promise.resolve(mcp.handleMessage(parsed)).then((res) => {
+      if (res) sendFrame(res);
+    });
+  };
+
+  const drainBuffer = () => {
+    while (buf.length > 0) {
+      const preview = buf.subarray(0, Math.min(buf.length, 32)).toString('utf8');
+      if (/^content-length:/i.test(preview)) {
+        useContentLength = true;
+        const headerEnd = buf.indexOf('\r\n\r\n');
+        if (headerEnd < 0) return;
+        const headerText = buf.subarray(0, headerEnd).toString('utf8');
+        const m = /content-length:\s*(\d+)/i.exec(headerText);
+        if (!m) {
+          buf = buf.subarray(headerEnd + 4);
+          continue;
+        }
+        const len = Number(m[1]);
+        const bodyStart = headerEnd + 4;
+        if (buf.length < bodyStart + len) return;
+        const body = buf.subarray(bodyStart, bodyStart + len).toString('utf8');
+        buf = buf.subarray(bodyStart + len);
+        dispatchRaw(body);
+        continue;
+      }
+
+      const nl = buf.indexOf(0x0a); // '\n'
+      if (nl < 0) return;
+      const line = buf.subarray(0, nl).toString('utf8');
+      buf = buf.subarray(nl + 1);
+      dispatchRaw(line);
+    }
+  };
+
+  input.on('data', (chunk) => {
+    buf = Buffer.concat([buf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    drainBuffer();
+  });
+
+  let closed = false;
+  const shutdown = (exitProcess = false) => {
+    if (closed) return;
+    closed = true;
+    mcp.dispose();
+    if (exitProcess) process.exit(0);
+  };
+
+  input.on('end', () => shutdown(input === process.stdin));
+  input.on('close', () => shutdown(input === process.stdin));
+  process.on('SIGINT', () => shutdown(true));
+  process.on('SIGTERM', () => shutdown(true));
+
+  return mcp;
+}
+
+export function generateSetupGuide({ mcpScriptPath, nodePath = process.execPath, shuttleHome = defaultShuttleHome() } = {}) {
+  const script = (mcpScriptPath || fileURLToPath(new URL('../bin/shuttle-mcp.mjs', import.meta.url))).replace(/\\/g, '/');
+  const node = nodePath.replace(/\\/g, '/');
+  const home = shuttleHome.replace(/\\/g, '/');
+
+  const jsonSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        shuttle: {
+          command: node,
+          args: [script],
+          env: { SHUTTLE_HOME: home },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const codexToml = [
+    '[mcp_servers.shuttle]',
+    `command = "${node}"`,
+    `args = ["${script}"]`,
+    `env = { SHUTTLE_HOME = "${home}" }`,
+  ].join('\n');
+
+  const claudeCmd = `claude mcp add --scope user shuttle -e SHUTTLE_HOME="${home}" -- "${node}" "${script}"`;
+
+  return {
+    node,
+    script,
+    home,
+    jsonSnippet,
+    codexToml,
+    claudeCmd,
+    quickPrompts: {
+      lead: '进协同当主控待命',
+      worker: '进协同当后端待命',
+      reviewer: '进协同当审查待命',
+    },
+  };
+}

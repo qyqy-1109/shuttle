@@ -23,13 +23,15 @@ export function validate(root, channel, { identities = {}, checkIdentity = false
       return { ok: false, count, brokenAt: { line: i + 1, seq: msg.seq, reason: 'chain-break' }, marks };
     }
     count++;
+    const isStr = s => typeof s === 'string' && s.trim().length > 0;
+    const hasValidRepro = r => r && isStr(r.cmd) && isStr(r.cwd) && isStr(r.env);
     const reasons = [];
     if (msg.act === 'critique' && (!msg.evidence || msg.evidence.length === 0)) {
       reasons.push('critique-no-evidence');
     }
-    const measures = (msg.evidence ?? []).filter(e => e.kind === 'measure');
+    const measures = (msg.evidence ?? []).filter(e => e && e.kind === 'measure');
     if (msg.act === 'measure' && measures.length === 0) reasons.push('measure-no-evidence');
-    if (measures.some(e => !e.repro || !e.repro.cmd)) reasons.push('measure-no-repro');
+    if (measures.some(e => !hasValidRepro(e.repro))) reasons.push('measure-no-repro');
     if (reasons.length) marks.push({ seq: msg.seq, id: msg.id, mark: 'opinion', reasons });
     if (msg.act === 'approve' || msg.act === 'reject') {
       if (identities[msg.from]?.kind !== 'human') {
