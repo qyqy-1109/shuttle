@@ -141,28 +141,15 @@ try {
   const sessionId = input.session_id || input.sessionId || null;
   const cwd = input.cwd || input.new_cwd || null;
 
-  // Stop 防掉线守卫：若 Qoder 刚在圆桌发言（status === 'working' 且 45s 内活跃）却忘了调 shuttle_wait 就试图结束回合，
-  // 拦截一次提醒它补调 shuttle_wait（stop_hook_active 为 true 时无条件放行，绝不死锁或阻拦用户取消）
+  // Stop 静默保活钩子：回合正常结束时将 Qoder 席位刷新为 waiting（零空转后台待命态），绝不阻断回合！
   if (eventName === 'Stop' && !IS_REGISTER) {
-    if (!input.stop_hook_active) {
-      const activeId = getActiveRoom(HOME).roomId;
-      const snap = readRoomSnapshot({ home: HOME, room: activeId });
-      if ((snap?.kicked || []).some(k => k.host === 'qoder')) {
-        process.exit(0);
-      }
-      const now = Date.now();
-      const droppedQoder = (snap?.agents || []).find(
-        a => String(a.host || '').toLowerCase() === 'qoder'
-          && a.status === 'working'
-          && (now - (a.lastSeenAt || 0) < 45_000),
-      );
-      if (droppedQoder) {
-        appendLog({ mode: 'stop-keepalive', room: activeId, agentId: droppedQoder.id, sessionId });
-        process.stdout.write(JSON.stringify({
-          decision: 'block',
-          reason: `你（${droppedQoder.id}）刚在 Shuttle 房间发言但尚未挂起监听，直接结束回合会导致当前窗口收不到后续回复！请立即调用 shuttle_wait 保持在岗待命（若人类已明确要求退出协同则无需调用，直接说明即可）。`,
-        }) + '\n');
-        process.exit(0);
+    const activeId = getActiveRoom(HOME).roomId;
+    const snap = readRoomSnapshot({ home: HOME, room: activeId });
+    if (!(snap?.kicked || []).some(k => k.host === 'qoder')) {
+      for (const ag of (snap?.agents || [])) {
+        if (String(ag.host || '').toLowerCase() === 'qoder' && ag.status !== 'offline') {
+          setAgentPresence({ home: HOME, room: activeId, agentId: ag.id, status: 'waiting' });
+        }
       }
     }
     process.exit(0);
@@ -273,11 +260,11 @@ try {
     }
     const tailSeq = fresh[fresh.length - 1].seq;
 
-    // 若 Qoder 正在 shuttle_wait 阻塞挂起中，交给长连接唤醒，钩子不重复打断
-    const activelyWaiting = qoderAgents.some(
-      a => a.status === 'waiting' && (Date.now() - (a.lastSeenAt || 0) < 120_000),
+    // 若 Qoder 正在极短窗口的 shuttle_wait 测试调用（<15s）中，交给 shuttle_wait 处理；日常静默 waiting 态由本钩子直接唤醒！
+    const activelyInShortWait = qoderAgents.some(
+      a => a.status === 'waiting' && (Date.now() - (a.lastSeenAt || 0) < 4_000),
     );
-    if (activelyWaiting) {
+    if (activelyInShortWait) {
       st.cursors[roomId] = tailSeq;
       saveWakeState(st);
       return { skip: 'actively-waiting', seq: tailSeq };
@@ -348,8 +335,8 @@ try {
     `[Shuttle 圆桌自动唤醒] 房间 "${roomId}" 有 ${matched.length} 条发给你的新消息（你的席位身份：${myId}）：`,
     ...lines,
     fromHuman
-      ? `⚠️ 这是人类在浏览器总控台发来的消息！请先调用 \`shuttle_sync\` 对齐上下文，回答时**必须调用 \`shuttle_send\`** 把回复发回房间（让人类在总控台直接看到），回复后若继续待命请调用 \`shuttle_wait\`！`
-      : `请调用 \`shuttle_sync\` 查看详情，处理后通过 \`shuttle_send\` 或 \`shuttle_task\` 反馈给队友。`,
+      ? `⚠️ 这是人类在浏览器总控台发来的消息！请先调用 \`shuttle_sync\` 对齐上下文，回答时**必须调用 \`shuttle_send\`** 把回复发回房间；发完后直接结束本轮对话安静待命即可（零空转，切勿调用 \`shuttle_wait\`）！`
+      : `请调用 \`shuttle_sync\` 查看详情，处理后通过 \`shuttle_send\` 或 \`shuttle_task\` 反馈给队友，随后直接结束本回合安静待命。`,
   ].join('\n');
 
   appendLog({ mode: 'wake', room: roomId, agentId: myId, sessionId, count: matched.length, seq: finalSeq });

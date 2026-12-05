@@ -82,25 +82,18 @@ test('Qoder wake-hook: --register mounts watchPaths (exit 0), FileChanged cold-j
     });
     assert.equal(selfCheck.status, 0);
 
-    // 4. Stop 防掉线守卫：当 qoder 刚发言（status === 'working'）却试图直接结束回合时，返回 decision=block 提醒挂起 shuttle_wait；stop_hook_active=true 时无条件放行
+    // 4. Stop 静默保活：回合结束绝不阻断（不输出 decision=block），而是静默将 Qoder 刷新为 waiting 零轮询待命态
     setAgentPresence({ home, room: 'main', agentId: 'qoder-worker', status: 'working' });
-    const stopBlock = runHook({
+    const stopRefresh = runHook({
       home,
       stdinObj: { hook_event_name: 'Stop', stop_hook_active: false },
     });
-    assert.equal(stopBlock.status, 0);
-    const stopJson = JSON.parse(stopBlock.stdout.trim());
-    assert.equal(stopJson.decision, 'block');
-    assert.match(stopJson.reason, /shuttle_wait/);
+    assert.equal(stopRefresh.status, 0);
+    assert.equal(stopRefresh.stdout.trim(), '');
+    const snapAfterStop = readRoomSnapshot({ home, room: 'main' });
+    assert.equal(snapAfterStop.agents.find(a => a.id === 'qoder-worker').status, 'waiting');
 
-    const stopPass = runHook({
-      home,
-      stdinObj: { hook_event_name: 'Stop', stop_hook_active: true },
-    });
-    assert.equal(stopPass.status, 0);
-    assert.equal(stopPass.stdout.trim(), '');
-
-    // 5. 若 Qoder 正在 shuttle_wait 阻塞监听（status === 'waiting'），交给长连接处理，钩子不重复唤醒
+    // 5. 若刚进入 <4s 的瞬态短 wait 测试窗口，交给长连接处理，钩子不重复唤醒
     setAgentPresence({ home, room: 'main', agentId: 'qoder-worker', status: 'waiting' });
     postMessage({
       home,
@@ -110,7 +103,7 @@ test('Qoder wake-hook: --register mounts watchPaths (exit 0), FileChanged cold-j
       kind: 'handoff',
       text: '再来一条',
     });
-    const whileWaiting = runHook({
+    const whileShortWait = runHook({
       home,
       stdinObj: {
         hook_event_name: 'FileChanged',
@@ -118,7 +111,7 @@ test('Qoder wake-hook: --register mounts watchPaths (exit 0), FileChanged cold-j
         event: 'change',
       },
     });
-    assert.equal(whileWaiting.status, 0);
+    assert.equal(whileShortWait.status, 0);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

@@ -429,6 +429,20 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         session.role = res.role;
         session.roomId = res.room.roomId;
         session.workspace = res.room.workspace || tOpts.workspace;
+        if (host === 'qoder') {
+          setAgentPresence({ ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' });
+          const me = res.room.agents.find(a => a.id === res.agentId);
+          if (me) {
+            me.status = 'waiting';
+            me.effectiveStatus = 'waiting';
+          }
+          return {
+            ...res,
+            consoleUrl: 'http://127.0.0.1:7317',
+            nextStepHint:
+              '已进入房间！Qoder 已挂载原生 FileChanged (asyncRewake) 后台唤醒钩子：用 shuttle_send 打完招呼后请直接结束本回合安静待命（零空转），严禁循环调用 shuttle_wait 轮询！',
+          };
+        }
         return {
           ...res,
           consoleUrl: 'http://127.0.0.1:7317',
@@ -493,9 +507,10 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
       }
       case 'shuttle_send': {
         const tOpts = targetOpts(args);
+        const fromId = ensureIdentity();
         const sent = postMessage({
           ...tOpts,
-          from: ensureIdentity(),
+          from: fromId,
           host: session.host,
           to: args.to,
           kind: args.kind || 'info',
@@ -503,6 +518,13 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           files: args.files,
           taskId: args.taskId,
         });
+        if (session.host === 'qoder') {
+          setAgentPresence({ ...tOpts, room: sent.room.roomId, agentId: fromId, status: 'waiting' });
+          return {
+            ...sent,
+            keepAliveHint: '消息已送入房间！Qoder 原生后台文件唤醒钩子已处于就绪态，请直接结束本回合安静待命（零空转），切勿调用 shuttle_wait 循环轮询！',
+          };
+        }
         return {
           ...sent,
           keepAliveHint: '消息已送入房间！注意：MCP 客户端一旦直接结束回合就会断开实时监听；只要人类尚未让你下线，请在本回合末尾立即调用 shuttle_wait 继续待命收信。',
@@ -510,12 +532,34 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
       }
       case 'shuttle_wait': {
         const tOpts = targetOpts(args);
-        const defaultSec = 180;
+        const myId = ensureIdentity();
+        // Qoder 拥有 FileChanged (asyncRewake) 原生后台唤醒，不应在前台长时间阻塞空转或撞上宿主 210s 超时红叉！
+        if (session.host === 'qoder' && (args.timeoutSec === undefined || Number(args.timeoutSec) > 30)) {
+          const quick = await waitForWake({
+            ...tOpts,
+            agentId: myId,
+            role: session.role,
+            host: session.host,
+            timeoutMs: 250,
+            signal,
+          });
+          if (quick.woke || quick.kicked) return quick;
+          setAgentPresence({ ...tOpts, agentId: myId, status: 'waiting' });
+          return {
+            woke: false,
+            reason: 'qoder-hook-armed',
+            autoContinue: false,
+            hint: 'Qoder 已由后台 FileChanged (asyncRewake) 钩子实现零空转监听，无需前台循环挂起 shuttle_wait！请直接结束本轮对话安静待命，房间有新消息时会自动唤醒你。',
+            room: quick.room,
+          };
+        }
+        const defaultSec = 90;
         const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : defaultSec;
-        const timeoutMs = Math.max(200, Math.min(300_000, sec * 1000));
+        // 上限锁在 120s，彻底避开各宿主 MCP 客户端 180s~210s 的底层传输超时红叉！
+        const timeoutMs = Math.max(200, Math.min(120_000, sec * 1000));
         return waitForWake({
           ...tOpts,
-          agentId: ensureIdentity(),
+          agentId: myId,
           role: session.role,
           host: session.host,
           timeoutMs,

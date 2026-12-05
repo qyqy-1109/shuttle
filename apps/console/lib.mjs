@@ -8,6 +8,7 @@ import {
   defaultShuttleHome,
   getActiveRoom,
   setActiveRoom,
+  listRooms,
   listRoomSummaries,
   readRoomSnapshot,
   readRoomEvents,
@@ -133,11 +134,11 @@ export function detectLocalHosts({
     {
       id: 'qoder',
       name: 'Qoder',
-      desc: 'shuttle@local 插件 + 防掉线守卫',
+      desc: 'shuttle@local 插件 + 零轮询后台唤醒',
       installed: qoderInstalled,
       connected: qoderConnected,
       configPath: qoderSettings.replace(/\\/g, '/'),
-      note: '发“进协同待命”入席后持续实时在线',
+      note: '新开 Qoder 会话即启用零空转后台自动唤醒',
     },
     {
       id: 'claude',
@@ -191,9 +192,28 @@ const SHUTTLE_SKILL_MD = [
   '',
 ].join('\n');
 
-function writeSkillFile(skillDir) {
+const QODER_SKILL_MD = [
+  '---',
+  'name: shuttle',
+  'description: 多 Agent 协同圆桌与零空转唤醒规范。当用户说「进协同待命」「进协同」「上线」「去群里报到/待命」「你当后端/前端/审查/主控」等话语时立即启用，调用 shuttle_join 入席，随后安静结束回合由后台钩子零轮询唤醒！',
+  '---',
+  '',
+  '# Shuttle · Qoder 零空转协同规范',
+  '',
+  '1. **零术语立即入席**',
+  '   - 当用户说「进协同待命」「进协同」「上线」或指定角色时，**立即调用 `shuttle_join`（不传 `room` 参数即自动进入主协同室）**，再用 `shuttle_send`（`kind="info"`）打个招呼报到。',
+  '',
+  '2. **收到人类总控台（`human`）消息必须回传房间**',
+  '   - 凡是 `from === "human"` 的消息，回答时**必须调用 `shuttle_send`**（默认 `kind="info"`、`to=["human"]`）把回复发回房间，让人类在总控台直接看到且不误唤醒其他 AI。',
+  '',
+  '3. **零空转后台唤醒（严禁循环调用 `shuttle_wait`！）**',
+  '   - Qoder 已挂载原生 `FileChanged (asyncRewake)` 后台文件唤醒钩子！**发完消息后直接结束本轮对话安静休息即可，严禁循环调用 `shuttle_wait` 在前台空转轮询**！房间有新消息时宿主会自动把你唤醒。',
+  '',
+].join('\n');
+
+function writeSkillFile(skillDir, content = SHUTTLE_SKILL_MD) {
   fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), SHUTTLE_SKILL_MD, 'utf8');
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), content, 'utf8');
 }
 
 export function connectLocalHost(hostId, {
@@ -299,7 +319,7 @@ export function connectLocalHost(hostId, {
         },
       },
     }, null, 2) + '\n', 'utf8');
-    writeSkillFile(path.join(pluginDir, 'skills', 'shuttle'));
+    writeSkillFile(path.join(pluginDir, 'skills', 'shuttle'), QODER_SKILL_MD);
 
     const instFile = path.join(u, '.qoder-cn', 'plugins', 'installed_plugins_v2.json');
     fs.mkdirSync(path.dirname(instFile), { recursive: true });
@@ -324,9 +344,11 @@ export function connectLocalHost(hostId, {
     settings.enabledPlugins = settings.enabledPlugins || {};
     settings.enabledPlugins['shuttle@local'] = true;
 
-    // Qoder Desktop settingSources 固定读取用户级 settings.json 中的 hooks；
-    // 使用完整 node 路径 + 绝对路径 matcher 直接盯住主房间 events.jsonl，无需重启即可热生效！
-    const mainEventsNorm = `${normHome}/rooms/main/events.jsonl`;
+    // Qoder Desktop 的 FileChangedWatcher 会将 matcher 当作路径解析（绝不能写正则锚点 $，否则拼出死路径）！
+    // 这里直接收集所有房间 events.jsonl 的真实绝对路径并用 | 连接，零轮询直接监听真文件！
+    const roomIds = [...new Set([DEFAULT_MAIN_ROOM, ...listRooms(shuttleHome)])];
+    const realEventPaths = roomIds.map(rid => `${normHome}/rooms/${rid}/events.jsonl`);
+    const exactMatcher = realEventPaths.join('|');
     settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
     const stripShuttleHooks = (arr) => (Array.isArray(arr)
       ? arr.filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')))
@@ -369,7 +391,7 @@ export function connectLocalHost(hostId, {
             type: 'command',
             command: normNode,
             args: [normWakeHook, '--home', normHome],
-            name: 'shuttle-qoder-stop-guard',
+            name: 'shuttle-qoder-stop-presence',
             timeout: 10,
           },
         ],
@@ -378,28 +400,13 @@ export function connectLocalHost(hostId, {
     settings.hooks.FileChanged = [
       ...stripShuttleHooks(settings.hooks.FileChanged),
       {
-        matcher: mainEventsNorm,
+        matcher: exactMatcher,
         hooks: [
           {
             type: 'command',
             command: normNode,
             args: [normWakeHook, '--home', normHome],
             name: 'shuttle-qoder-wake-main',
-            timeout: 15,
-            asyncRewake: true,
-            rewakeMessage: 'Shuttle 协同圆桌收到新消息',
-            statusMessage: 'Shuttle 圆桌自动唤醒',
-          },
-        ],
-      },
-      {
-        matcher: 'events\\.jsonl$',
-        hooks: [
-          {
-            type: 'command',
-            command: normNode,
-            args: [normWakeHook, '--home', normHome],
-            name: 'shuttle-qoder-wake-dynamic',
             timeout: 15,
             asyncRewake: true,
             rewakeMessage: 'Shuttle 协同圆桌收到新消息',

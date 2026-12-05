@@ -8,7 +8,8 @@ import { resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js
 import { findRoomClaimConflict, pruneExpiredClaims, pathsOverlap, normClaimPath } from './claims.js';
 
 export const DEFAULT_CLAIM_LEASE_MS = 30 * 60 * 1000; // 30 分钟默认路径锁租约
-export const STALE_AGENT_MS = 10 * 60 * 1000;         // 10 分钟无心跳视为离线
+export const STALE_AGENT_MS = 10 * 60 * 1000;         // 轮询型 MCP 客户端 10 分钟无心跳视为离线
+export const HOOK_IDLE_AGENT_MS = 2 * 60 * 60 * 1000; // DSH / Qoder 零轮询后台钩子端 2 小时静默保活期
 export const MAX_AUTONOMOUS_WAKE_HOPS = 4;            // 无人类介入时连续 AI 互唤熔断阈值（防雪崩刷屏）
 export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'blocked', 'done'];
 export const MESSAGE_KINDS = ['handoff', 'question', 'review', 'blocker', 'info'];
@@ -449,7 +450,10 @@ function commitEvent(resolved, state, partial) {
 
 export function formatRoomView(state, { agentId, now = Date.now() } = {}) {
   const agents = Object.values(state.agents || {}).map(ag => {
-    const stale = ag.status !== 'offline' && (now - (ag.lastSeenAt || 0) > STALE_AGENT_MS);
+    const h = String(ag.host || '').toLowerCase();
+    const isZeroPollHost = (h === 'dsh' || h === 'qoder') && ag.status === 'waiting';
+    const ttl = isZeroPollHost ? HOOK_IDLE_AGENT_MS : STALE_AGENT_MS;
+    const stale = ag.status !== 'offline' && (now - (ag.lastSeenAt || 0) > ttl);
     return {
       ...ag,
       effectiveStatus: stale ? 'offline' : ag.status,
@@ -1418,7 +1422,7 @@ export async function waitForWake(options = {}) {
         return;
       }
       options.signal.addEventListener('abort', () => {
-        setAgentPresence({ ...options, agentId, status: 'offline' });
+        // 单次请求被取消时不误标 offline（进程真正退出由 mcp.dispose 负责置 offline）
         finish({ woke: false, reason: 'aborted' });
       }, { once: true });
     }

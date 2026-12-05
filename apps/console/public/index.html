@@ -996,7 +996,7 @@ let QUICK_ROLE = 'backend';
 let REWORK_OPEN_TASK = null;
 
 const ROLE_CN = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' };
-const AUTO_WAKE_HOSTS = new Set(['dsh']);
+const AUTO_WAKE_HOSTS = new Set(['dsh', 'qoder']);
 const HOST_META = {
   dsh: { name: 'DSH', mono: 'DS', cls: 'h-dsh' },
   qoder: { name: 'Qoder', mono: 'Qo', cls: 'h-qoder' },
@@ -1705,7 +1705,7 @@ function renderTargetChips() {
       if (cleanTarget === 'dsh') {
         hintTxt.textContent = `已选定 @${hTitle}：只要 DSH 已打开对话窗口会自动唤醒入席；若未打开，去 DSH 发一句“进协同待命”即可`;
       } else if (cleanTarget === 'qoder') {
-        hintTxt.textContent = `当前无活跃 Qoder 席位：请先去 Qoder 窗口发一句“进协同待命”入席（入席后由防掉线守卫保持全程实时在线）`;
+        hintTxt.textContent = `已选定 @${hTitle}：新开的 Qoder 会话已启用零轮询后台自动唤醒；若为旧窗口可新开对话发一句“进协同待命”`;
       } else {
         hintTxt.textContent = `${hTitle} 为标准 MCP 端（无后台常驻监听）：请先去 ${hTitle} 发一句“进协同待命”入席，入席后即可实时唤醒互聊`;
       }
