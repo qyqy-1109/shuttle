@@ -3,14 +3,26 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { defaultShuttleHome, listRooms, ValidationError, ClaimConflictError, RoomAccessDeniedError } from '../../src/index.js';
+import {
+  defaultShuttleHome,
+  listRooms,
+  resolveRoomTarget,
+  rebuildRoomState,
+  waitForWake,
+  hubInfoPath,
+  ValidationError,
+  ClaimConflictError,
+  RoomAccessDeniedError,
+} from '../../src/index.js';
 import {
   MAX_REQUEST_BYTES,
   verifyConsoleRequest,
   getConsoleOverview,
   getRoomDetail,
   handleConsoleAction,
+  handleAgentHubRpc,
 } from './lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,8 +38,16 @@ const USER_HOME = path.resolve(opt('user-home', os.homedir()));
 const PORT = Number(opt('port', 7317));
 const HUMAN = opt('human', 'human');
 const DEFAULT_WS = opt('workspace', process.cwd());
+const HUB_TOKEN = randomBytes(24).toString('hex');
 
 fs.mkdirSync(path.join(HOME, 'rooms'), { recursive: true });
+
+// 启动时从 events.jsonl 权威重放对齐一次所有房间快照，自动修复任何旧版本残留的脏 state.json
+for (const rid of listRooms(HOME)) {
+  try {
+    rebuildRoomState({ home: HOME, room: rid });
+  } catch { /* ignore */ }
+}
 
 function json(res, status, payload) {
   res.writeHead(status, {
@@ -54,6 +74,46 @@ async function readJsonBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+// ── 实时活跃等待连接表（Socket = Presence，断连 <1s 即时感知） ──────────
+const liveWaitSockets = new Map(); // roomId -> Map<agentId, Set<res>>
+
+function registerLiveWaiter(roomId, agentId, res) {
+  let roomMap = liveWaitSockets.get(roomId);
+  if (!roomMap) {
+    roomMap = new Map();
+    liveWaitSockets.set(roomId, roomMap);
+  }
+  let set = roomMap.get(agentId);
+  if (!set) {
+    set = new Set();
+    roomMap.set(agentId, set);
+  }
+  set.add(res);
+  scheduleBroadcast(roomId);
+}
+
+function unregisterLiveWaiter(roomId, agentId, res) {
+  const roomMap = liveWaitSockets.get(roomId);
+  if (!roomMap) return;
+  const set = roomMap.get(agentId);
+  if (!set) return;
+  set.delete(res);
+  if (set.size === 0) roomMap.delete(agentId);
+  if (roomMap.size === 0) liveWaitSockets.delete(roomId);
+  scheduleBroadcast(roomId);
+}
+
+function snapshotLiveWaitByRoom() {
+  const map = new Map();
+  for (const r of listRooms(HOME)) {
+    map.set(r, new Set());
+  }
+  for (const [roomId, roomMap] of liveWaitSockets.entries()) {
+    map.set(roomId, new Set(roomMap.keys()));
+  }
+  return map;
+}
+
 const sseClients = new Set();
 const roomWatchers = new Map();
 let broadcastTimer = null;
@@ -74,7 +134,7 @@ function scheduleBroadcast(roomId) {
         sseClients.delete(client);
       }
     }
-  }, 60);
+  }, 50);
 }
 
 function setupWatchers() {
@@ -126,15 +186,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/hub/ping') {
+      if (req.headers['x-shuttle-token'] !== HUB_TOKEN) {
+        json(res, 403, { error: 'Invalid Hub token' });
+        return;
+      }
+      json(res, 200, { ok: true, pid: process.pid, port: actualPort });
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/overview') {
-      json(res, 200, getConsoleOverview({ home: HOME, userHome: USER_HOME, mcpScriptPath, defaultWorkspace: DEFAULT_WS }));
+      const liveWaitByRoom = snapshotLiveWaitByRoom();
+      json(res, 200, getConsoleOverview({
+        home: HOME,
+        userHome: USER_HOME,
+        mcpScriptPath,
+        defaultWorkspace: DEFAULT_WS,
+        liveWaitByRoom,
+      }));
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/room') {
       const room = url.searchParams.get('room') || undefined;
       const limit = Number(url.searchParams.get('limit') || 200);
-      json(res, 200, getRoomDetail({ home: HOME, room, limit }));
+      const liveWaitByRoom = snapshotLiveWaitByRoom();
+      json(res, 200, getRoomDetail({ home: HOME, room, limit, liveWaitByRoom }));
       return;
     }
 
@@ -150,6 +227,55 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── 本机各 Agent / MCP / 插件 / 钩子专属内部控制面接口（Token 鉴权） ──
+    if (req.method === 'POST' && (url.pathname === '/api/agent/rpc' || url.pathname === '/api/agent/wait')) {
+      if (req.headers['x-shuttle-token'] !== HUB_TOKEN) {
+        json(res, 403, { error: 'Invalid Hub token' });
+        return;
+      }
+      const body = await readJsonBody(req);
+
+      if (url.pathname === '/api/agent/rpc') {
+        const liveWaitByRoom = snapshotLiveWaitByRoom();
+        const out = handleAgentHubRpc(body, { home: HOME, liveWaitByRoom });
+        scheduleBroadcast(out?.room?.roomId || body?.room || '*');
+        json(res, 200, out);
+        return;
+      }
+
+      // /api/agent/wait：长连接挂起等待，持有连接期间精确点亮实时在席绿灯，断连瞬间（<1s）自动灭灯
+      const resolved = resolveRoomTarget({ ...body, home: HOME });
+      const roomId = resolved.roomId;
+      const agentId = String(body.agentId || 'mcp-worker').trim();
+      const ctrl = new AbortController();
+
+      registerLiveWaiter(roomId, agentId, res);
+      let cleaned = false;
+      const cleanupConn = () => {
+        if (cleaned) return;
+        cleaned = true;
+        unregisterLiveWaiter(roomId, agentId, res);
+        ctrl.abort();
+      };
+      res.on('close', cleanupConn);
+
+      try {
+        const waitRes = await waitForWake({
+          ...body,
+          home: HOME,
+          room: roomId,
+          signal: ctrl.signal,
+        });
+        if (!res.writableEnded && !res.destroyed) {
+          json(res, 200, waitRes);
+        }
+      } finally {
+        cleanupConn();
+      }
+      return;
+    }
+
+    // ── 人类浏览器总控台接口（CSRF Header + Origin 校验） ──────────────────
     if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
       const csrfErr = verifyConsoleRequest(req.headers, actualPort);
       if (csrfErr) {
@@ -163,8 +289,10 @@ const server = http.createServer(async (req, res) => {
         '/api/room/init': 'init-room',
         '/api/room/archive': 'archive-round',
         '/api/room/quiet': 'quiet-room',
+        '/api/room/floor': 'set-floor',
         '/api/agent/remove': 'agent-remove',
         '/api/agent/invite': 'agent-invite',
+        '/api/agent/wake-headless': 'wake-headless',
         '/api/context': 'context',
         '/api/task': 'task',
         '/api/claim/release': 'claim-release',
@@ -189,6 +317,7 @@ const server = http.createServer(async (req, res) => {
 
     json(res, 404, { error: 'Not found' });
   } catch (e) {
+    if (res.writableEnded || res.destroyed) return;
     if (e.statusCode === 413) {
       json(res, 413, { error: e.message });
     } else if (e instanceof ValidationError) {
@@ -205,7 +334,36 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function writeHubInfoFile(actualPort) {
+  try {
+    const file = hubInfoPath(HOME);
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({
+      url: `http://127.0.0.1:${actualPort}`,
+      port: actualPort,
+      pid: process.pid,
+      token: HUB_TOKEN,
+      startedAt: Date.now(),
+    }, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, file);
+  } catch { /* ignore */ }
+}
+
+function cleanupHubInfoFile() {
+  try {
+    const file = hubInfoPath(HOME);
+    if (!fs.existsSync(file)) return;
+    const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (cur?.pid === process.pid) fs.unlinkSync(file);
+  } catch { /* ignore */ }
+}
+
+process.on('exit', cleanupHubInfoFile);
+process.on('SIGINT', () => { cleanupHubInfoFile(); process.exit(0); });
+process.on('SIGTERM', () => { cleanupHubInfoFile(); process.exit(0); });
+
 server.listen(PORT, '127.0.0.1', () => {
   const actualPort = server.address()?.port || PORT;
+  writeHubInfoFile(actualPort);
   console.log(`shuttle console: http://127.0.0.1:${actualPort}  home=${HOME}  human=${HUMAN}`);
 });

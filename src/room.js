@@ -13,6 +13,7 @@ export const HOOK_IDLE_AGENT_MS = 2 * 60 * 60 * 1000; // DSH / Qoder 零轮询�
 export const MAX_AUTONOMOUS_WAKE_HOPS = 4;            // 无人类介入时连续 AI 互唤熔断阈值（防雪崩刷屏）
 export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'blocked', 'done'];
 export const MESSAGE_KINDS = ['handoff', 'question', 'review', 'blocker', 'info'];
+export const FLOOR_MODES = ['moderated', 'strict', 'open'];
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -113,6 +114,9 @@ export function emptyRoomState(roomId, { projectName = roomId, workspace = null,
     nextTaskNum: 1,
     claims: [],
     kicked: {},
+    floorMode: 'moderated',
+    quietActive: false,
+    quietAfterSeq: 0,
     autonomousWakeHops: 0,
   };
 }
@@ -159,6 +163,9 @@ export function applyEventToState(state, ev) {
   }
 
   const isHumanEvent = ev.from === 'human' || String(ev.from || '').includes('human');
+  if (isHumanEvent && ev.type !== 'room.quiet' && ev.type !== 'floor.set' && ev.type !== 'agent.remove') {
+    state.quietActive = false;
+  }
   if (isHumanEvent || ev.type.startsWith('task.') || ev.type === 'room.quiet' || ev.type === 'room.archive') {
     state.autonomousWakeHops = 0;
   } else if (ev.type === 'message' && Array.isArray(ev.wakeTargets) && ev.wakeTargets.length > 0) {
@@ -286,8 +293,17 @@ export function applyEventToState(state, ev) {
     }
     case 'room.quiet': {
       state.autonomousWakeHops = 0;
+      state.quietActive = true;
+      state.quietAfterSeq = ev.seq;
       for (const ag of Object.values(state.agents || {})) {
         ag.lastReadSeq = ev.seq;
+        ag.syncedAfterQuiet = false;
+      }
+      break;
+    }
+    case 'floor.set': {
+      if (FLOOR_MODES.includes(d.floorMode)) {
+        state.floorMode = d.floorMode;
       }
       break;
     }
@@ -448,15 +464,44 @@ function commitEvent(resolved, state, partial) {
   return ev;
 }
 
-export function formatRoomView(state, { agentId, now = Date.now() } = {}) {
+export function formatRoomView(state, { agentId, now = Date.now(), liveWaitAgentIds = null } = {}) {
+  const hasLiveRegistry = liveWaitAgentIds instanceof Set;
   const agents = Object.values(state.agents || {}).map(ag => {
     const h = String(ag.host || '').toLowerCase();
-    const isZeroPollHost = (h === 'dsh' || h === 'qoder') && ag.status === 'waiting';
-    const ttl = isZeroPollHost ? HOOK_IDLE_AGENT_MS : STALE_AGENT_MS;
-    const stale = ag.status !== 'offline' && (now - (ag.lastSeenAt || 0) > ttl);
+    const isHookCapable = h === 'dsh' || h === 'qoder';
+    const isLiveSocket = hasLiveRegistry && liveWaitAgentIds.has(ag.id);
+    const recentlyWorking = ag.status === 'working' && (now - (ag.lastSeenAt || 0) < 25_000);
+
+    let effectiveStatus = ag.status;
+    let presenceMode = 'resting';
+
+    if (ag.status === 'offline') {
+      effectiveStatus = 'offline';
+      presenceMode = 'resting';
+    } else if (isLiveSocket) {
+      effectiveStatus = 'waiting';
+      presenceMode = 'live';
+    } else if (recentlyWorking) {
+      effectiveStatus = 'working';
+      presenceMode = 'live';
+    } else if (isHookCapable) {
+      const staleHook = (now - (ag.lastSeenAt || 0)) > HOOK_IDLE_AGENT_MS;
+      effectiveStatus = staleHook ? 'offline' : 'waiting';
+      presenceMode = staleHook ? 'resting' : 'hook';
+    } else if (hasLiveRegistry) {
+      // 当由 7317 单一守护中枢托管实时连接表时：纯 MCP 端只要未挂起连接，1 秒内如实标记为休息中（不再显示假绿灯！）
+      effectiveStatus = 'offline';
+      presenceMode = 'resting';
+    } else {
+      const stale = (now - (ag.lastSeenAt || 0)) > STALE_AGENT_MS;
+      effectiveStatus = stale ? 'offline' : ag.status;
+      presenceMode = stale ? 'resting' : 'live';
+    }
+
     return {
       ...ag,
-      effectiveStatus: stale ? 'offline' : ag.status,
+      effectiveStatus,
+      presenceMode,
     };
   });
   const claims = pruneExpiredClaims(state.claims || [], now);
@@ -490,6 +535,9 @@ export function formatRoomView(state, { agentId, now = Date.now() } = {}) {
     lastSeq: state.lastSeq,
     updatedAt: state.updatedAt,
     goal: state.goal,
+    floorMode: state.floorMode || 'moderated',
+    quietActive: Boolean(state.quietActive),
+    quietAfterSeq: state.quietAfterSeq || 0,
     context: state.context,
     agents,
     kicked,
@@ -506,14 +554,18 @@ export function readRoomSnapshot(options = {}) {
     return null;
   }
   const st = loadOrInitState(resolved);
-  return formatRoomView(st, { agentId: options.agentId });
+  return formatRoomView(st, {
+    agentId: options.agentId,
+    liveWaitAgentIds: options.liveWaitAgentIds || null,
+  });
 }
 
-export function listRoomSummaries(home = defaultShuttleHome()) {
+export function listRoomSummaries(home = defaultShuttleHome(), { liveWaitByRoom = null } = {}) {
   const ids = listRooms(home);
   const out = [];
   for (const roomId of ids) {
-    const snap = readRoomSnapshot({ home, room: roomId });
+    const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(roomId) || new Set()) : null;
+    const snap = readRoomSnapshot({ home, room: roomId, liveWaitAgentIds: liveSet });
     if (!snap) continue;
     const onlineCount = snap.agents.filter(a => a.effectiveStatus !== 'offline').length;
     const waitingCount = snap.agents.filter(a => a.effectiveStatus === 'waiting').length;
@@ -637,6 +689,7 @@ export function syncRoom(options = {}) {
     if (ag) {
       ag.lastReadSeq = state.lastSeq;
       ag.lastSeenAt = Date.now();
+      if (state.quietActive) ag.syncedAfterQuiet = true;
       writeJsonAtomic(stateFile, state);
     }
     return {
@@ -1129,6 +1182,35 @@ export function manageClaim(options = {}) {
   });
 }
 
+export function setFloorMode(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const from = validateAgentId(options.from || 'human');
+  const floorMode = String(options.floorMode || '').trim().toLowerCase();
+  if (!FLOOR_MODES.includes(floorMode)) {
+    throw new ValidationError(`Invalid floorMode "${floorMode}": expected moderated|strict|open`);
+  }
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  const labels = {
+    moderated: '点名控麦（禁 AI 群发抢麦）',
+    strict: '严格独控（AI 仅回复人类）',
+    open: '自由研讨（允许群聊讨论）',
+  };
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const ev = commitEvent(resolved, state, {
+      type: 'floor.set',
+      from,
+      wakeTargets: [],
+      summary: `发言秩序已切换为：${labels[floorMode]}`,
+      data: { floorMode },
+    });
+    return { event: ev, room: formatRoomView(state, { agentId: from }) };
+  });
+}
+
 export function quietRoom(options = {}) {
   const resolved = resolveRoomTarget(options);
   const from = validateAgentId(options.from || 'human');
@@ -1164,22 +1246,50 @@ export function postMessage(options = {}) {
     const state = loadOrInitState(resolved);
     if (!isHuman) {
       assertNotKicked(state, { agentId: from, host: state.agents[from]?.host || options.host });
+
+      // 收声硬闸门：若人类刚点了「收声止聊」（state.quietActive === true），而该 AI 是在收声前就开始生成的滞后旧回合，
+      // 直接在闸口拦截丢弃，绝不让过时长文冲进群聊屏幕！
+      const senderAg = state.agents[from];
+      if (state.quietActive && !senderAg?.syncedAfterQuiet) {
+        if (senderAg) {
+          senderAg.syncedAfterQuiet = true;
+          senderAg.lastReadSeq = state.lastSeq;
+          writeJsonAtomic(roomFiles(resolved.roomDir).state, state);
+        }
+        return {
+          droppedByQuiet: true,
+          event: null,
+          hint: '人类刚才点击了「收声止聊」，你在收声前生成的滞后回复已被自动拦截（未发入房间），请立即安静结束本轮对话。',
+          room: formatRoomView(state, { agentId: from }),
+        };
+      }
     }
 
-    // 防雪崩与防刷屏分流：
+    // 控麦秩序 + 防雪崩分流：
     // 1. 人类（human）发出的任何消息一律立即唤醒目标；
-    // 2. AI 成员发出的 kind="info"（汇报/答复人类/收到确认）仅入账展示，不唤醒其他 AI（避免“收到->收到”无限互回）；
-    // 3. AI 之间连续自动互唤超过 MAX_AUTONOMOUS_WAKE_HOPS（默认 4 轮）无人类介入时，自动熔断唤醒，等待人类节拍。
+    // 2. AI 发出的 kind="info" 仅入账展示，不唤醒其他 AI；
+    // 3. floorMode="strict" 时，除非附带 taskId 推进任务单，AI 消息一律不横向唤醒其他 AI；
+    //    floorMode="moderated"（默认）时，禁止 AI 用 "*" 全员大喇叭广播唤醒全屋；
+    // 4. 连续自动互唤超过 MAX_AUTONOMOUS_WAKE_HOPS（4 轮）自动熔断。
+    const floorMode = state.floorMode || 'moderated';
     let wakeTargets = targets;
     let circuitBreakerTripped = false;
     if (!isHuman) {
       if (kind === 'info' && !options.wake) {
+        wakeTargets = [];
+      } else if (floorMode === 'strict' && !options.taskId) {
+        wakeTargets = [];
+      } else if (floorMode === 'moderated' && targets.includes('*') && !options.taskId) {
         wakeTargets = [];
       } else if ((state.autonomousWakeHops || 0) >= MAX_AUTONOMOUS_WAKE_HOPS) {
         wakeTargets = [];
         circuitBreakerTripped = true;
       }
     }
+
+    const replyToSeq = Number.isInteger(Number(options.replyToSeq)) && Number(options.replyToSeq) > 0
+      ? Number(options.replyToSeq)
+      : null;
 
     const ev = commitEvent(resolved, state, {
       type: 'message',
@@ -1192,6 +1302,7 @@ export function postMessage(options = {}) {
         text,
         files: Array.isArray(options.files) ? options.files.map(String) : [],
         taskId: options.taskId || null,
+        ...(replyToSeq ? { replyToSeq } : {}),
         ...(circuitBreakerTripped ? { circuitBreakerTripped: true } : {}),
       },
     });

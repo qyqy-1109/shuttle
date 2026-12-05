@@ -29,6 +29,8 @@ import {
   manageClaim,
   postMessage,
   waitForWake,
+  callHubRpc,
+  callHubWait,
   readRoomEvents,
   readRoomSnapshot,
   eventWakesAgent,
@@ -242,7 +244,7 @@ export function apply(ctx, config = {}) {
     switch (toolName) {
       case 'shuttle_join': {
         maybeAutoStartConsole(shuttleHome);
-        const res = joinRoom({
+        const joinPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
@@ -251,6 +253,10 @@ export function apply(ctx, config = {}) {
           agentId,
           name: args.name || `DSH · ${role}`,
           capabilities: args.capabilities,
+        };
+        const res = await callHubRpc('join', joinPayload, {
+          home: shuttleHome,
+          fallback: () => joinRoom(joinPayload),
         });
         const entry = (sid && sessions.get(sid)) || {
           sessionId: sid,
@@ -273,8 +279,10 @@ export function apply(ctx, config = {}) {
         if (sid) {
           sessions.set(sid, entry);
           ensureIdleWatcher(entry);
-          // DSH 后台 watcher 已就绪，标记为 waiting（在岗随时可唤醒）以便总控台显示绿灯！
-          setAgentPresence({ home: shuttleHome, room: res.room.roomId, agentId: res.agentId, status: 'waiting' });
+          await callHubRpc('presence', { room: res.room.roomId, agentId: res.agentId, status: 'waiting' }, {
+            home: shuttleHome,
+            fallback: () => setAgentPresence({ home: shuttleHome, room: res.room.roomId, agentId: res.agentId, status: 'waiting' }),
+          });
           const meInView = res.room.agents.find(a => a.id === res.agentId);
           if (meInView) {
             meInView.status = 'waiting';
@@ -290,22 +298,29 @@ export function apply(ctx, config = {}) {
       }
 
       case 'shuttle_sync': {
-        const res = syncRoom({
+        const syncPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
           agentId: existing?.agentId || undefined,
           limit: args.limit,
+        };
+        const res = await callHubRpc('sync', syncPayload, {
+          home: shuttleHome,
+          fallback: () => syncRoom(syncPayload),
         });
         if (existing) {
           existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, res.cursorAfter || 0);
-          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+          await callHubRpc('presence', { room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }, {
+            home: shuttleHome,
+            fallback: () => setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }),
+          });
         }
         return res;
       }
 
       case 'shuttle_context': {
-        return updateContext({
+        const ctxPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
@@ -316,11 +331,15 @@ export function apply(ctx, config = {}) {
           value: args.value,
           deleteKey: args.deleteKey,
           notify: args.notify,
+        };
+        return callHubRpc('context', ctxPayload, {
+          home: shuttleHome,
+          fallback: () => updateContext(ctxPayload),
         });
       }
 
       case 'shuttle_task': {
-        const out = mutateTask({
+        const taskPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
@@ -338,17 +357,24 @@ export function apply(ctx, config = {}) {
           tasks: args.tasks,
           result: args.result,
           reviewNote: args.reviewNote,
+        };
+        const out = await callHubRpc('task', taskPayload, {
+          home: shuttleHome,
+          fallback: () => mutateTask(taskPayload),
         });
         if (existing && (args.action === 'submit_review' || args.action === 'done' || args.action === 'approve' || args.action === 'request_changes')) {
           existing.wakePendingReply = false;
-          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+          await callHubRpc('presence', { room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }, {
+            home: shuttleHome,
+            fallback: () => setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }),
+          });
         }
         return out;
       }
 
       case 'shuttle_claim': {
         const leaseMs = Number(args.leaseMinutes) > 0 ? Number(args.leaseMinutes) * 60_000 : undefined;
-        return manageClaim({
+        const claimPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
@@ -359,11 +385,15 @@ export function apply(ctx, config = {}) {
           intent: args.intent,
           leaseMs,
           claimId: args.claimId,
+        };
+        return callHubRpc('claim', claimPayload, {
+          home: shuttleHome,
+          fallback: () => manageClaim(claimPayload),
         });
       }
 
       case 'shuttle_send': {
-        const out = postMessage({
+        const sendPayload = {
           home: shuttleHome,
           room: resolved.roomId,
           workspace,
@@ -374,11 +404,21 @@ export function apply(ctx, config = {}) {
           text: args.text,
           files: args.files,
           taskId: args.taskId,
+          replyToSeq: args.replyToSeq,
+        };
+        const out = await callHubRpc('send', sendPayload, {
+          home: shuttleHome,
+          fallback: () => postMessage(sendPayload),
         });
         if (existing) {
-          existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.event.seq || 0);
+          if (out?.event?.seq) {
+            existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.event.seq || 0);
+          }
           existing.wakePendingReply = false;
-          setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+          await callHubRpc('presence', { room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }, {
+            home: shuttleHome,
+            fallback: () => setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }),
+          });
           if (existing.flushIdleWake && !existing.inWait && !existing.disposed) {
             if (existing.timer) clearTimeout(existing.timer);
             existing.timer = setTimeout(existing.flushIdleWake, 600);
@@ -388,11 +428,11 @@ export function apply(ctx, config = {}) {
       }
 
       case 'shuttle_wait': {
-        const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : 90;
-        const timeoutMs = Math.max(200, Math.min(300_000, sec * 1000));
+        const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : 55;
+        const timeoutMs = Math.max(200, Math.min(90_000, sec * 1000));
         if (existing) existing.inWait = true;
         try {
-          const out = await waitForWake({
+          const waitPayload = {
             home: shuttleHome,
             room: resolved.roomId,
             workspace,
@@ -400,7 +440,11 @@ export function apply(ctx, config = {}) {
             role,
             host: 'dsh',
             timeoutMs,
+          };
+          const out = await callHubWait(waitPayload, {
+            home: shuttleHome,
             signal: exec?.signal,
+            fallback: () => waitForWake({ ...waitPayload, signal: exec?.signal }),
           });
           if (existing && out.room) {
             existing.lastWakeSeq = Math.max(existing.lastWakeSeq || 0, out.room.lastSeq || 0);
@@ -409,7 +453,10 @@ export function apply(ctx, config = {}) {
         } finally {
           if (existing) {
             existing.inWait = false;
-            setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' });
+            await callHubRpc('presence', { room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }, {
+              home: shuttleHome,
+              fallback: () => setAgentPresence({ home: shuttleHome, room: resolved.roomId, agentId: existing.agentId, status: 'waiting' }),
+            });
           }
         }
       }

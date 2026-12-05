@@ -5,7 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { joinRoom, manageClaim, waitForWake } from '../../../src/index.js';
+import {
+  joinRoom,
+  manageClaim,
+  waitForWake,
+  readHubInfo,
+  callHubRpc,
+  callHubWait,
+} from '../../../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(here, '..', 'server.mjs');
@@ -219,6 +226,71 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     })).json();
     assert.equal(delCustom.ok, true);
     assert.equal(delCustom.activeRoomId, 'main');
+
+    // 8. v2.5 Hub-First 控制面鉴权、秒级真实在席感知（Socket = Presence）与发言秩序切换
+    const hubInfo = readHubInfo(home);
+    assert.ok(hubInfo && hubInfo.token && hubInfo.port === srv.port, 'hub.json must be written by running 7317 daemon');
+
+    const badRpc = await fetch(`${srv.baseUrl}/api/agent/rpc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-shuttle-token': 'wrong-token' },
+      body: JSON.stringify({ op: 'join', agentId: 'intruder' }),
+    });
+    assert.equal(badRpc.status, 403);
+
+    // DSH（钩子型宿主）置为 waiting 后，无需长连接即显示 presenceMode === 'hook' 且在线
+    await callHubRpc('join', { room: 'main', agentId: 'dsh-worker', host: 'dsh', role: 'worker' }, { home });
+    await callHubRpc('presence', { room: 'main', agentId: 'dsh-worker', status: 'waiting' }, { home });
+
+    // Codex（纯 MCP 宿主）置为 waiting 但尚未建立 /api/agent/wait 连接时，立即显示为 resting / offline（消除 10 分钟假绿灯）
+    await callHubRpc('join', { room: 'main', agentId: 'codex-worker', host: 'codex', role: 'worker' }, { home });
+    await callHubRpc('presence', { room: 'main', agentId: 'codex-worker', status: 'waiting' }, { home });
+
+    const beforeWaitRoom = (await (await fetch(`${srv.baseUrl}/api/room?room=main`)).json()).room;
+    const dshAg = beforeWaitRoom.agents.find(a => a.id === 'dsh-worker');
+    const codexBefore = beforeWaitRoom.agents.find(a => a.id === 'codex-worker');
+    assert.equal(dshAg.presenceMode, 'hook');
+    assert.equal(dshAg.effectiveStatus, 'waiting');
+    assert.equal(codexBefore.presenceMode, 'resting');
+    assert.equal(codexBefore.effectiveStatus, 'offline');
+
+    // 一旦 Codex 挂起 /api/agent/wait 长连接，立即变为 presenceMode === 'live'（真正在席）
+    const waitAbort = new AbortController();
+    const liveWaitPromise = callHubWait(
+      { room: 'main', agentId: 'codex-worker', host: 'codex', role: 'worker', timeoutMs: 15_000 },
+      { home, signal: waitAbort.signal },
+    ).catch(() => null);
+
+    await new Promise(r => setTimeout(r, 80));
+    const duringWaitRoom = (await (await fetch(`${srv.baseUrl}/api/room?room=main`)).json()).room;
+    const codexDuring = duringWaitRoom.agents.find(a => a.id === 'codex-worker');
+    assert.equal(codexDuring.presenceMode, 'live');
+    assert.equal(codexDuring.effectiveStatus, 'waiting');
+
+    // 模拟用户点 Stop 或关掉 Codex 窗口导致连接断开：1 秒内（<150ms）立即灭灯切回 resting！
+    waitAbort.abort();
+    await liveWaitPromise;
+    await new Promise(r => setTimeout(r, 120));
+    const afterAbortRoom = (await (await fetch(`${srv.baseUrl}/api/room?room=main`)).json()).room;
+    const codexAfter = afterAbortRoom.agents.find(a => a.id === 'codex-worker');
+    assert.equal(codexAfter.presenceMode, 'resting');
+    assert.equal(codexAfter.effectiveStatus, 'offline');
+
+    // 验证 /api/room/floor 控麦模式切换与 /api/message 的 replyToSeq 透传
+    const floorRes = await (await fetch(`${srv.baseUrl}/api/room/floor`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'main', floorMode: 'strict' }),
+    })).json();
+    assert.equal(floorRes.ok, true);
+    assert.equal(floorRes.room.floorMode, 'strict');
+
+    const quoteMsg = await (await fetch(`${srv.baseUrl}/api/message`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'main', to: ['dsh-worker'], kind: 'question', text: '追问第 1 条', replyToSeq: 1 }),
+    })).json();
+    assert.equal(quoteMsg.event.data.replyToSeq, 1);
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });

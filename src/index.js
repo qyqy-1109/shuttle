@@ -20,6 +20,7 @@ export {
   MAX_AUTONOMOUS_WAKE_HOPS,
   TASK_STATUSES,
   MESSAGE_KINDS,
+  FLOOR_MODES,
   normalizeRole,
   validateAgentId,
   normalizeTargets,
@@ -38,6 +39,7 @@ export {
   mutateTask,
   archiveRoomRound,
   quietRoom,
+  setFloorMode,
   removeRoomAgent,
   inviteRoomAgent,
   findKickRecord,
@@ -60,3 +62,10 @@ export { canonical, hashLine, GENESIS_HASH } from './canonical.js';
 export { withLock, LockTimeoutError } from './lock.js';
 export { ValidationError, ClaimConflictError, RoomAccessDeniedError } from './errors.js';
 export { normClaimPath, pathsOverlap, pruneExpiredClaims, findRoomClaimConflict } from './claims.js';
+export { hubInfoPath, readHubInfo, ensureHubConnection, callHubRpc, callHubWait } from './hub-client.js';
+export {
+  detectHeadlessRunners,
+  listActiveHeadlessHosts,
+  killHeadlessForHost,
+  triggerHeadlessWake,
+} from './headless-runner.js';

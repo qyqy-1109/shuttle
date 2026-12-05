@@ -23,6 +23,7 @@ import {
   updateContext,
   joinRoom,
   setAgentPresence,
+  callHubRpc,
   eventWakesAgent,
   isScratchOrAppDirectory,
   normalizeWorkspacePath,
@@ -148,7 +149,10 @@ try {
     if (!(snap?.kicked || []).some(k => k.host === 'qoder')) {
       for (const ag of (snap?.agents || [])) {
         if (String(ag.host || '').toLowerCase() === 'qoder' && ag.status !== 'offline') {
-          setAgentPresence({ home: HOME, room: activeId, agentId: ag.id, status: 'waiting' });
+          await callHubRpc('presence', { room: activeId, agentId: ag.id, status: 'waiting' }, {
+            home: HOME,
+            fallback: () => setAgentPresence({ home: HOME, room: activeId, agentId: ag.id, status: 'waiting' }),
+          });
         }
       }
     }
@@ -292,29 +296,13 @@ try {
       return { skip: 'no-matching-target', seq: tailSeq };
     }
 
-    let finalSeq = tailSeq;
-    let myId = profile.id;
-    if (!activeAgent) {
-      const joined = joinRoom({
-        home: HOME,
-        room: roomId,
-        agentId: 'qoder-worker',
-        host: 'qoder',
-        role: 'worker',
-      });
-      myId = joined.agentId;
-      finalSeq = Math.max(finalSeq, joined.room.lastSeq || tailSeq);
-    }
-    setAgentPresence({ home: HOME, room: roomId, agentId: myId, status: 'working' });
-
-    st.cursors[roomId] = finalSeq;
+    st.cursors[roomId] = tailSeq;
     if (sessionId) {
       st.boundSessionId = sessionId;
       st.boundUpdatedAt = Date.now();
     }
     saveWakeState(st);
-
-    return { matched, myId, finalSeq };
+    return { matched, myId: profile.id, needJoin: !activeAgent, tailSeq };
   });
 
   if (!decision || decision.skip) {
@@ -324,7 +312,25 @@ try {
     emitHookOutput('FileChanged', { withWatchPaths: true });
   }
 
-  const { matched, myId, finalSeq } = decision;
+  let { matched, myId, needJoin, tailSeq: finalSeq } = decision;
+  if (needJoin) {
+    const joinPayload = { home: HOME, room: roomId, agentId: 'qoder-worker', host: 'qoder', role: 'worker' };
+    const joined = await callHubRpc('join', joinPayload, {
+      home: HOME,
+      fallback: () => joinRoom(joinPayload),
+    });
+    myId = joined.agentId;
+    finalSeq = Math.max(finalSeq, joined.room.lastSeq || finalSeq);
+    withLock(LOCK_FILE, () => {
+      const st = loadWakeState();
+      st.cursors[roomId] = Math.max(st.cursors[roomId] || 0, finalSeq);
+      saveWakeState(st);
+    });
+  }
+  await callHubRpc('presence', { room: roomId, agentId: myId, status: 'working' }, {
+    home: HOME,
+    fallback: () => setAgentPresence({ home: HOME, room: roomId, agentId: myId, status: 'working' }),
+  });
   const lines = matched.map(ev => {
     const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
     return `• [#${ev.seq}] ${txt}`;

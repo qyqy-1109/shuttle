@@ -309,6 +309,7 @@
   }
   .nav-row.active .ag-dot { border-color: var(--panel); }
   .ag-dot.waiting { background: var(--green); }
+  .ag-dot.hook { background: var(--blue); }
   .ag-dot.working { background: var(--terra); }
   .ag-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   .ag-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
@@ -365,6 +366,7 @@
     position: absolute; inset: -2px; border-radius: 50%; border: 1.5px solid transparent; pointer-events: none;
   }
   .seat-chip.online .seat-ring { border-color: var(--green); }
+  .seat-chip.hook .seat-ring { border-color: var(--blue); }
 
   #live {
     display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500;
@@ -509,6 +511,18 @@
   .msg-tools { display: flex; gap: 4px; opacity: 0; transition: opacity 140ms var(--ease-out); margin-top: 1px; }
   .msg-tools.always, .msg-row:focus-within .msg-tools { opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .msg-row:hover .msg-tools { opacity: 1; } }
+  .msg-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 1px; }
+  .msg-receipt {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; color: var(--dim); line-height: 1.3;
+  }
+  .msg-receipt.ok { color: var(--green); }
+  .msg-receipt.pending { color: var(--amber); }
+  .seq-tag { font: 500 10.5px var(--mono); color: var(--dim); }
+  .msg-row.seq-flash .bubble {
+    box-shadow: 0 0 0 2px var(--terra), var(--shadow-card);
+    transition: box-shadow 240ms var(--ease-out);
+  }
 
   #jump-bottom {
     display: none; position: absolute; bottom: 152px; left: 50%; transform: translateX(-50%);
@@ -823,8 +837,9 @@
 
     <div class="feed-bar">
       <span id="feed-summary">圆桌对话与交验记录</span>
-      <div style="display:flex;align-items:center;gap:6px">
-        <button type="button" class="btn xs warn" id="btn-quiet-room" title="清空所有未读唤醒积压，让房间成员立即安静待命（不会再触发它们回复‘收到’）">收声止聊</button>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn xs" id="btn-floor-mode" title="点击切换圆桌发言秩序（控麦防抢话）">秩序：点名控麦</button>
+        <button type="button" class="btn xs warn" id="btn-quiet-room" title="清空未读积压并拦截收声前滞后生成的旧长文，让全员立即安静待命">收声止聊</button>
         <div class="seg-tabs" role="tablist">
           <button type="button" class="seg-tab active" data-filter="chat">对话与交验</button>
           <button type="button" class="seg-tab" data-filter="all">全部事件簿</button>
@@ -843,8 +858,11 @@
           <div id="target-chips" style="display:flex;gap:5px;flex-wrap:wrap;flex:1"></div>
         </div>
         <div id="standby-hint">
-          <span id="standby-hint-text"></span>
-          <button type="button" class="btn xs warn" id="standby-copy-btn"></button>
+          <span id="standby-hint-text" style="flex:1"></span>
+          <div style="display:inline-flex;gap:5px;flex:none">
+            <button type="button" class="btn xs soft" id="standby-wake-btn" style="display:none"></button>
+            <button type="button" class="btn xs warn" id="standby-copy-btn"></button>
+          </div>
         </div>
         <textarea id="chat-input" rows="2" aria-label="协作消息输入框" placeholder="向房间内所有人发送指令或问题（输入 @ 可快速指定对象）…"></textarea>
         <div class="composer-foot">
@@ -957,6 +975,8 @@ const SVG_PATHS = {
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   sidebar: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
 };
 
 function ico(name, size = 14) {
@@ -994,9 +1014,30 @@ let DISMISS_ONBOARD = false;
 let SHOW_DONE_TASKS = false;
 let QUICK_ROLE = 'backend';
 let REWORK_OPEN_TASK = null;
+let REPLY_TO_SEQ = null;
 
 const ROLE_CN = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' };
 const AUTO_WAKE_HOSTS = new Set(['dsh', 'qoder']);
+const FLOOR_META = {
+  moderated: {
+    label: '点名控麦',
+    next: 'strict',
+    cls: '',
+    tip: '当前：点名控麦（禁 AI 用 * 大喇叭群发抢麦，允许定向交接）— 点击切为「仅答人类」',
+  },
+  strict: {
+    label: '仅答人类',
+    next: 'open',
+    cls: 'soft',
+    tip: '当前：严格独控（AI 仅回复人类，禁 AI 横向闲聊互唤）— 点击切为「自由研讨」',
+  },
+  open: {
+    label: '自由研讨',
+    next: 'moderated',
+    cls: 'ok',
+    tip: '当前：自由研讨（允许 AI 全员头脑风暴群聊）— 点击切回「点名控麦」',
+  },
+};
 const HOST_META = {
   dsh: { name: 'DSH', mono: 'DS', cls: 'h-dsh' },
   qoder: { name: 'Qoder', mono: 'Qo', cls: 'h-qoder' },
@@ -1216,12 +1257,14 @@ function renderHeaderAndRoundtable() {
   for (const ag of onlineAgents) {
     const hKey = String(ag.host || '').toLowerCase();
     seenHosts.add(hKey);
+    const pMode = ag.presenceMode || 'live';
+    const modeLbl = ag.effectiveStatus === 'working' ? '处理中' : (pMode === 'hook' ? '钩子待命' : '实时在席');
     seats.push({
       target: ag.id,
       mono: hostMono(hKey || ag.role),
       cls: hostTileCls(hKey),
-      online: true,
-      tip: `${ag.id}（${roleName(ag.role)} · 在岗）— 点击 @TA`,
+      ringCls: pMode === 'hook' && ag.effectiveStatus !== 'working' ? 'hook' : 'online',
+      tip: `${ag.id}（${roleName(ag.role)} · ${modeLbl}）— 点击 @TA`,
     });
   }
   for (const h of connHosts) {
@@ -1230,15 +1273,15 @@ function renderHeaderAndRoundtable() {
         target: `@${h.id}`,
         mono: hostMono(h.id),
         cls: hostTileCls(h.id),
-        online: false,
-        tip: `${h.name}（已接通，尚未进群）— 点击定向 @${h.name}`,
+        ringCls: '',
+        tip: `${h.name}（已接通，休息中）— 点击定向 @${h.name}`,
       });
     }
   }
 
   const cluster = $('#roundtable-seats');
   cluster.innerHTML = seats.map(s => `
-    <button type="button" class="seat-chip host-tile ${esc(s.cls)} ${s.online ? 'online' : ''}" data-seat="${esc(s.target)}" title="${esc(s.tip)}" aria-label="${esc(s.tip)}">
+    <button type="button" class="seat-chip host-tile ${esc(s.cls)} ${esc(s.ringCls)}" data-seat="${esc(s.target)}" title="${esc(s.tip)}" aria-label="${esc(s.tip)}">
       <span translate="no">${esc(s.mono)}</span>
       <span class="seat-ring"></span>
     </button>
@@ -1397,11 +1440,18 @@ function renderAgents() {
 
   const activeHtml = sorted.map(a => {
     const st = a.effectiveStatus || 'offline';
+    const pMode = a.presenceMode || (st === 'offline' ? 'resting' : 'live');
+    const dotCls = st === 'working'
+      ? 'working'
+      : (pMode === 'live' ? 'waiting' : (pMode === 'hook' ? 'hook' : 'offline'));
+    const statusLbl = st === 'working'
+      ? '正在思考处理'
+      : (pMode === 'live' ? '实时在席' : (pMode === 'hook' ? '钩子待命' : '休息中'));
     const isSel = CHAT_TARGET === a.id ? 'active' : '';
     return `<div class="nav-row ${isSel}" role="button" tabindex="0" data-agent="${esc(a.id)}" title="点击在聊天框定向 @${esc(a.id)}">
       <div class="host-tile ${esc(hostTileCls(a.host))}" translate="no">
         <span>${esc(hostMono(a.host))}</span>
-        <span class="ag-dot ${esc(st)}"></span>
+        <span class="ag-dot ${esc(dotCls)}"></span>
       </div>
       <div class="ag-body">
         <div class="ag-top">
@@ -1409,7 +1459,7 @@ function renderAgents() {
           <span class="badge purple">${esc(roleName(a.role))}</span>
         </div>
         <div class="ag-sub">
-          <span>${esc(STATUS_TEXT[st] || '已离线')}</span>
+          <span>${esc(statusLbl)}</span>
           <span class="num">${fmtAgo(a.lastSeenAt)}</span>
         </div>
       </div>
@@ -1468,6 +1518,27 @@ function resolveHostChatTarget(hostId) {
   return onlineForHost.length === 1 ? onlineForHost[0].id : `@${hostId}`;
 }
 
+async function wakeHeadlessHost(hostId, btnEl = null) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<span>拉起中…</span>';
+  }
+  try {
+    const res = await apiPost('/api/agent/wake-headless', { room: CURRENT_ROOM, hostId });
+    await refreshAll();
+    const hTitle = hostName(hostId) || hostId;
+    if (res.alreadyRunning) {
+      toast(`${hTitle} 正在后台无头处理中，请稍候`, 'ok');
+    } else {
+      toast(`已在后台拉起 ${hTitle} 处理当前房间积压消息`, 'ok');
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
 function renderHostsSidebar() {
   const hosts = OVERVIEW?.hosts || [];
   const connectedCount = hosts.filter(h => h.connected).length;
@@ -1475,7 +1546,12 @@ function renderHostsSidebar() {
   $('#btn-hosts-modal').innerHTML = `${ico('plug', 13)}<span>软件接入 (${connectedCount}/${hosts.length})</span>`;
 
   const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
-  const onlineHosts = new Set(onlineAgents.map(a => String(a.host || '').toLowerCase()));
+  const onlineByHost = new Map();
+  for (const ag of onlineAgents) {
+    const hk = String(ag.host || '').toLowerCase();
+    if (hk && !onlineByHost.has(hk)) onlineByHost.set(hk, ag);
+  }
+  const activeHeadless = new Set((DETAIL?.activeHeadlessHosts || []).map(x => String(x).toLowerCase()));
   const kickedMap = new Map(
     (DETAIL?.room?.kicked || []).filter(k => k.host).map(k => [String(k.host).toLowerCase(), k]),
   );
@@ -1485,28 +1561,39 @@ function renderHostsSidebar() {
     const targetKey = `@${h.id}`;
     const isTarget = CHAT_TARGET.toLowerCase() === targetKey
       || onlineAgents.some(a => a.id === CHAT_TARGET && String(a.host || '').toLowerCase() === h.id);
-    const isOnline = onlineHosts.has(h.id);
+    const hostAgent = onlineByHost.get(h.id) || null;
+    const isOnline = Boolean(hostAgent);
     const kickedRec = kickedMap.get(h.id);
     const autoWake = AUTO_WAKE_HOSTS.has(h.id);
+    const isHeadlessRunning = activeHeadless.has(h.id);
     let subText = h.desc;
     let rightActionHtml = `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`;
     if (h.connected) {
       if (kickedRec) {
         subText = '已被请出本房 · 点击重新邀请';
         rightActionHtml = `<span class="btn xs warn" data-reinvite-host="${esc(h.id)}">邀请</span>`;
+      } else if (isHeadlessRunning) {
+        subText = '无头拉起运行中 · 点击 @对话';
+        rightActionHtml = `<span class="badge terra conn-pill">运行中</span><span class="badge terra at-hint">@对话</span>`;
       } else if (isOnline) {
-        subText = '已在房间待命 · 点击 @对话';
-        rightActionHtml = `<span class="badge green conn-pill">已在席</span><span class="badge terra at-hint">@对话</span>`;
+        const isHook = hostAgent.presenceMode === 'hook' && hostAgent.effectiveStatus !== 'working';
+        subText = isHook ? '钩子后台待命（0 空转）· 点击 @TA' : '实时挂起在席 · 点击 @对话';
+        rightActionHtml = isHook
+          ? `<span class="badge blue conn-pill">钩子待命</span><span class="badge terra at-hint">@对话</span>`
+          : `<span class="badge green conn-pill">实时在席</span><span class="badge terra at-hint">@对话</span>`;
       } else if (autoWake) {
-        subText = '支持空闲唤醒 · 点击 @TA';
-        rightActionHtml = `<span class="badge blue conn-pill">可唤醒</span><span class="badge terra at-hint">@对话</span>`;
+        subText = '支持后台钩子唤醒 · 点击 @TA';
+        rightActionHtml = `<span class="badge blue conn-pill">钩子待命</span><span class="badge terra at-hint">@对话</span>`;
+      } else if (h.headlessAvailable) {
+        subText = '休息中 · 可点右侧一键无头拉起';
+        rightActionHtml = `<button type="button" class="btn xs soft" data-wake-headless="${esc(h.id)}" title="免开窗口在后台拉起 ${esc(h.name)} 处理当前房间未读消息">${ico('zap', 11)}<span>拉起</span></button>`;
       } else {
-        subText = '去该软件发“进协同待命”入席';
-        rightActionHtml = `<span class="badge conn-pill">待入席</span><span class="badge terra at-hint">@对话</span>`;
+        subText = '休息中 · 去该软件发“进协同待命”';
+        rightActionHtml = `<span class="badge conn-pill">休息中</span><span class="badge terra at-hint">@对话</span>`;
       }
     }
     return `
-    <div class="nav-row ${h.connected && !kickedRec ? 'is-conn' : ''} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" data-kicked="${kickedRec ? '1' : '0'}" title="${kickedRec ? `点击邀请 ${esc(h.name)} 重新入席` : (h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`)}">
+    <div class="nav-row ${h.connected && !kickedRec && !h.headlessAvailable ? 'is-conn' : (h.connected && isOnline ? 'is-conn' : '')} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" data-kicked="${kickedRec ? '1' : '0'}" title="${kickedRec ? `点击邀请 ${esc(h.name)} 重新入席` : (h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`)}">
       <div class="host-tile ${h.connected && !kickedRec ? esc(hostTileCls(h.id)) : ''}" translate="no">${esc(hostMono(h.id))}</div>
       <div class="host-info">
         <div class="host-nm" translate="no">${esc(h.name)}</div>
@@ -1532,8 +1619,16 @@ function renderHostsSidebar() {
     }
   }
 
+  el.querySelectorAll('[data-wake-headless]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      wakeHeadlessHost(btn.dataset.wakeHeadless, btn);
+    });
+  });
+
   el.querySelectorAll('[data-host-row]').forEach(row => {
-    const activate = () => {
+    const activate = (e) => {
+      if (e.target.closest('[data-wake-headless]')) return;
       const hostId = row.dataset.hostRow;
       if (row.dataset.kicked === '1') {
         const rec = kickedMap.get(hostId);
@@ -1560,6 +1655,20 @@ function renderGoalAndAttention() {
   } else {
     disp.textContent = '点击写下本轮协作总目标（所有在岗成员实时共享）…';
     disp.classList.add('goal-empty');
+  }
+
+  const floorMode = rm?.floorMode || 'moderated';
+  const fMeta = FLOOR_META[floorMode] || FLOOR_META.moderated;
+  const floorBtn = $('#btn-floor-mode');
+  if (floorBtn) {
+    floorBtn.className = `btn xs ${fMeta.cls}`.trim();
+    floorBtn.innerHTML = `${ico('mic', 11)}<span>秩序：${esc(fMeta.label)}</span>`;
+    floorBtn.title = fMeta.tip;
+  }
+
+  const quietBtn = $('#btn-quiet-room');
+  if (quietBtn) {
+    quietBtn.textContent = rm?.quietActive ? '已收声（发话解除）' : '收声止聊';
   }
 
   const blockedTask = (rm?.tasks || []).find(t => t.status === 'blocked');
@@ -1658,11 +1767,23 @@ function renderTargetChips() {
   }
 
   const wrap = $('#target-chips');
+  const replyChipHtml = REPLY_TO_SEQ
+    ? `<button type="button" class="t-chip active" id="btn-clear-reply" title="点击取消引用 #${REPLY_TO_SEQ}"><span>引用 #${REPLY_TO_SEQ}</span><span class="chip-x">×</span></button>`
+    : '';
   wrap.innerHTML = visible.map(p => {
     const dotHtml = p.online ? '<span class="chip-dot on" aria-hidden="true"></span>' : '';
     const clearHtml = p.removable ? '<span class="chip-x" data-clear-target="1" title="取消定向，切回所有人">×</span>' : '';
     return `<button type="button" class="t-chip ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}" title="${esc(p.sub || '')}">${dotHtml}<span>${esc(p.label)}</span>${clearHtml}</button>`;
-  }).join('') + `<button type="button" class="t-chip picker-btn" id="btn-pick-target" title="选择角色或其他已接入软件">@ 指定…</button>`;
+  }).join('') + replyChipHtml + `<button type="button" class="t-chip picker-btn" id="btn-pick-target" title="选择角色或其他已接入软件">@ 指定…</button>`;
+
+  const clearReplyBtn = $('#btn-clear-reply');
+  if (clearReplyBtn) {
+    clearReplyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      REPLY_TO_SEQ = null;
+      renderTargetChips();
+    });
+  }
 
   wrap.querySelectorAll('[data-target]').forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -1695,19 +1816,32 @@ function renderTargetChips() {
   const hintBox = $('#standby-hint');
   const hintTxt = $('#standby-hint-text');
   const copyBtn = $('#standby-copy-btn');
+  const wakeBtn = $('#standby-wake-btn');
   const cleanTarget = CHAT_TARGET.replace(/^@+/, '').toLowerCase();
 
   if (CHAT_TARGET.startsWith('@') && HOST_META[cleanTarget]) {
     const hostOnline = onlineAgents.some(a => String(a.host || '').toLowerCase() === cleanTarget);
     if (!hostOnline) {
       const hTitle = HOST_META[cleanTarget].name;
+      const hostMetaObj = (OVERVIEW?.hosts || []).find(h => h.id === cleanTarget);
       hintBox.classList.add('show');
       if (cleanTarget === 'dsh') {
         hintTxt.textContent = `已选定 @${hTitle}：只要 DSH 已打开对话窗口会自动唤醒入席；若未打开，去 DSH 发一句“进协同待命”即可`;
       } else if (cleanTarget === 'qoder') {
-        hintTxt.textContent = `已选定 @${hTitle}：新开的 Qoder 会话已启用零轮询后台自动唤醒；若为旧窗口可新开对话发一句“进协同待命”`;
+        hintTxt.textContent = `已选定 @${hTitle}：Qoder 已启用零轮询后台自动唤醒；若尚未建会话可新开对话发一句“进协同待命”`;
+      } else if (hostMetaObj?.headlessAvailable) {
+        hintTxt.textContent = `${hTitle} 当前休息中：发消息后可点右侧「后台拉起」免开窗口直接唤醒，或去窗口发“进协同待命”`;
       } else {
-        hintTxt.textContent = `${hTitle} 为标准 MCP 端（无后台常驻监听）：请先去 ${hTitle} 发一句“进协同待命”入席，入席后即可实时唤醒互聊`;
+        hintTxt.textContent = `${hTitle} 当前休息中（零空转）：请去 ${hTitle} 发一句“进协同待命”入席即可实时互聊`;
+      }
+      if (wakeBtn) {
+        if (hostMetaObj?.headlessAvailable) {
+          wakeBtn.style.display = 'inline-flex';
+          wakeBtn.innerHTML = `${ico('zap', 11)}<span>后台拉起</span>`;
+          wakeBtn.onclick = () => wakeHeadlessHost(cleanTarget, wakeBtn);
+        } else {
+          wakeBtn.style.display = 'none';
+        }
       }
       copyBtn.innerHTML = `${ico('copy', 11)}<span>复制口令</span>`;
       copyBtn.onclick = () => copyText('进协同待命', copyBtn);
@@ -1857,6 +1991,9 @@ function renderChatFeed() {
     info: '<span class="badge">进展</span>',
   };
 
+  const allRoomAgents = DETAIL?.room?.agents || [];
+  const eventsBySeq = new Map(events.map(e => [e.seq, e]));
+
   for (const ev of visibleEvents) {
     const d = ev.data || {};
     const ag = agentsMap[ev.from];
@@ -1870,22 +2007,46 @@ function renderChatFeed() {
         ? `<div class="msg-files">${d.files.map(f => `<span class="file-chip" translate="no">${ico('file', 11)}<span>${esc(f)}</span></span>`).join('')}</div>`
         : '';
       const taskRef = d.taskId ? `<span class="badge mono" translate="no">#${esc(d.taskId)}</span>` : '';
+      const replyRefEv = d.replyToSeq ? eventsBySeq.get(Number(d.replyToSeq)) : null;
+      const replyRefBadge = d.replyToSeq
+        ? `<button type="button" class="badge mono" data-jump-seq="${Number(d.replyToSeq)}" title="${esc((replyRefEv?.data?.text || `定位至消息 #${d.replyToSeq}`).slice(0, 90))}">回复 #${Number(d.replyToSeq)}</button>`
+        : '';
+      const seqBadge = `<span class="seq-tag num" translate="no">#${ev.seq}</span>`;
       const rawBody = d.text || ev.summary || '';
 
+      const readBy = allRoomAgents
+        .filter(agObj => agObj.id !== ev.from && (agObj.lastReadSeq || 0) >= ev.seq)
+        .map(agObj => agObj.id);
+      let receiptHtml = '';
+      if (readBy.length > 0) {
+        receiptHtml = `<span class="msg-receipt ok" title="对应成员已同步读取本条消息">${ico('check', 11)}<span>已读：${esc(readBy.join('、'))}</span></span>`;
+      } else if (isMe && allRoomAgents.length > 0) {
+        receiptHtml = `<span class="msg-receipt pending" title="尚未被目标成员拉取读取"><span>待投递唤醒</span></span>`;
+      }
+
       if (isMe) {
-        htmlParts.push(`<div class="msg-row me">
+        htmlParts.push(`<div class="msg-row me" id="msg-seq-${ev.seq}">
           <div class="avatar">我</div>
           <div class="msg-col">
             <div class="msg-meta">
               ${toStr ? `<span class="badge terra">致 ${esc(toStr)}</span>` : ''}
+              ${replyRefBadge}
               ${taskRef}
+              ${seqBadge}
               <span class="num">${fmtClock(ev.ts)}</span>
             </div>
             <div class="bubble"><div class="bubble-body">${renderRichText(rawBody)}</div>${files}</div>
+            <div class="msg-foot">
+              ${receiptHtml}
+              <div class="msg-tools">
+                <button type="button" class="btn xs ghost" data-reply="*" data-reply-seq="${ev.seq}">${ico('reply', 12)}<span>追问</span></button>
+                <button type="button" class="btn xs ghost" data-copy="${esc(rawBody)}">${ico('copy', 12)}<span>复制</span></button>
+              </div>
+            </div>
           </div>
         </div>`);
       } else {
-        htmlParts.push(`<div class="msg-row agent">
+        htmlParts.push(`<div class="msg-row agent" id="msg-seq-${ev.seq}">
           <div class="avatar host-tile ${esc(hostTileCls(senderHost))}" translate="no">${esc(hostMono(senderHost || senderRole))}</div>
           <div class="msg-col">
             <div class="msg-meta">
@@ -1895,13 +2056,18 @@ function renderChatFeed() {
               ${toStr ? `<span>致 ${esc(toStr)}</span>` : ''}
               ${KIND_BADGE[d.kind] || ''}
               ${d.circuitBreakerTripped ? '<span class="badge amber" title="连续互唤已达上限，系统已自动止唤防刷屏">已自动止唤</span>' : ''}
+              ${replyRefBadge}
               ${taskRef}
+              ${seqBadge}
               <span class="num">${fmtClock(ev.ts)}</span>
             </div>
             <div class="bubble kind-${esc(d.kind || 'handoff')}"><div class="bubble-body">${renderRichText(rawBody)}</div>${files}</div>
-            <div class="msg-tools">
-              <button type="button" class="btn xs ghost" data-reply="${esc(ev.from)}">${ico('reply', 12)}<span>回复</span></button>
-              <button type="button" class="btn xs ghost" data-copy="${esc(rawBody)}">${ico('copy', 12)}<span>复制</span></button>
+            <div class="msg-foot">
+              ${receiptHtml}
+              <div class="msg-tools">
+                <button type="button" class="btn xs ghost" data-reply="${esc(ev.from)}" data-reply-seq="${ev.seq}">${ico('reply', 12)}<span>回复</span></button>
+                <button type="button" class="btn xs ghost" data-copy="${esc(rawBody)}">${ico('copy', 12)}<span>复制</span></button>
+              </div>
             </div>
           </div>
         </div>`);
@@ -1975,7 +2141,23 @@ function renderChatFeed() {
   feed.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyText(btn.dataset.copy, btn)));
   feed.querySelectorAll('[data-welcome-preset]').forEach(btn => btn.addEventListener('click', () => applyCollaborationPreset(btn.dataset.welcomePreset)));
   feed.querySelectorAll('[data-reply]').forEach(btn => {
-    btn.addEventListener('click', () => selectChatTarget(btn.dataset.reply, true));
+    btn.addEventListener('click', () => {
+      const seqNum = Number(btn.dataset.replySeq || 0);
+      REPLY_TO_SEQ = seqNum > 0 ? seqNum : null;
+      selectChatTarget(btn.dataset.reply, true);
+    });
+  });
+  feed.querySelectorAll('[data-jump-seq]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetRow = $(`#msg-seq-${CSS.escape(btn.dataset.jumpSeq)}`, feed);
+      if (targetRow) {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetRow.classList.add('seq-flash');
+        setTimeout(() => targetRow.classList.remove('seq-flash'), 1200);
+      } else {
+        toast(`消息 #${btn.dataset.jumpSeq} 不在当前显示范围内`);
+      }
+    });
   });
   feed.querySelectorAll('[data-chat-approve]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -2262,11 +2444,21 @@ $$('[data-filter]').forEach(btn => {
   });
 });
 
+$('#btn-floor-mode').addEventListener('click', async () => {
+  const cur = DETAIL?.room?.floorMode || 'moderated';
+  const next = (FLOOR_META[cur] || FLOOR_META.moderated).next;
+  try {
+    await apiPost('/api/room/floor', { room: CURRENT_ROOM, floorMode: next });
+    await refreshAll();
+    toast(`发言秩序已切为「${FLOOR_META[next].label}」`, 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+});
+
 $('#btn-quiet-room').addEventListener('click', async () => {
   try {
     await apiPost('/api/room/quiet', { room: CURRENT_ROOM });
     await refreshAll();
-    toast('已清空待唤醒积压，全员立即安静待命', 'ok');
+    toast('已开启收声闸门：积压已清零，收声前在途旧长文将被自动拦截', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 });
 
@@ -2390,14 +2582,27 @@ async function sendChatMessage() {
     }
   }
 
+  const replySeqPayload = REPLY_TO_SEQ || undefined;
+  REPLY_TO_SEQ = null;
   closeAtPopover();
   chatInput.value = '';
   chatInput.style.height = 'auto';
+  renderTargetChips();
   try {
-    await apiPost('/api/message', { room: CURRENT_ROOM, to: [target], kind: MSG_KIND, text });
+    await apiPost('/api/message', {
+      room: CURRENT_ROOM,
+      to: [target],
+      kind: MSG_KIND,
+      text,
+      ...(replySeqPayload ? { replyToSeq: replySeqPayload } : {}),
+    });
     await refreshAll({ scrollBottom: true });
   } catch (err) {
     chatInput.value = text;
+    if (replySeqPayload) {
+      REPLY_TO_SEQ = replySeqPayload;
+      renderTargetChips();
+    }
     toast(err.message, 'err');
   }
 }

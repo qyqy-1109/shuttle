@@ -12,15 +12,23 @@ import {
   listRoomSummaries,
   readRoomSnapshot,
   readRoomEvents,
+  joinRoom,
+  setAgentPresence,
+  syncRoom,
   updateContext,
   mutateTask,
   archiveRoomRound,
   quietRoom,
+  setFloorMode,
   removeRoomAgent,
   inviteRoomAgent,
   manageClaim,
   postMessage,
   generateSetupGuide,
+  detectHeadlessRunners,
+  listActiveHeadlessHosts,
+  killHeadlessForHost,
+  triggerHeadlessWake,
   ValidationError,
 } from '../../src/index.js';
 
@@ -186,9 +194,9 @@ const SHUTTLE_SKILL_MD = [
   '   - 凡是 `from === "human"` 的消息，回答时**必须调用 `shuttle_send`**（默认 `kind="info"`、`to=["human"]`）把回复发回房间，让人类在总控台直接看到，同时**不会误唤醒其他 AI 造成连环互回刷屏**！',
   '   - 仅当确实需要某位 AI 队友接手任务、回答技术问题或审查代码时，才定向 `to=["@role" 或 "agentId"]` 并显式设置 `kind="handoff"` / `"question"` / `"review"`。',
   '',
-  '3. **在岗持续待命（回合末尾挂起 `shuttle_wait`）**',
-  '   - 在协作期间，每当你发完消息、提交了 `submit_review`、或暂时等待队友/人类下一步指令时，**必须在回合末尾调用 `shuttle_wait`** 保持实时监听。',
-  '   - 当 `shuttle_wait` 返回 `woke: false, reason: "heartbeat"` 时，表示正常心跳——只要人类还没让你退出协同，**立刻再次调用 `shuttle_wait` 继续安静待命，严禁擅自下线**！',
+  '3. **按需温热等待（拒绝死循环空转！）**',
+  '   - 发完消息后，若房间内有进行中的任务单（`todo / in_progress / review`）需要等上下游交接，或刚回答完人类准备接下一句追问，可调用 `shuttle_wait` 挂起监听。',
+  '   - **重要停止条件**：当 `shuttle_wait` 返回 `autoContinue: false`（如 `reason === "idle-rest"` 无待办任务闲时自动收工，或 `reason === "kicked"` 被请出房间）时，**必须立即结束本轮对话安静休息，严禁再次循环调用 `shuttle_wait`**！',
   '',
 ].join('\n');
 
@@ -466,12 +474,17 @@ export function getConsoleOverview({
   userHome = os.homedir(),
   mcpScriptPath = DEFAULT_MCP_SCRIPT,
   defaultWorkspace,
+  liveWaitByRoom = null,
 } = {}) {
   ensureMainRoomExists(home);
   const active = getActiveRoom(home);
-  const rooms = listRoomSummaries(home);
+  const rooms = listRoomSummaries(home, { liveWaitByRoom });
   const setup = generateSetupGuide({ mcpScriptPath, shuttleHome: home });
-  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath });
+  const headless = detectHeadlessRunners({ userHome });
+  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }).map(h => ({
+    ...h,
+    headlessAvailable: Boolean(headless[h.id]?.available),
+  }));
   return {
     home: path.resolve(home).replace(/\\/g, '/'),
     activeRoomId: active.roomId,
@@ -482,19 +495,52 @@ export function getConsoleOverview({
   };
 }
 
-export function getRoomDetail({ home = defaultShuttleHome(), room, limit = 150 } = {}) {
+export function getRoomDetail({ home = defaultShuttleHome(), room, limit = 150, liveWaitByRoom = null } = {}) {
   ensureMainRoomExists(home);
   const targetRoom = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
-  const snapshot = readRoomSnapshot({ home, room: targetRoom });
+  const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(targetRoom) || new Set()) : null;
+  const snapshot = readRoomSnapshot({ home, room: targetRoom, liveWaitAgentIds: liveSet });
   if (!snapshot) {
-    return { exists: false, room: null, events: [] };
+    return { exists: false, room: null, events: [], activeHeadlessHosts: [] };
   }
   const events = readRoomEvents({ home, room: snapshot.roomId }, { fromSeq: 1, limit: Number(limit) || 150 });
+  const activeHeadlessHosts = [...listActiveHeadlessHosts(snapshot.roomId)];
   return {
     exists: true,
     room: snapshot,
     events,
+    activeHeadlessHosts,
   };
+}
+
+// ── 7317 单一守护中枢内部 Agent RPC 分发（所有 MCP / 插件 / 钩子统一经此单进程读写） ──
+export function handleAgentHubRpc(body = {}, { home = defaultShuttleHome(), liveWaitByRoom = null } = {}) {
+  const { op, ...params } = body || {};
+  const base = { ...params, home };
+
+  switch (op) {
+    case 'join':
+      return joinRoom(base);
+    case 'sync':
+      return syncRoom(base);
+    case 'context':
+      return updateContext(base);
+    case 'task':
+      return mutateTask(base);
+    case 'claim':
+      return manageClaim(base);
+    case 'send':
+      return postMessage(base);
+    case 'presence':
+      return setAgentPresence(base);
+    case 'snapshot': {
+      const targetRoom = params.room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+      const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(targetRoom) || new Set()) : null;
+      return readRoomSnapshot({ ...base, room: targetRoom, liveWaitAgentIds: liveSet });
+    }
+    default:
+      throw new ValidationError(`Unknown Hub RPC operation: ${op}`);
+  }
 }
 
 export function handleConsoleAction(action, body = {}, {
@@ -632,13 +678,40 @@ export function handleConsoleAction(action, body = {}, {
     return { ok: true, ...out };
   }
 
+  if (action === 'set-floor') {
+    const out = setFloorMode({
+      ...baseTarget,
+      from: humanId,
+      floorMode: body.floorMode,
+    });
+    return { ok: true, ...out };
+  }
+
   if (action === 'agent-remove') {
+    const snapBefore = readRoomSnapshot(baseTarget);
+    const targetAg = (snapBefore?.agents || []).find(a => a.id === body.agentId);
+    if (targetAg?.host) {
+      killHeadlessForHost(chosenRoom, targetAg.host);
+    }
     const out = removeRoomAgent({
       ...baseTarget,
       from: humanId,
       targetAgentId: body.agentId,
     });
     return { ok: true, ...out };
+  }
+
+  if (action === 'wake-headless') {
+    const snap = readRoomSnapshot(baseTarget);
+    const res = triggerHeadlessWake({
+      hostId: body.hostId,
+      roomId: chosenRoom,
+      workspace: snap?.workspace || undefined,
+      shuttleHome: home,
+      userHome,
+      reasonPrompt: body.prompt || '',
+    });
+    return { ok: true, ...res };
   }
 
   if (action === 'agent-invite') {
@@ -672,6 +745,7 @@ export function handleConsoleAction(action, body = {}, {
       text: body.text,
       files: body.files,
       taskId: body.taskId,
+      replyToSeq: body.replyToSeq,
     });
     return { ok: true, ...out };
   }

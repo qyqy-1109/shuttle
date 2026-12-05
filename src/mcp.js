@@ -14,6 +14,8 @@ import {
   manageClaim,
   postMessage,
   waitForWake,
+  callHubRpc,
+  callHubWait,
   ClaimConflictError,
   RoomAccessDeniedError,
   ValidationError,
@@ -258,6 +260,10 @@ export const MCP_TOOLS = [
           type: 'string',
           description: 'Optional related task ID (e.g. "T1").',
         },
+        replyToSeq: {
+          type: 'integer',
+          description: 'Optional event seq number this message is replying to.',
+        },
         room: { type: 'string', description: 'Optional room ID override.' },
       },
       required: ['text'],
@@ -273,7 +279,7 @@ export const MCP_TOOLS = [
       properties: {
         timeoutSec: {
           type: 'integer',
-          description: 'Max seconds to wait before returning a heartbeat check (default 90, min 1, max 300).',
+          description: 'Max seconds to wait before returning (default 55, min 1, max 90).',
         },
         room: { type: 'string', description: 'Optional room ID override.' },
       },
@@ -417,20 +423,29 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         const role = args.role || session.role || 'worker';
         const host = session.host || 'mcp';
         const tOpts = targetOpts(args);
-        const res = joinRoom({
+        const joinPayload = {
           ...tOpts,
           role,
           host,
           agentId: args.agentId || session.agentId || `${host}-${role}`,
           name: args.name || `${host.toUpperCase()} · ${role}`,
           capabilities: args.capabilities,
+        };
+        const res = await callHubRpc('join', joinPayload, {
+          home: session.home,
+          env,
+          fallback: () => joinRoom(joinPayload),
         });
         session.agentId = res.agentId;
         session.role = res.role;
         session.roomId = res.room.roomId;
         session.workspace = res.room.workspace || tOpts.workspace;
         if (host === 'qoder') {
-          setAgentPresence({ ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' });
+          await callHubRpc('presence', { ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' }, {
+            home: session.home,
+            env,
+            fallback: () => setAgentPresence({ ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' }),
+          });
           const me = res.room.agents.find(a => a.id === res.agentId);
           if (me) {
             me.status = 'waiting';
@@ -447,20 +462,25 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           ...res,
           consoleUrl: 'http://127.0.0.1:7317',
           nextStepHint:
-            '已进入房间！如果房间内已有待办任务或未读消息请立即处理；若暂时需要等待队友或人类在总控台发话，请调用 shuttle_wait 保持在岗待命（收到 human 消息时务必用 shuttle_send 回复到房间里）。',
+            '已进入房间！如果房间内已有待办任务或未读消息请立即处理；若暂时等待人类发话，可调用一次 shuttle_wait 温热监听一拍（闲时无待办任务满 55 秒后会自动提示你结束回合休息，避免死循环空转）。',
         };
       }
       case 'shuttle_sync': {
         const tOpts = targetOpts(args);
-        return syncRoom({
+        const syncPayload = {
           ...tOpts,
           agentId: session.agentId || undefined,
           limit: args.limit,
+        };
+        return callHubRpc('sync', syncPayload, {
+          home: session.home,
+          env,
+          fallback: () => syncRoom(syncPayload),
         });
       }
       case 'shuttle_context': {
         const tOpts = targetOpts(args);
-        return updateContext({
+        const ctxPayload = {
           ...tOpts,
           from: ensureIdentity(),
           host: session.host,
@@ -469,11 +489,16 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           value: args.value,
           deleteKey: args.deleteKey,
           notify: args.notify,
+        };
+        return callHubRpc('context', ctxPayload, {
+          home: session.home,
+          env,
+          fallback: () => updateContext(ctxPayload),
         });
       }
       case 'shuttle_task': {
         const tOpts = targetOpts(args);
-        return mutateTask({
+        const taskPayload = {
           ...tOpts,
           from: ensureIdentity(),
           host: session.host,
@@ -489,12 +514,17 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           tasks: args.tasks,
           result: args.result,
           reviewNote: args.reviewNote,
+        };
+        return callHubRpc('task', taskPayload, {
+          home: session.home,
+          env,
+          fallback: () => mutateTask(taskPayload),
         });
       }
       case 'shuttle_claim': {
         const tOpts = targetOpts(args);
         const leaseMs = Number(args.leaseMinutes) > 0 ? Number(args.leaseMinutes) * 60_000 : undefined;
-        return manageClaim({
+        const claimPayload = {
           ...tOpts,
           from: ensureIdentity(),
           host: session.host,
@@ -503,12 +533,17 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           intent: args.intent,
           leaseMs,
           claimId: args.claimId,
+        };
+        return callHubRpc('claim', claimPayload, {
+          home: session.home,
+          env,
+          fallback: () => manageClaim(claimPayload),
         });
       }
       case 'shuttle_send': {
         const tOpts = targetOpts(args);
         const fromId = ensureIdentity();
-        const sent = postMessage({
+        const sendPayload = {
           ...tOpts,
           from: fromId,
           host: session.host,
@@ -517,9 +552,22 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           text: args.text,
           files: args.files,
           taskId: args.taskId,
+          replyToSeq: args.replyToSeq,
+        };
+        const sent = await callHubRpc('send', sendPayload, {
+          home: session.home,
+          env,
+          fallback: () => postMessage(sendPayload),
         });
+        if (sent?.droppedByQuiet) {
+          return sent;
+        }
         if (session.host === 'qoder') {
-          setAgentPresence({ ...tOpts, room: sent.room.roomId, agentId: fromId, status: 'waiting' });
+          await callHubRpc('presence', { ...tOpts, room: sent.room.roomId, agentId: fromId, status: 'waiting' }, {
+            home: session.home,
+            env,
+            fallback: () => setAgentPresence({ ...tOpts, room: sent.room.roomId, agentId: fromId, status: 'waiting' }),
+          });
           return {
             ...sent,
             keepAliveHint: '消息已送入房间！Qoder 原生后台文件唤醒钩子已处于就绪态，请直接结束本回合安静待命（零空转），切勿调用 shuttle_wait 循环轮询！',
@@ -527,24 +575,32 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         }
         return {
           ...sent,
-          keepAliveHint: '消息已送入房间！注意：MCP 客户端一旦直接结束回合就会断开实时监听；只要人类尚未让你下线，请在本回合末尾立即调用 shuttle_wait 继续待命收信。',
+          keepAliveHint: '消息已送入房间！若要紧接等待对方追问或下游反馈，可调用一次 shuttle_wait（55 秒内无新消息且无待办任务时会自动让你收工休息，零长期空转）。',
         };
       }
       case 'shuttle_wait': {
         const tOpts = targetOpts(args);
         const myId = ensureIdentity();
-        // Qoder 拥有 FileChanged (asyncRewake) 原生后台唤醒，不应在前台长时间阻塞空转或撞上宿主 210s 超时红叉！
         if (session.host === 'qoder' && (args.timeoutSec === undefined || Number(args.timeoutSec) > 30)) {
-          const quick = await waitForWake({
+          const quickPayload = {
             ...tOpts,
             agentId: myId,
             role: session.role,
             host: session.host,
             timeoutMs: 250,
+          };
+          const quick = await callHubWait(quickPayload, {
+            home: session.home,
+            env,
             signal,
+            fallback: () => waitForWake({ ...quickPayload, signal }),
           });
           if (quick.woke || quick.kicked) return quick;
-          setAgentPresence({ ...tOpts, agentId: myId, status: 'waiting' });
+          await callHubRpc('presence', { ...tOpts, agentId: myId, status: 'waiting' }, {
+            home: session.home,
+            env,
+            fallback: () => setAgentPresence({ ...tOpts, agentId: myId, status: 'waiting' }),
+          });
           return {
             woke: false,
             reason: 'qoder-hook-armed',
@@ -553,18 +609,37 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
             room: quick.room,
           };
         }
-        const defaultSec = 90;
+        const defaultSec = 55;
         const sec = args.timeoutSec !== undefined ? Number(args.timeoutSec) : defaultSec;
-        // 上限锁在 120s，彻底避开各宿主 MCP 客户端 180s~210s 的底层传输超时红叉！
-        const timeoutMs = Math.max(200, Math.min(120_000, sec * 1000));
-        return waitForWake({
+        const timeoutMs = Math.max(200, Math.min(90_000, sec * 1000));
+        const waitPayload = {
           ...tOpts,
           agentId: myId,
           role: session.role,
           host: session.host,
           timeoutMs,
+        };
+        const out = await callHubWait(waitPayload, {
+          home: session.home,
+          env,
           signal,
+          fallback: () => waitForWake({ ...waitPayload, signal }),
         });
+
+        // 纯 MCP 窗口「温热一拍即停」策略：若本轮默认等待（>=45s）结束仍无消息，且房间当前没有任何未结单任务，
+        // 明确令其结束回合释放输入框休息（autoContinue: false），彻底根治无活死循环空转！
+        if (!out.woke && out.reason === 'heartbeat' && timeoutMs >= 45_000) {
+          const openTasks = (out.room?.tasks || []).filter(t => t.status !== 'done');
+          if (openTasks.length === 0) {
+            return {
+              ...out,
+              reason: 'idle-rest',
+              autoContinue: false,
+              hint: '房间已安静满一拍且当前没有任何待办任务：请直接结束本轮对话安静休息（释放输入框、零空转消耗），切勿再循环调用 shuttle_wait！',
+            };
+          }
+        }
+        return out;
       }
       default:
         throw new ValidationError(`Unknown tool: ${name}`);
@@ -726,17 +801,19 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
     }
     inFlight.clear();
     if (session.agentId && (session.roomId || session.workspace)) {
+      const offPayload = {
+        home: session.home,
+        room: session.roomId || undefined,
+        workspace: session.workspace || session.cwd,
+        agentId: session.agentId,
+        status: 'offline',
+      };
       try {
-        setAgentPresence({
-          home: session.home,
-          room: session.roomId || undefined,
-          workspace: session.workspace || session.cwd,
-          agentId: session.agentId,
-          status: 'offline',
-        });
+        setAgentPresence(offPayload);
       } catch {
         // 忽略退出清理异常
       }
+      callHubRpc('presence', offPayload, { home: session.home, env, fallback: () => null }).catch(() => {});
     }
   }
 

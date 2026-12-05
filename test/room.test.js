@@ -13,6 +13,7 @@ import {
   mutateTask,
   archiveRoomRound,
   quietRoom,
+  setFloorMode,
   MAX_AUTONOMOUS_WAKE_HOPS,
   removeRoomAgent,
   inviteRoomAgent,
@@ -293,4 +294,59 @@ test('kick & invite gate: removing an agent aborts active waitForWake, blocks si
 
   const rejoined = joinRoom({ home, agentId: 'qoder-worker', host: 'qoder', role: 'worker' });
   assert.equal(rejoined.room.agents.length, 1);
+}));
+
+test('v2.5 quiet hard gate, floor modes (moderated/strict/open), and replyToSeq', async () => withTempEnv(async ({ home }) => {
+  joinRoom({ home, agentId: 'dsh-worker', host: 'dsh', role: 'worker' });
+  joinRoom({ home, agentId: 'codex-worker', host: 'codex', role: 'worker' });
+
+  const humanAsk = postMessage({ home, from: 'human', to: ['*'], kind: 'question', text: '请汇报进度' });
+  syncRoom({ home, agentId: 'codex-worker' }); // codex 在收声前已拉取任务开始长思考
+
+  // 人类按下「收声止聊」：开启 quietActive 硬闸门
+  const q = quietRoom({ home, from: 'human' });
+  assert.equal(q.room.quietActive, true);
+
+  // codex 滞后吐出的收声前旧长文被硬闸门直接拦截丢弃，绝不污染群聊事件流
+  const staleReply = postMessage({
+    home,
+    from: 'codex-worker',
+    to: ['*'],
+    kind: 'handoff',
+    text: '这是一篇收声前就已经在生成的过时长文',
+  });
+  assert.equal(staleReply.droppedByQuiet, true);
+  assert.equal(staleReply.event, null);
+
+  // 人类再次发话后，收声硬闸门自动解除，且支持 replyToSeq 引用锚点
+  const reopenHuman = postMessage({
+    home,
+    from: 'human',
+    to: ['dsh-worker'],
+    kind: 'question',
+    text: '现在只请 DSH 简短回答',
+    replyToSeq: humanAsk.event.seq,
+  });
+  assert.equal(reopenHuman.room.quietActive, false);
+  assert.equal(reopenHuman.event.data.replyToSeq, humanAsk.event.seq);
+
+  // 默认 floorMode === 'moderated'：禁止 AI 用 '*' 群发大喇叭唤醒全屋，但允许定向点名队友
+  const aiBroadcastModerated = postMessage({ home, from: 'dsh-worker', to: ['*'], kind: 'question', text: '大家怎么看？' });
+  assert.deepEqual(aiBroadcastModerated.event.wakeTargets, []);
+
+  const aiDirectedModerated = postMessage({ home, from: 'dsh-worker', to: ['codex-worker'], kind: 'handoff', text: '请接手接口', replyToSeq: reopenHuman.event.seq });
+  assert.deepEqual(aiDirectedModerated.event.wakeTargets, ['codex-worker']);
+  assert.equal(aiDirectedModerated.event.data.replyToSeq, reopenHuman.event.seq);
+
+  // 切换为 'strict'（仅答人类）：非任务绑定的 AI 定向闲聊也不唤醒其他 AI
+  const strictOut = setFloorMode({ home, from: 'human', floorMode: 'strict' });
+  assert.equal(strictOut.room.floorMode, 'strict');
+  const aiDirectedStrict = postMessage({ home, from: 'dsh-worker', to: ['codex-worker'], kind: 'question', text: '在吗？' });
+  assert.deepEqual(aiDirectedStrict.event.wakeTargets, []);
+
+  // 切换为 'open'（自由研讨）：允许 AI 用 '*' 广播唤醒全员头脑风暴
+  const openOut = setFloorMode({ home, from: 'human', floorMode: 'open' });
+  assert.equal(openOut.room.floorMode, 'open');
+  const aiBroadcastOpen = postMessage({ home, from: 'dsh-worker', to: ['*'], kind: 'question', text: '全员自由评审方案' });
+  assert.deepEqual(aiBroadcastOpen.event.wakeTargets, ['*']);
 }));
