@@ -173,8 +173,8 @@ try {
       const st = loadWakeState();
       const now = Date.now();
       if (sessionId) {
-        const staleBound = !st.boundSessionId || (now - (st.boundUpdatedAt || 0) > 10 * 60 * 1000);
-        if (staleBound || st.boundSessionId === sessionId || mentionsShuttle) {
+        const staleBound = !st.boundSessionId || (now - (st.boundUpdatedAt || 0) > 24 * 60 * 60 * 1000);
+        if (staleBound || st.boundSessionId === sessionId || mentionsShuttle || eventName === 'UserPromptSubmit') {
           st.boundSessionId = sessionId;
           st.boundUpdatedAt = now;
         }
@@ -237,15 +237,16 @@ try {
     emitHookOutput('FileChanged', { withWatchPaths: true });
   }
 
-  // 多标签页优先让行：若存在近期活跃的绑定会话且不是当前标签，先让行 150ms；若主标签仍开着会先一步消费游标
+  // 多标签页优先让行：凡已绑定人类正在使用的主会话，其他后台/空标签页必须先让行 280ms（24h 内有效），
+  // 防止后台只读/同步标签页提前几毫秒抢走游标导致主会话扑空；若主会话已关闭，280ms 后自动故障转移。
   if (sessionId) {
     const pre = loadWakeState();
     if (
       pre.boundSessionId &&
       pre.boundSessionId !== sessionId &&
-      (Date.now() - (pre.boundUpdatedAt || 0) < 10 * 60 * 1000)
+      (Date.now() - (pre.boundUpdatedAt || 0) < 24 * 60 * 60 * 1000)
     ) {
-      sleepSync(150);
+      sleepSync(280);
     }
   }
 
@@ -311,7 +312,8 @@ try {
     }
 
     st.cursors[roomId] = tailSeq;
-    if (sessionId) {
+    // FileChanged 仅在尚无绑定主会话时才兜底登记，绝不允许后台空会话反客为主篡改人类主会话的 boundSessionId！
+    if (sessionId && (!st.boundSessionId || st.boundSessionId === sessionId)) {
       st.boundSessionId = sessionId;
       st.boundUpdatedAt = Date.now();
     }
