@@ -7,6 +7,8 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   defaultShuttleHome,
+  getActiveRoom,
+  validateRoomId,
   listRooms,
   resolveRoomTarget,
   rebuildRoomState,
@@ -72,6 +74,56 @@ async function readJsonBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw ? JSON.parse(raw) : {};
+}
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 单附件最大 20 MB
+
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.js': 'text/plain; charset=utf-8',
+  '.mjs': 'text/plain; charset=utf-8',
+  '.ts': 'text/plain; charset=utf-8',
+  '.tsx': 'text/plain; charset=utf-8',
+  '.py': 'text/plain; charset=utf-8',
+  '.yml': 'text/plain; charset=utf-8',
+  '.yaml': 'text/plain; charset=utf-8',
+};
+
+function sanitizeAttachmentName(rawName) {
+  let decoded = String(rawName || 'file.bin');
+  try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
+  const base = path.basename(decoded.replace(/\\/g, '/'));
+  const clean = base.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '').trim() || 'file.bin';
+  const ext = path.extname(clean).slice(0, 16);
+  const stem = clean.slice(0, clean.length - ext.length).slice(0, 80) || 'file';
+  return `${stem}${ext}`;
+}
+
+async function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) {
+      const err = new Error(`附件过大（单文件上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`);
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
 }
 
 // ── 实时活跃等待连接表（Socket = Presence，断连 <1s 即时感知） ──────────
@@ -212,6 +264,71 @@ const server = http.createServer(async (req, res) => {
       const limit = Number(url.searchParams.get('limit') || 200);
       const liveWaitByRoom = snapshotLiveWaitByRoom();
       json(res, 200, getRoomDetail({ home: HOME, room, limit, liveWaitByRoom }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/attachment') {
+      const roomId = validateRoomId(url.searchParams.get('room') || getActiveRoom(HOME).roomId || 'main');
+      const file = String(url.searchParams.get('file') || '');
+      if (!file || path.basename(file) !== file || file.includes('..')) {
+        json(res, 400, { error: 'Invalid attachment filename' });
+        return;
+      }
+      const absPath = path.join(HOME, 'rooms', roomId, 'attachments', file);
+      if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+        json(res, 404, { error: 'Attachment not found' });
+        return;
+      }
+      const ext = path.extname(file).toLowerCase();
+      const contentType = MIME_BY_EXT[ext] || 'application/octet-stream';
+      const inlineSafe = contentType.startsWith('image/') || contentType.startsWith('text/') || contentType === 'application/pdf' || contentType.startsWith('application/json');
+      res.writeHead(200, {
+        'content-type': contentType,
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, max-age=3600',
+        'content-disposition': `${inlineSafe ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file)}`,
+      });
+      fs.createReadStream(absPath).pipe(res);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/upload') {
+      const csrfErr = verifyConsoleRequest(req.headers, actualPort, { allowBinary: true });
+      if (csrfErr) {
+        json(res, 403, { error: csrfErr });
+        return;
+      }
+      const roomParam = String(req.headers['x-shuttle-room'] || url.searchParams.get('room') || '').trim();
+      const roomId = validateRoomId(roomParam || getActiveRoom(HOME).roomId || 'main');
+      const rawName = req.headers['x-shuttle-filename'] || url.searchParams.get('name') || 'file.bin';
+      const origName = sanitizeAttachmentName(rawName);
+      const buf = await readRawBody(req, MAX_UPLOAD_BYTES);
+      if (!buf.length) {
+        json(res, 400, { error: '空文件无法上传' });
+        return;
+      }
+      const attDir = path.join(HOME, 'rooms', roomId, 'attachments');
+      fs.mkdirSync(attDir, { recursive: true });
+      const storedName = `${Date.now()}-${randomBytes(3).toString('hex')}-${origName}`;
+      const absPath = path.join(attDir, storedName);
+      fs.writeFileSync(absPath, buf);
+      const ext = path.extname(origName).toLowerCase();
+      const reqMime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const mime = (reqMime && reqMime !== 'application/octet-stream') ? reqMime : (MIME_BY_EXT[ext] || 'application/octet-stream');
+      const isImage = mime.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].includes(ext);
+      const fileUrl = `/api/attachment?room=${encodeURIComponent(roomId)}&file=${encodeURIComponent(storedName)}`;
+      json(res, 200, {
+        ok: true,
+        attachment: {
+          name: origName,
+          storedName,
+          path: absPath.replace(/\\/g, '/'),
+          size: buf.length,
+          mime,
+          isImage,
+          url: fileUrl,
+        },
+      });
       return;
     }
 

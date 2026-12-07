@@ -502,12 +502,62 @@
     font: 12.5px/1.6 var(--mono); overflow-x: auto; white-space: pre;
   }
 
-  .msg-files { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+  .msg-files { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .file-chip {
     display: inline-flex; align-items: center; gap: 4px;
     font: 11px var(--mono); color: var(--cyan); background: var(--panel2);
     border: 1px solid var(--border); padding: 2px 8px; border-radius: 6px;
+    text-decoration: none;
   }
+  .att-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .att-img-link {
+    display: inline-block; border-radius: 10px; overflow: hidden;
+    border: 1px solid var(--border2); background: var(--panel2);
+    line-height: 0; max-width: 240px;
+  }
+  .att-img-link img {
+    display: block; max-width: 240px; max-height: 180px; width: auto; height: auto; object-fit: cover;
+  }
+  .att-card {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
+    border-radius: 9px; background: var(--panel); border: 1px solid var(--border2);
+    font-size: 12px; color: var(--text); max-width: 100%;
+  }
+  .att-card a {
+    display: inline-flex; align-items: center; gap: 5px; color: var(--cyan);
+    text-decoration: none; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
+  }
+  .att-card a:hover { text-decoration: underline; }
+  .att-size { font: 11px var(--mono); color: var(--dim); flex: none; }
+
+  #drop-overlay {
+    position: absolute; inset: 12px; z-index: 40; display: none;
+    align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+    border-radius: 16px; border: 2px dashed var(--terra);
+    background: rgba(250, 248, 243, 0.92); backdrop-filter: blur(4px);
+    color: var(--terra); pointer-events: none; text-align: center; padding: 20px;
+  }
+  [data-theme="dark"] #drop-overlay { background: rgba(31, 30, 27, 0.92); }
+  #drop-overlay.show { display: flex; }
+  #drop-overlay .drop-title { font: 600 18px/1.3 var(--serif); }
+  #drop-overlay .drop-sub { font-size: var(--fs-xs); color: var(--muted); }
+
+  #pending-files {
+    display: none; flex-wrap: wrap; gap: 6px; padding: 2px 0 4px;
+  }
+  #pending-files.show { display: flex; }
+  .pend-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px;
+    border-radius: 9px; background: var(--panel); border: 1px solid var(--border2);
+    font-size: 12px; color: var(--text); max-width: 260px;
+  }
+  .pend-chip img { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; flex: none; }
+  .pend-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .pend-rm {
+    width: 18px; height: 18px; border-radius: 5px; color: var(--dim);
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+  }
+  .pend-rm:hover { color: var(--red); background: rgba(180, 35, 24, 0.10); }
   .msg-tools { display: flex; gap: 4px; opacity: 0; transition: opacity 140ms var(--ease-out); margin-top: 1px; }
   .msg-tools.always, .msg-row:focus-within .msg-tools { opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .msg-row:hover .msg-tools { opacity: 1; } }
@@ -804,7 +854,11 @@
   </aside>
 
   <!-- 中栏：悬浮雪花石膏纸页（Floating Alabaster Paper Stage） -->
-  <main class="paper-stage">
+  <main class="paper-stage" id="paper-stage">
+    <div id="drop-overlay" aria-hidden="true">
+      <div class="drop-title">松手附带文件发送到圆桌</div>
+      <div class="drop-sub">支持拖拽任意文档、代码、日志或截图（单文件 ≤ 20MB），自动落盘供所有 AI 直接读取</div>
+    </div>
     <header class="stage-head">
       <h1 class="stage-title" id="hdr-room">主协同室</h1>
       <button type="button" class="ws-chip" id="hdr-ws" title="设置当前房间的名称与关联项目路径"></button>
@@ -864,7 +918,8 @@
             <button type="button" class="btn xs warn" id="standby-copy-btn"></button>
           </div>
         </div>
-        <textarea id="chat-input" rows="2" aria-label="协作消息输入框" placeholder="向房间内所有人发送指令或问题（输入 @ 可快速指定对象）…"></textarea>
+        <div id="pending-files" aria-label="待发送附件"></div>
+        <textarea id="chat-input" rows="2" aria-label="协作消息输入框" placeholder="向房间内所有人发送指令或问题（支持拖拽文件、粘贴截图、输入 @ 点名）…"></textarea>
         <div class="composer-foot">
           <div class="intent-pills" id="intent-pills">
             <button type="button" class="intent-btn active" data-kind="handoff">指令交接</button>
@@ -873,6 +928,8 @@
             <button type="button" class="intent-btn" data-kind="blocker">紧急叫停</button>
           </div>
           <div class="send-area">
+            <input type="file" id="file-picker" multiple style="display:none">
+            <button type="button" class="btn xs ghost" id="btn-attach" title="选择或拖拽文件 / 粘贴截图附带给全员 AI"></button>
             <span class="kbd-hint"><kbd translate="no">Enter</kbd> 发送 · <kbd translate="no">⇧&nbsp;Enter</kbd> 换行</span>
             <button type="button" class="btn primary xs" id="btn-send" style="padding:5px 14px 5px 15px"></button>
           </div>
@@ -977,6 +1034,7 @@ const SVG_PATHS = {
   sidebar: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
   zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
 };
 
 function ico(name, size = 14) {
@@ -1000,6 +1058,7 @@ applyTheme(THEME);
 $('#goal-pill-lbl').innerHTML = `${ico('target', 13)}<span>本轮议题</span>`;
 $('#btn-quick-guide').innerHTML = `${ico('sparkles', 13)}<span>开局阵型</span>`;
 $('#btn-toggle-docket').innerHTML = ico('sidebar', 15);
+$('#btn-attach').innerHTML = `${ico('paperclip', 13)}<span>附件</span>`;
 $('#btn-send').innerHTML = `<span>发送</span>${ico('send', 13)}`;
 $('#btn-theme').addEventListener('click', () => applyTheme(THEME === 'dark' ? 'paper' : 'dark'));
 
@@ -1015,6 +1074,14 @@ let SHOW_DONE_TASKS = false;
 let QUICK_ROLE = 'backend';
 let REWORK_OPEN_TASK = null;
 let REPLY_TO_SEQ = null;
+let PENDING_ATTACHMENTS = [];
+
+function fmtBytes(n) {
+  const v = Number(n || 0);
+  if (v < 1024) return `${v}\u00A0B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)}\u00A0KB`;
+  return `${(v / (1024 * 1024)).toFixed(1)}\u00A0MB`;
+}
 
 const ROLE_CN = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' };
 const AUTO_WAKE_HOSTS = new Set(['dsh', 'qoder']);
@@ -2016,9 +2083,27 @@ function renderChatFeed() {
     if (ev.type === 'message') {
       const isMe = ev.from === 'human';
       const toStr = formatTargetsReadable(ev.to);
-      const files = Array.isArray(d.files) && d.files.length
-        ? `<div class="msg-files">${d.files.map(f => `<span class="file-chip" translate="no">${ico('file', 11)}<span>${esc(f)}</span></span>`).join('')}</div>`
-        : '';
+      const atts = Array.isArray(d.attachments) ? d.attachments : [];
+      const attPaths = new Set(atts.map(a => a.path));
+      const plainFiles = (Array.isArray(d.files) ? d.files : []).filter(f => !attPaths.has(f));
+      let files = '';
+      if (atts.length) {
+        const imgCards = atts.filter(a => a.isImage && a.url).map(a =>
+          `<a class="att-img-link" href="${esc(a.url)}" target="_blank" rel="noopener" title="${esc(a.name)}（点击看大图）"><img src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy"></a>`
+        ).join('');
+        const docCards = atts.map(a => {
+          const href = a.url || '#';
+          return `<span class="att-card">
+            <a href="${esc(href)}" target="_blank" rel="noopener" title="点击预览或下载：${esc(a.path)}">${ico('file', 12)}<span>${esc(a.name)}</span></a>
+            ${a.size ? `<span class="att-size">${fmtBytes(a.size)}</span>` : ''}
+            <button type="button" class="btn xs ghost" style="padding:1px 4px" data-copy="${esc(a.path)}" title="复制本机绝对路径">${ico('copy', 11)}</button>
+          </span>`;
+        }).join('');
+        files += (imgCards ? `<div class="att-gallery">${imgCards}</div>` : '') + `<div class="msg-files">${docCards}</div>`;
+      }
+      if (plainFiles.length) {
+        files += `<div class="msg-files">${plainFiles.map(f => `<span class="file-chip" translate="no">${ico('file', 11)}<span>${esc(f)}</span></span>`).join('')}</div>`;
+      }
       const taskRef = d.taskId ? `<span class="badge mono" translate="no">#${esc(d.taskId)}</span>` : '';
       const replyRefEv = d.replyToSeq ? eventsBySeq.get(Number(d.replyToSeq)) : null;
       const replyRefBadge = d.replyToSeq
@@ -2576,12 +2661,133 @@ chatInput.addEventListener('blur', () => {
   }, 120);
 });
 
+function renderPendingAttachments() {
+  const box = $('#pending-files');
+  if (!box) return;
+  if (!PENDING_ATTACHMENTS.length) {
+    box.classList.remove('show');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.add('show');
+  box.innerHTML = PENDING_ATTACHMENTS.map((a, idx) => `<div class="pend-chip" title="${esc(a.path)}">
+    ${a.isImage && a.url ? `<img src="${esc(a.url)}" alt="">` : ico('file', 13)}
+    <span class="pend-name">${esc(a.name)}</span>
+    <span class="att-size">${fmtBytes(a.size)}</span>
+    <button type="button" class="pend-rm" data-rm-att="${idx}" aria-label="移除附件" title="移除此附件">${ico('x', 11)}</button>
+  </div>`).join('');
+  box.querySelectorAll('[data-rm-att]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      PENDING_ATTACHMENTS.splice(Number(btn.dataset.rmAtt), 1);
+      renderPendingAttachments();
+    });
+  });
+}
+
+async function uploadFiles(fileList) {
+  const files = [...(fileList || [])].filter(f => f && f.size >= 0);
+  if (!files.length) return;
+  const attachBtn = $('#btn-attach');
+  if (attachBtn) attachBtn.disabled = true;
+  let okCount = 0;
+  try {
+    for (const file of files) {
+      if (file.size === 0) {
+        toast(`跳过空文件：${file.name}`, 'err');
+        continue;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        toast(`文件过大（超过 20MB）：${file.name}`, 'err');
+        continue;
+      }
+      const res = await fetch(`/api/upload?room=${encodeURIComponent(CURRENT_ROOM || 'main')}`, {
+        method: 'POST',
+        headers: {
+          'x-shuttle-ui': '1',
+          'x-shuttle-room': CURRENT_ROOM || 'main',
+          'x-shuttle-filename': encodeURIComponent(file.name || `paste-${Date.now()}.png`),
+          'content-type': file.type || 'application/octet-stream',
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
+      PENDING_ATTACHMENTS.push(data.attachment);
+      okCount++;
+    }
+    renderPendingAttachments();
+    if (okCount > 0) {
+      toast(`已附带 ${okCount} 个文件，回车发送即可让全员 AI 直接读取`, 'ok');
+      chatInput.focus();
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    if (attachBtn) attachBtn.disabled = false;
+  }
+}
+
+$('#btn-attach').addEventListener('click', () => $('#file-picker').click());
+$('#file-picker').addEventListener('change', (e) => {
+  if (e.target.files?.length) uploadFiles(e.target.files);
+  e.target.value = '';
+});
+
+chatInput.addEventListener('paste', (e) => {
+  const items = [...(e.clipboardData?.items || [])];
+  const pastedFiles = items
+    .filter(it => it.kind === 'file')
+    .map(it => it.getAsFile())
+    .filter(Boolean);
+  if (pastedFiles.length) {
+    e.preventDefault();
+    uploadFiles(pastedFiles);
+  }
+});
+
+const paperStage = $('#paper-stage');
+const dropOverlay = $('#drop-overlay');
+let dragDepth = 0;
+const hasDraggedFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+
+paperStage.addEventListener('dragenter', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  dropOverlay.classList.add('show');
+});
+paperStage.addEventListener('dragover', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+paperStage.addEventListener('dragleave', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.classList.remove('show');
+});
+paperStage.addEventListener('drop', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.classList.remove('show');
+  if (e.dataTransfer?.files?.length) {
+    uploadFiles(e.dataTransfer.files);
+  }
+});
+
 async function sendChatMessage() {
   let text = chatInput.value.trim();
-  if (!text) {
+  const attsPayload = [...PENDING_ATTACHMENTS];
+  if (!text && !attsPayload.length) {
     chatInput.focus();
-    toast('请先输入要发送的消息内容');
+    toast('请先输入消息内容，或拖入要分享的文件');
     return;
+  }
+  if (!text && attsPayload.length) {
+    text = attsPayload.length === 1
+      ? `请查看我拖入的文件：${attsPayload[0].name}`
+      : `请查看我拖入的 ${attsPayload.length} 个文件：${attsPayload.map(a => a.name).join('、')}`;
   }
   let target = CHAT_TARGET || '*';
 
@@ -2597,21 +2803,28 @@ async function sendChatMessage() {
 
   const replySeqPayload = REPLY_TO_SEQ || undefined;
   REPLY_TO_SEQ = null;
+  PENDING_ATTACHMENTS = [];
   closeAtPopover();
   chatInput.value = '';
   chatInput.style.height = 'auto';
   renderTargetChips();
+  renderPendingAttachments();
   try {
     await apiPost('/api/message', {
       room: CURRENT_ROOM,
       to: [target],
       kind: MSG_KIND,
       text,
+      ...(attsPayload.length ? { files: attsPayload.map(a => a.path), attachments: attsPayload } : {}),
       ...(replySeqPayload ? { replyToSeq: replySeqPayload } : {}),
     });
     await refreshAll({ scrollBottom: true });
   } catch (err) {
     chatInput.value = text;
+    if (attsPayload.length) {
+      PENDING_ATTACHMENTS = attsPayload;
+      renderPendingAttachments();
+    }
     if (replySeqPayload) {
       REPLY_TO_SEQ = replySeqPayload;
       renderTargetChips();

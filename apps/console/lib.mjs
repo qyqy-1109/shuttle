@@ -42,14 +42,16 @@ const DEFAULT_MCP_SCRIPT = path.join(REPO_ROOT, 'bin', 'shuttle-mcp.mjs');
 const DEFAULT_DSH_PLUGIN = path.join(REPO_ROOT, 'adapters', 'dsh', 'plugin', 'shuttle-hub', 'index.js');
 const DEFAULT_QODER_WAKE_HOOK = path.join(REPO_ROOT, 'adapters', 'qoder', 'wake-hook.mjs');
 
-export function verifyConsoleRequest(headers = {}, allowedPort) {
+export function verifyConsoleRequest(headers = {}, allowedPort, { allowBinary = false } = {}) {
   const uiHeader = headers['x-shuttle-ui'];
   if (uiHeader !== '1') {
     return 'Missing required X-Shuttle-UI: 1 header (CSRF protection)';
   }
-  const ct = String(headers['content-type'] || '').toLowerCase();
-  if (!ct.includes('application/json')) {
-    return 'Content-Type must be application/json';
+  if (!allowBinary) {
+    const ct = String(headers['content-type'] || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      return 'Content-Type must be application/json';
+    }
   }
   const origin = headers.origin;
   if (origin) {
@@ -747,6 +749,7 @@ export function handleConsoleAction(action, body = {}, {
       kind: body.kind || 'handoff',
       text: body.text,
       files: body.files,
+      attachments: body.attachments,
       taskId: body.taskId,
       replyToSeq: body.replyToSeq,
     });

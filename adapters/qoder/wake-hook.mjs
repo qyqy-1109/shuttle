@@ -346,7 +346,10 @@ try {
     fallback: () => setAgentPresence({ home: HOME, room: roomId, agentId: myId, status: 'working' }),
   });
   const lines = matched.map(ev => {
-    const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
+    const filesNote = Array.isArray(ev.data?.files) && ev.data.files.length
+      ? ` [附带文件可直接读取: ${ev.data.files.join(', ')}]`
+      : '';
+    const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"${filesNote}` : ev.summary;
     return `• [#${ev.seq}] ${txt}`;
   });
   const fromHuman = matched.some(ev => ev.from === 'human' || String(ev.from || '').includes('human'));

@@ -291,6 +291,51 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
       body: JSON.stringify({ room: 'main', to: ['dsh-worker'], kind: 'question', text: '追问第 1 条', replyToSeq: 1 }),
     })).json();
     assert.equal(quoteMsg.event.data.replyToSeq, 1);
+
+    // 9. 附件上传（POST /api/upload）、安全预览（GET /api/attachment）与随消息自动透传绝对路径给全员 AI
+    const badUpload = await fetch(`${srv.baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'x-shuttle-filename': 'hack.txt' },
+      body: 'nope',
+    });
+    assert.equal(badUpload.status, 403);
+
+    const upRes = await (await fetch(`${srv.baseUrl}/api/upload?room=main`, {
+      method: 'POST',
+      headers: {
+        'x-shuttle-ui': '1',
+        origin: srv.baseUrl,
+        'x-shuttle-room': 'main',
+        'x-shuttle-filename': encodeURIComponent('调研笔记.md'),
+        'content-type': 'text/markdown',
+      },
+      body: '# AI 获客样本\nhello shuttle',
+    })).json();
+    assert.equal(upRes.ok, true);
+    assert.equal(upRes.attachment.name, '调研笔记.md');
+    assert.ok(fs.existsSync(upRes.attachment.path));
+
+    const fetchAtt = await fetch(`${srv.baseUrl}${upRes.attachment.url}`);
+    assert.equal(fetchAtt.status, 200);
+    assert.equal(await fetchAtt.text(), '# AI 获客样本\nhello shuttle');
+
+    const badTraversal = await fetch(`${srv.baseUrl}/api/attachment?room=main&file=..%2Fstate.json`);
+    assert.equal(badTraversal.status, 400);
+
+    const msgWithAtt = await (await fetch(`${srv.baseUrl}/api/message`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        room: 'main',
+        to: ['*'],
+        kind: 'handoff',
+        text: '请读这份调研笔记',
+        attachments: [upRes.attachment],
+      }),
+    })).json();
+    assert.equal(msgWithAtt.ok, true);
+    assert.ok(msgWithAtt.event.data.files.includes(upRes.attachment.path));
+    assert.equal(msgWithAtt.event.data.attachments[0].name, '调研笔记.md');
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });

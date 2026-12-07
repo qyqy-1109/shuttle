@@ -1326,6 +1326,24 @@ export function postMessage(options = {}) {
       ? Number(options.replyToSeq)
       : null;
 
+    const attachments = Array.isArray(options.attachments)
+      ? options.attachments
+          .filter(a => a && typeof a === 'object' && typeof a.path === 'string' && a.path.trim())
+          .map(a => ({
+            name: String(a.name || path.basename(a.path)),
+            storedName: String(a.storedName || path.basename(a.path)),
+            path: String(a.path).replace(/\\/g, '/'),
+            size: Number(a.size || 0),
+            mime: String(a.mime || 'application/octet-stream'),
+            isImage: Boolean(a.isImage),
+            ...(typeof a.url === 'string' && a.url ? { url: a.url } : {}),
+          }))
+      : [];
+    const mergedFiles = [...new Set([
+      ...(Array.isArray(options.files) ? options.files.map(String) : []),
+      ...attachments.map(a => a.path),
+    ])];
+
     const ev = commitEvent(resolved, state, {
       type: 'message',
       from,
@@ -1335,7 +1353,8 @@ export function postMessage(options = {}) {
       data: {
         kind,
         text,
-        files: Array.isArray(options.files) ? options.files.map(String) : [],
+        files: mergedFiles,
+        ...(attachments.length ? { attachments } : {}),
         taskId: options.taskId || null,
         ...(replyToSeq ? { replyToSeq } : {}),
         ...(circuitBreakerTripped ? { circuitBreakerTripped: true } : {}),
