@@ -21,6 +21,9 @@ import {
   postMessage,
   waitForWake,
   rebuildRoomState,
+  parseWorkerStreamLine,
+  readWorkerSessions,
+  clearWorkerSession,
   ClaimConflictError,
   RoomAccessDeniedError,
   ValidationError,
@@ -349,4 +352,51 @@ test('v2.5 quiet hard gate, floor modes (moderated/strict/open), and replyToSeq'
   assert.equal(openOut.room.floorMode, 'open');
   const aiBroadcastOpen = postMessage({ home, from: 'dsh-worker', to: ['*'], kind: 'question', text: '全员自由评审方案' });
   assert.deepEqual(aiBroadcastOpen.event.wakeTargets, ['*']);
+}));
+
+test('v3 managed CLI worker stream-json parser and per-room persistent session registry', () => withTempEnv(({ home }) => {
+  const initEvt = parseWorkerStreamLine(JSON.stringify({
+    type: 'system',
+    subtype: 'artifacts_update',
+    session_id: 'sess-abc-123',
+  }));
+  assert.equal(initEvt.sessionId, 'sess-abc-123');
+
+  const toolEvt = parseWorkerStreamLine(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: 'lead_id' } }] },
+  }));
+  assert.match(toolEvt.activity, /检索代码/);
+
+  const mcpEvt = parseWorkerStreamLine(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', name: 'mcp__shuttle__shuttle_send' }] },
+  }));
+  assert.match(mcpEvt.activity, /发送回复到房间/);
+
+  const errEvt = parseWorkerStreamLine(JSON.stringify({
+    type: 'result',
+    is_error: true,
+    result: 'Rate limit exceeded',
+    session_id: 'sess-abc-123',
+  }));
+  assert.equal(errEvt.done, true);
+  assert.equal(errEvt.isError, true);
+  assert.match(errEvt.errorText, /Rate limit/);
+
+  const codexEvt = parseWorkerStreamLine(JSON.stringify({
+    type: 'item.started',
+    item: { type: 'command_execution' },
+  }));
+  assert.match(codexEvt.activity, /执行命令/);
+
+  // 持久会话账本读写与清理
+  const sessDir = path.join(home, 'rooms', 'main');
+  fs.mkdirSync(sessDir, { recursive: true });
+  fs.writeFileSync(path.join(sessDir, 'worker-sessions.json'), JSON.stringify({
+    qoder: { sessionId: 'sess-abc-123', agentId: 'qoder-worker', runs: 2 },
+  }), 'utf8');
+  assert.equal(readWorkerSessions(home, 'main').qoder.sessionId, 'sess-abc-123');
+  clearWorkerSession(home, 'main', 'qoder');
+  assert.equal(readWorkerSessions(home, 'main').qoder, undefined);
 }));

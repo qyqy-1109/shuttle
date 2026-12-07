@@ -28,6 +28,8 @@ import {
   postMessage,
   generateSetupGuide,
   detectHeadlessRunners,
+  readWorkerSessions,
+  clearWorkerSession,
   listActiveHeadlessHosts,
   listActiveHeadlessInfo,
   killHeadlessForHost,
@@ -474,17 +476,19 @@ export function getRoomDetail({ home = defaultShuttleHome(), room, limit = 150, 
   const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(targetRoom) || new Set()) : null;
   const snapshot = readRoomSnapshot({ home, room: targetRoom, liveWaitAgentIds: liveSet });
   if (!snapshot) {
-    return { exists: false, room: null, events: [], activeHeadlessHosts: [], activeHeadlessInfo: [] };
+    return { exists: false, room: null, events: [], activeHeadlessHosts: [], activeHeadlessInfo: [], workerSessions: {} };
   }
   const events = readRoomEvents({ home, room: snapshot.roomId }, { fromSeq: 1, limit: Number(limit) || 150 });
   const activeHeadlessInfo = listActiveHeadlessInfo(snapshot.roomId);
   const activeHeadlessHosts = activeHeadlessInfo.map(x => x.hostId);
+  const workerSessions = readWorkerSessions(home, snapshot.roomId);
   return {
     exists: true,
     room: snapshot,
     events,
     activeHeadlessHosts,
     activeHeadlessInfo,
+    workerSessions,
   };
 }
 
@@ -636,6 +640,9 @@ export function handleConsoleAction(action, body = {}, {
   }
 
   if (action === 'archive-round') {
+    if (body.onlyDone === false) {
+      clearWorkerSession(home, chosenRoom);
+    }
     const out = archiveRoomRound({
       ...baseTarget,
       from: humanId,
@@ -666,7 +673,7 @@ export function handleConsoleAction(action, body = {}, {
     const snapBefore = readRoomSnapshot(baseTarget);
     const targetAg = (snapBefore?.agents || []).find(a => a.id === body.agentId);
     if (targetAg?.host) {
-      killHeadlessForHost(chosenRoom, targetAg.host);
+      killHeadlessForHost(chosenRoom, targetAg.host, { shuttleHome: home });
     }
     const out = removeRoomAgent({
       ...baseTarget,
@@ -678,14 +685,18 @@ export function handleConsoleAction(action, body = {}, {
 
   if (action === 'wake-headless') {
     const snap = readRoomSnapshot(baseTarget);
+    const inRoomAg = (snap?.agents || []).find(a => String(a.host || '').toLowerCase() === String(body.hostId || '').toLowerCase());
     const res = triggerHeadlessWake({
       hostId: body.hostId,
+      agentId: inRoomAg?.id || `${String(body.hostId || '').toLowerCase()}-worker`,
       roomId: chosenRoom,
       workspace: snap?.workspace || undefined,
       shuttleHome: home,
       userHome,
       mcpScriptPath,
       reasonPrompt: body.prompt || '',
+      onUpdate: body.onUpdate || null,
+      onExit: body.onExit || null,
     });
     return { ok: true, ...res };
   }

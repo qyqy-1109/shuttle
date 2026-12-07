@@ -67,6 +67,9 @@ export { normClaimPath, pathsOverlap, pruneExpiredClaims, findRoomClaimConflict 
 export { hubInfoPath, readHubInfo, ensureHubConnection, callHubRpc, callHubWait } from './hub-client.js';
 export {
   detectHeadlessRunners,
+  readWorkerSessions,
+  clearWorkerSession,
+  parseWorkerStreamLine,
   listActiveHeadlessHosts,
   listActiveHeadlessInfo,
   killHeadlessForHost,

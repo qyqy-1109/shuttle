@@ -227,12 +227,14 @@ function maybeAutoWakeHeadless(event, room) {
       ].join('');
       triggerHeadlessWake({
         hostId,
+        agentId: targetAgentId,
         roomId: room.roomId,
         workspace: room.workspace || DEFAULT_WS,
         shuttleHome: HOME,
         userHome: USER_HOME,
         mcpScriptPath,
         reasonPrompt: prompt,
+        onUpdate: () => scheduleBroadcast(room.roomId),
         onExit: () => scheduleBroadcast(room.roomId),
       });
       scheduleBroadcast(room.roomId);
@@ -498,7 +500,14 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'Unknown API endpoint' });
         return;
       }
-      const out = handleConsoleAction(action, body, {
+      const actionBody = action === 'wake-headless'
+        ? {
+            ...body,
+            onUpdate: () => scheduleBroadcast(body.room || getActiveRoom(HOME).roomId || 'main'),
+            onExit: () => scheduleBroadcast(body.room || getActiveRoom(HOME).roomId || 'main'),
+          }
+        : body;
+      const out = handleConsoleAction(action, actionBody, {
         home: HOME,
         userHome: USER_HOME,
         mcpScriptPath,

@@ -2420,31 +2420,44 @@ function renderChatFeed() {
     htmlParts.push(`<div class="sys-line"><span>${esc(sysText)}</span><span class="num">${fmtClock(ev.ts)}</span></div>`);
   }
 
-  // 聊天区底部实时「正在后台思考处理…」呼吸状态条（消除 20-30s 等待黑盒感）
+  // 聊天区底部实时「正在后台思考处理…」呼吸状态条（显示 stream-json 实时工具进度与耗时）
   const busyItems = [];
   const busyNames = new Set();
   for (const info of (DETAIL?.activeHeadlessInfo || [])) {
     const hKey = String(info.hostId || '').toLowerCase();
     const matchedAg = allRoomAgents.find(a => String(a.host || '').toLowerCase() === hKey);
-    const label = matchedAg?.id || hostName(hKey) || hKey;
+    const label = info.agentId || matchedAg?.id || hostName(hKey) || hKey;
     busyNames.add(label);
-    busyItems.push({ label, since: info.startedAt || Date.now() });
+    busyItems.push({
+      label,
+      activity: info.activity || '正在后台读取并处理中',
+      since: info.startedAt || Date.now(),
+    });
   }
   for (const ag of allRoomAgents) {
     if (ag.effectiveStatus === 'working' && !busyNames.has(ag.id)) {
       busyNames.add(ag.id);
-      busyItems.push({ label: ag.id, since: ag.lastSeenAt || Date.now() });
+      busyItems.push({ label: ag.id, activity: '正在思考并处理中', since: ag.lastSeenAt || Date.now() });
     }
   }
   if (busyItems.length) {
     const earliest = Math.min(...busyItems.map(x => x.since));
     const sec = Math.max(0, Math.floor((Date.now() - earliest) / 1000));
-    const namesText = busyItems.map(x => x.label).join('、');
+    const desc = busyItems.map(x => `<strong style="color:var(--text)">${esc(x.label)}</strong> ${esc(x.activity)}`).join(' · ');
     htmlParts.push(`<div class="thinking-bar" id="thinking-bar" data-since="${earliest}">
       <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span><strong style="color:var(--text)">${esc(namesText)}</strong> 正在后台读取并处理中…</span>
+      <span>${desc}…</span>
       <span class="num" id="thinking-elapsed" style="color:var(--dim)">${sec}s</span>
     </div>`);
+  } else {
+    // 若最近一次托管无头执行发生真实异常，在底部给出明确提示而不静默消失
+    const wsMap = DETAIL?.workerSessions || {};
+    const recentErrs = Object.entries(wsMap)
+      .filter(([_h, s]) => s && s.lastError && (Date.now() - (s.updatedAt || 0) < 10 * 60 * 1000))
+      .map(([h, s]) => `${s.agentId || hostName(h)}：${s.lastError}`);
+    if (recentErrs.length) {
+      htmlParts.push(`<div class="sys-line" style="color:var(--red);background:rgba(180,35,24,0.07)"><span>上次后台执行异常 — ${esc(recentErrs.join(' | '))}</span></div>`);
+    }
   }
 
   feed.innerHTML = htmlParts.join('');
