@@ -14,6 +14,8 @@ import {
   rebuildRoomState,
   waitForWake,
   hubInfoPath,
+  detectHeadlessRunners,
+  triggerHeadlessWake,
   ValidationError,
   ClaimConflictError,
   RoomAccessDeniedError,
@@ -164,6 +166,54 @@ function snapshotLiveWaitByRoom() {
     map.set(roomId, new Set(roomMap.keys()));
   }
   return map;
+}
+
+// 当人类或队友（如 DSH）显式 @qoder / qoder-worker 且 Qoder 未在前台实时挂起也未被请出时，
+// 自动触发本机已登录的 qodercli 无头拉起（单飞防重），实现真正的零手动介入自动回群！
+function maybeAutoWakeHeadlessQoder(event, room) {
+  if (!event || !room) return;
+  if (process.env.NODE_TEST_CONTEXT || USER_HOME !== path.resolve(os.homedir())) return;
+  const targets = Array.isArray(event.wakeTargets) ? event.wakeTargets : [];
+  if (!targets.length) return;
+  const fromQoder = String(event.from || '').toLowerCase().startsWith('qoder');
+  if (fromQoder) return;
+  const explicitlyTargetsQoder = targets.some(t => {
+    const clean = String(t || '').trim().replace(/^@+/, '').toLowerCase();
+    return clean === 'qoder' || clean.startsWith('qoder-');
+  });
+  if (!explicitlyTargetsQoder) return;
+  if ((room.kicked || []).some(k => String(k.host || '').toLowerCase() === 'qoder' || String(k.agentId || '').toLowerCase().startsWith('qoder'))) {
+    return;
+  }
+  const liveSet = liveWaitSockets.get(room.roomId);
+  if (liveSet) {
+    for (const agId of liveSet.keys()) {
+      if (String(agId).toLowerCase().startsWith('qoder')) return;
+    }
+  }
+  const runners = detectHeadlessRunners({ userHome: USER_HOME });
+  if (!runners.qoder?.available) return;
+  try {
+    const filesHint = Array.isArray(event.data?.files) && event.data.files.length
+      ? `（本消息附带文件可直接读取：${event.data.files.join(', ')}）`
+      : '';
+    const prompt = [
+      `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的定向呼叫${filesHint}：`,
+      `请先调用 shuttle_join（room="${room.roomId}"，host="qoder"，agentId="qoder-worker"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
+      `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
+    ].join('');
+    triggerHeadlessWake({
+      hostId: 'qoder',
+      roomId: room.roomId,
+      workspace: room.workspace || DEFAULT_WS,
+      shuttleHome: HOME,
+      userHome: USER_HOME,
+      mcpScriptPath,
+      reasonPrompt: prompt,
+      onExit: () => scheduleBroadcast(room.roomId),
+    });
+    scheduleBroadcast(room.roomId);
+  } catch { /* ignore */ }
 }
 
 const sseClients = new Set();
@@ -355,6 +405,9 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/agent/rpc') {
         const liveWaitByRoom = snapshotLiveWaitByRoom();
         const out = handleAgentHubRpc(body, { home: HOME, liveWaitByRoom });
+        if (body?.op === 'send' && out?.event && out?.room) {
+          maybeAutoWakeHeadlessQoder(out.event, out.room);
+        }
         scheduleBroadcast(out?.room?.roomId || body?.room || '*');
         json(res, 200, out);
         return;
@@ -427,6 +480,9 @@ const server = http.createServer(async (req, res) => {
         mcpScriptPath,
         humanId: HUMAN,
       });
+      if (action === 'message' && out?.event && out?.room) {
+        maybeAutoWakeHeadlessQoder(out.event, out.room);
+      }
       scheduleBroadcast(out.room?.roomId || body.room || '*');
       json(res, 200, out);
       return;

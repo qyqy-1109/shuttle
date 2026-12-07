@@ -681,6 +681,7 @@ export function handleConsoleAction(action, body = {}, {
       workspace: snap?.workspace || undefined,
       shuttleHome: home,
       userHome,
+      mcpScriptPath,
       reasonPrompt: body.prompt || '',
     });
     return { ok: true, ...res };

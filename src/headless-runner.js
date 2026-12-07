@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { ValidationError } from './errors.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_MCP_SCRIPT = path.resolve(here, '..', 'bin', 'shuttle-mcp.mjs');
 const activeProcs = new Map(); // `${roomId}:${hostId}` -> { child, startedAt, hostId, roomId }
 
 function findNewestExecutable(baseDir, exeName) {
@@ -59,24 +62,43 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     }
   }
 
-  // 3. 探测 Qoder CLI（全局 npm 安装的 @qoder-ai/qodercli）
+  // 3. 探测 Qoder CLI（优先直调 bundle/qodercli.js 彻底避免 cmd.exe 参数转义坑）
   let qoderBin = null;
-  const qoderCandidates = [
-    path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
-    path.join(appData, 'npm', process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
-    path.join(u, '.local', 'bin', process.platform === 'win32' ? 'qodercli.exe' : 'qodercli'),
+  let qoderScript = null;
+  const nodeDir = path.dirname(process.execPath);
+  const qoderScriptCandidates = [
+    path.join(nodeDir, 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
+    path.join(appData, 'npm', 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
   ];
-  for (const c of qoderCandidates) {
-    if (fs.existsSync(c)) {
-      qoderBin = c;
+  for (const s of qoderScriptCandidates) {
+    if (fs.existsSync(s)) {
+      qoderScript = s;
+      qoderBin = s;
       break;
+    }
+  }
+  if (!qoderBin) {
+    const qoderCandidates = [
+      path.join(nodeDir, process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
+      path.join(appData, 'npm', process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
+      path.join(u, '.local', 'bin', process.platform === 'win32' ? 'qodercli.exe' : 'qodercli'),
+    ];
+    for (const c of qoderCandidates) {
+      if (fs.existsSync(c)) {
+        qoderBin = c;
+        break;
+      }
     }
   }
 
   return {
     codex: { available: Boolean(codexBin), binPath: codexBin ? codexBin.replace(/\\/g, '/') : null },
     claude: { available: Boolean(claudeBin), binPath: claudeBin ? claudeBin.replace(/\\/g, '/') : null },
-    qoder: { available: Boolean(qoderBin), binPath: qoderBin ? qoderBin.replace(/\\/g, '/') : null },
+    qoder: {
+      available: Boolean(qoderBin),
+      binPath: qoderBin ? qoderBin.replace(/\\/g, '/') : null,
+      isNodeScript: Boolean(qoderScript),
+    },
   };
 }
 
@@ -103,7 +125,9 @@ export function triggerHeadlessWake({
   workspace,
   shuttleHome,
   userHome = os.homedir(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
   reasonPrompt = '',
+  onExit = null,
 } = {}) {
   const h = String(hostId || '').toLowerCase();
   if (h !== 'codex' && h !== 'claude' && h !== 'qoder') {
@@ -151,20 +175,37 @@ export function triggerHeadlessWake({
       windowsHide: true,
     });
   } else if (h === 'qoder') {
-    const qoderCfgDir = fs.existsSync(path.join(path.resolve(userHome), '.qoder-cn'))
-      ? path.join(path.resolve(userHome), '.qoder-cn')
-      : path.join(path.resolve(userHome), '.qoder');
+    const absHome = path.resolve(shuttleHome);
+    fs.mkdirSync(absHome, { recursive: true });
+    const mcpFile = path.join(absHome, 'qodercli-mcp.json');
+    fs.writeFileSync(mcpFile, JSON.stringify({
+      mcpServers: {
+        shuttle: {
+          command: process.execPath.replace(/\\/g, '/'),
+          args: [path.resolve(mcpScriptPath).replace(/\\/g, '/')],
+          env: {
+            SHUTTLE_HOME: absHome.replace(/\\/g, '/'),
+            SHUTTLE_HOST: 'qoder',
+            SHUTTLE_ROOM: roomId,
+          },
+        },
+      },
+    }, null, 2) + '\n', 'utf8');
     const qArgs = [
-      '--config-dir', qoderCfgDir,
-      '-w', cwd,
+      '--mcp-config', mcpFile,
       '--dangerously-skip-permissions',
       '--no-session-persistence',
+      '-w', cwd,
       '-p', prompt,
     ];
-    const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
-    child = isCmd
-      ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true })
-      : spawn(info.binPath, qArgs, { cwd, env, stdio: 'ignore', windowsHide: true });
+    if (info.isNodeScript) {
+      child = spawn(process.execPath, [info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true });
+    } else {
+      const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
+      child = isCmd
+        ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true })
+        : spawn(info.binPath, qArgs, { cwd, env, stdio: 'ignore', windowsHide: true });
+    }
   } else {
     const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
     child = isCmd
@@ -186,10 +227,12 @@ export function triggerHeadlessWake({
   child.once('exit', () => {
     clearTimeout(safetyTimer);
     if (activeProcs.get(key) === record) activeProcs.delete(key);
+    try { onExit?.(); } catch { /* ignore */ }
   });
   child.once('error', () => {
     clearTimeout(safetyTimer);
     if (activeProcs.get(key) === record) activeProcs.delete(key);
+    try { onExit?.(); } catch { /* ignore */ }
   });
 
   return { started: true, hostId: h, roomId, pid: child.pid || null };
