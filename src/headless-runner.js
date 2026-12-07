@@ -169,6 +169,14 @@ export function triggerHeadlessWake({
     SHUTTLE_ROOM: roomId,
   };
 
+  const logFile = path.join(path.resolve(shuttleHome), `headless-${h}.log`);
+  let logFd = null;
+  try {
+    fs.mkdirSync(path.resolve(shuttleHome), { recursive: true });
+    logFd = fs.openSync(logFile, 'w');
+  } catch { logFd = null; }
+  const stdioOpt = logFd !== null ? ['ignore', logFd, logFd] : 'ignore';
+
   let child;
   if (h === 'codex') {
     child = spawn(info.binPath, [
@@ -181,7 +189,7 @@ export function triggerHeadlessWake({
     ], {
       cwd,
       env,
-      stdio: 'ignore',
+      stdio: stdioOpt,
       windowsHide: true,
     });
   } else if (h === 'qoder') {
@@ -209,38 +217,49 @@ export function triggerHeadlessWake({
       '-p', prompt,
     ];
     if (info.isNodeScript) {
-      child = spawn(process.execPath, [info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true });
+      child = spawn(process.execPath, [info.binPath, ...qArgs], { cwd, env, stdio: stdioOpt, windowsHide: true });
     } else {
       const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
       child = isCmd
-        ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true })
-        : spawn(info.binPath, qArgs, { cwd, env, stdio: 'ignore', windowsHide: true });
+        ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd, env, stdio: stdioOpt, windowsHide: true })
+        : spawn(info.binPath, qArgs, { cwd, env, stdio: stdioOpt, windowsHide: true });
     }
   } else {
     const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
     child = isCmd
-      ? spawn('cmd.exe', ['/d', '/s', '/c', `"${info.binPath}" -p "${prompt.replace(/"/g, '')}"`], { cwd, env, stdio: 'ignore', windowsHide: true })
-      : spawn(info.binPath, ['-p', prompt], { cwd, env, stdio: 'ignore', windowsHide: true });
+      ? spawn('cmd.exe', ['/d', '/s', '/c', `"${info.binPath}" -p "${prompt.replace(/"/g, '')}"`], { cwd, env, stdio: stdioOpt, windowsHide: true })
+      : spawn(info.binPath, ['-p', prompt], { cwd, env, stdio: stdioOpt, windowsHide: true });
   }
+
+  const closeLog = () => {
+    if (logFd !== null) {
+      try { fs.closeSync(logFd); } catch { /* ignore */ }
+      logFd = null;
+    }
+  };
 
   const record = { child, startedAt: Date.now(), hostId: h, roomId };
   activeProcs.set(key, record);
 
+  // 深度代码/调研任务常需 3-10 分钟，超时兜底放宽至 15 分钟，避免半路砍死正在查表写报告的 AI
   const safetyTimer = setTimeout(() => {
     if (activeProcs.get(key) === record) {
       activeProcs.delete(key);
       try { child.kill(); } catch { /* ignore */ }
+      closeLog();
     }
-  }, 150_000);
+  }, 15 * 60 * 1000);
   safetyTimer.unref?.();
 
   child.once('exit', () => {
     clearTimeout(safetyTimer);
+    closeLog();
     if (activeProcs.get(key) === record) activeProcs.delete(key);
     try { onExit?.(); } catch { /* ignore */ }
   });
   child.once('error', () => {
     clearTimeout(safetyTimer);
+    closeLog();
     if (activeProcs.get(key) === record) activeProcs.delete(key);
     try { onExit?.(); } catch { /* ignore */ }
   });
