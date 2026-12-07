@@ -503,7 +503,7 @@ export function formatRoomView(state, { agentId, now = Date.now(), liveWaitAgent
   const hasLiveRegistry = liveWaitAgentIds instanceof Set;
   const agents = Object.values(state.agents || {}).map(ag => {
     const h = String(ag.host || '').toLowerCase();
-    const isHookCapable = h === 'dsh' || h === 'qoder';
+    const isHookCapable = h === 'dsh';
     const isLiveSocket = hasLiveRegistry && liveWaitAgentIds.has(ag.id);
     const recentlyWorking = ag.status === 'working' && (now - (ag.lastSeenAt || 0) < 25_000);
 

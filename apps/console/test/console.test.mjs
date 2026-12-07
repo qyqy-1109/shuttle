@@ -114,8 +114,9 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     assert.ok(fs.existsSync(path.join(userHome, '.claude', 'skills', 'shuttle', 'SKILL.md')));
     assert.match(fs.readFileSync(path.join(userHome, '.codex', 'config.toml'), 'utf8'), /tool_timeout_sec = 300/);
     const qoderUserSettings = JSON.parse(fs.readFileSync(path.join(userHome, '.qoder-cn', 'settings.json'), 'utf8'));
-    assert.ok(Array.isArray(qoderUserSettings.hooks?.FileChanged));
+    assert.ok(Array.isArray(qoderUserSettings.hooks?.UserPromptSubmit));
     assert.ok(Array.isArray(qoderUserSettings.hooks?.Stop));
+    assert.equal(qoderUserSettings.hooks?.FileChanged, undefined);
 
     // 4. 新建独立项目房间并自动切换焦点，新上线的不传 room 的 Agent 自动进入该焦点房间
     const initRes = await (await fetch(`${srv.baseUrl}/api/room/init`, {

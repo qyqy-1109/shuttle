@@ -440,24 +440,6 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
         session.role = res.role;
         session.roomId = res.room.roomId;
         session.workspace = res.room.workspace || tOpts.workspace;
-        if (host === 'qoder') {
-          await callHubRpc('presence', { ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' }, {
-            home: session.home,
-            env,
-            fallback: () => setAgentPresence({ ...tOpts, room: res.room.roomId, agentId: res.agentId, status: 'waiting' }),
-          });
-          const me = res.room.agents.find(a => a.id === res.agentId);
-          if (me) {
-            me.status = 'waiting';
-            me.effectiveStatus = 'waiting';
-          }
-          return {
-            ...res,
-            consoleUrl: 'http://127.0.0.1:7317',
-            nextStepHint:
-              '已进入房间！Qoder 已挂载原生 FileChanged (asyncRewake) 后台唤醒钩子：用 shuttle_send 打完招呼后请直接结束本回合安静待命（零空转），严禁循环调用 shuttle_wait 轮询！',
-          };
-        }
         return {
           ...res,
           consoleUrl: 'http://127.0.0.1:7317',

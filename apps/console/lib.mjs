@@ -110,10 +110,10 @@ export function detectLocalHosts({
   let qoderConnected = false;
   try {
     const qs = JSON.parse(safeRead(qoderSettings) || '{}');
-    const hasWakeHook = Array.isArray(qs?.hooks?.FileChanged) && qs.hooks.FileChanged.some(
+    const hasPromptHook = Array.isArray(qs?.hooks?.UserPromptSubmit) && qs.hooks.UserPromptSubmit.some(
       g => Array.isArray(g?.hooks) && g.hooks.some(h => String(h?.name || '').startsWith('shuttle-qoder-')),
     );
-    qoderConnected = Boolean(qs?.enabledPlugins?.['shuttle@local']) && hasWakeHook && fs.existsSync(qoderMcp);
+    qoderConnected = Boolean(qs?.enabledPlugins?.['shuttle@local']) && hasPromptHook && fs.existsSync(qoderMcp);
   } catch { qoderConnected = false; }
 
   const claudeInstalled = fs.existsSync(claudeJson) || fs.existsSync(path.join(u, '.claude'));
@@ -331,7 +331,7 @@ export function connectLocalHost(hostId, {
         },
       },
     }, null, 2) + '\n', 'utf8');
-    writeSkillFile(path.join(pluginDir, 'skills', 'shuttle'), QODER_SKILL_MD);
+    writeSkillFile(path.join(pluginDir, 'skills', 'shuttle'), SHUTTLE_SKILL_MD);
 
     const instFile = path.join(u, '.qoder-cn', 'plugins', 'installed_plugins_v2.json');
     fs.mkdirSync(path.dirname(instFile), { recursive: true });
@@ -356,32 +356,13 @@ export function connectLocalHost(hostId, {
     settings.enabledPlugins = settings.enabledPlugins || {};
     settings.enabledPlugins['shuttle@local'] = true;
 
-    // Qoder Desktop 的两阶段匹配实测机制：
-    // 1. FileChangedWatcher 按 | 拆分 matcher 当作绝对路径挂监听（靠前半段全路径触发 change）；
-    // 2. HookRunner 触发时用 path.basename(file) = "qoder-doorbell.json" 匹配 matcher（靠后半段文件名命中）！
-    // 两者用 | 拼接，即可同时打通“跨房间文件监听”与“HookRunner 文件名命中”！
-    ensureDoorbellFile(shuttleHome);
-    const exactMatcher = `${normHome}/${QODER_DOORBELL_FILENAME}|${QODER_DOORBELL_FILENAME}`;
+    // 实测 Qoder Desktop 1.1.96 的 FileChanged (asyncRewake) 会将唤醒路由至不可见且禁用 MCP/Bash 的隐藏会话，
+    // 故摘除 FileChanged 空跑钩子（免后台白烧额度），保留 UserPromptSubmit 未读注入 + 55s 安全短热等 + qodercli 无头拉起！
     settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
     const stripShuttleHooks = (arr) => (Array.isArray(arr)
       ? arr.filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')))
       : []);
 
-    settings.hooks.CwdChanged = [
-      ...stripShuttleHooks(settings.hooks.CwdChanged),
-      {
-        hooks: [
-          {
-            type: 'command',
-            command: normNode,
-            args: [normWakeHook, '--register', '--home', normHome],
-            name: 'shuttle-qoder-cwd',
-            timeout: 15,
-            statusMessage: 'Shuttle 圆桌监听注册',
-          },
-        ],
-      },
-    ];
     settings.hooks.UserPromptSubmit = [
       ...stripShuttleHooks(settings.hooks.UserPromptSubmit),
       {
@@ -410,24 +391,10 @@ export function connectLocalHost(hostId, {
         ],
       },
     ];
-    settings.hooks.FileChanged = [
-      ...stripShuttleHooks(settings.hooks.FileChanged),
-      {
-        matcher: exactMatcher,
-        hooks: [
-          {
-            type: 'command',
-            command: normNode,
-            args: [normWakeHook, '--home', normHome],
-            name: 'shuttle-qoder-wake-main',
-            timeout: 15,
-            asyncRewake: true,
-            rewakeMessage: 'Shuttle 协同圆桌收到新消息',
-            statusMessage: 'Shuttle 圆桌自动唤醒',
-          },
-        ],
-      },
-    ];
+    settings.hooks.CwdChanged = stripShuttleHooks(settings.hooks.CwdChanged);
+    settings.hooks.FileChanged = stripShuttleHooks(settings.hooks.FileChanged);
+    if (!settings.hooks.CwdChanged.length) delete settings.hooks.CwdChanged;
+    if (!settings.hooks.FileChanged.length) delete settings.hooks.FileChanged;
     fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
     return { hostId, connected: true, configPath: settingsFile.replace(/\\/g, '/') };
   }

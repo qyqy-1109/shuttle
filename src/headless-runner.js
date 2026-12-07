@@ -59,9 +59,24 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     }
   }
 
+  // 3. 探测 Qoder CLI（全局 npm 安装的 @qoder-ai/qodercli）
+  let qoderBin = null;
+  const qoderCandidates = [
+    path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
+    path.join(appData, 'npm', process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
+    path.join(u, '.local', 'bin', process.platform === 'win32' ? 'qodercli.exe' : 'qodercli'),
+  ];
+  for (const c of qoderCandidates) {
+    if (fs.existsSync(c)) {
+      qoderBin = c;
+      break;
+    }
+  }
+
   return {
     codex: { available: Boolean(codexBin), binPath: codexBin ? codexBin.replace(/\\/g, '/') : null },
     claude: { available: Boolean(claudeBin), binPath: claudeBin ? claudeBin.replace(/\\/g, '/') : null },
+    qoder: { available: Boolean(qoderBin), binPath: qoderBin ? qoderBin.replace(/\\/g, '/') : null },
   };
 }
 
@@ -91,7 +106,7 @@ export function triggerHeadlessWake({
   reasonPrompt = '',
 } = {}) {
   const h = String(hostId || '').toLowerCase();
-  if (h !== 'codex' && h !== 'claude') {
+  if (h !== 'codex' && h !== 'claude' && h !== 'qoder') {
     throw new ValidationError(`Host "${hostId}" does not support headless CLI wake`);
   }
 
@@ -135,6 +150,21 @@ export function triggerHeadlessWake({
       stdio: 'ignore',
       windowsHide: true,
     });
+  } else if (h === 'qoder') {
+    const qoderCfgDir = fs.existsSync(path.join(path.resolve(userHome), '.qoder-cn'))
+      ? path.join(path.resolve(userHome), '.qoder-cn')
+      : path.join(path.resolve(userHome), '.qoder');
+    const qArgs = [
+      '--config-dir', qoderCfgDir,
+      '-w', cwd,
+      '--dangerously-skip-permissions',
+      '--no-session-persistence',
+      '-p', prompt,
+    ];
+    const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
+    child = isCmd
+      ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd, env, stdio: 'ignore', windowsHide: true })
+      : spawn(info.binPath, qArgs, { cwd, env, stdio: 'ignore', windowsHide: true });
   } else {
     const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
     child = isCmd
