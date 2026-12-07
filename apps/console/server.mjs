@@ -168,52 +168,75 @@ function snapshotLiveWaitByRoom() {
   return map;
 }
 
-// 当人类或队友（如 DSH）显式 @qoder / qoder-worker 且 Qoder 未在前台实时挂起也未被请出时，
-// 自动触发本机已登录的 qodercli 无头拉起（单飞防重），实现真正的零手动介入自动回群！
-function maybeAutoWakeHeadlessQoder(event, room) {
+// 按需自动无头唤醒策略：
+// 1. 显式点名（如 @qoder / qoder-worker / @codex / codex-worker）→ 拉起对应无头端；
+// 2. 呼叫「所有人 (*)」→ 仅拉起「已拉进当前房间（room.agents 中存在）」且支持无头拉起的 AI，未进群的绝不打扰！
+// 3. 已被请出房间（room.kicked）或当前正在前台实时挂起（liveWaitSockets）的端绝不重复拉起。
+function maybeAutoWakeHeadless(event, room) {
   if (!event || !room) return;
   if (process.env.NODE_TEST_CONTEXT || USER_HOME !== path.resolve(os.homedir())) return;
   const targets = Array.isArray(event.wakeTargets) ? event.wakeTargets : [];
   if (!targets.length) return;
-  const fromQoder = String(event.from || '').toLowerCase().startsWith('qoder');
-  if (fromQoder) return;
-  const explicitlyTargetsQoder = targets.some(t => {
-    const clean = String(t || '').trim().replace(/^@+/, '').toLowerCase();
-    return clean === 'qoder' || clean.startsWith('qoder-');
-  });
-  if (!explicitlyTargetsQoder) return;
-  if ((room.kicked || []).some(k => String(k.host || '').toLowerCase() === 'qoder' || String(k.agentId || '').toLowerCase().startsWith('qoder'))) {
-    return;
-  }
-  const liveSet = liveWaitSockets.get(room.roomId);
-  if (liveSet) {
-    for (const agId of liveSet.keys()) {
-      if (String(agId).toLowerCase().startsWith('qoder')) return;
-    }
-  }
+
   const runners = detectHeadlessRunners({ userHome: USER_HOME });
-  if (!runners.qoder?.available) return;
-  try {
-    const filesHint = Array.isArray(event.data?.files) && event.data.files.length
-      ? `（本消息附带文件可直接读取：${event.data.files.join(', ')}）`
-      : '';
-    const prompt = [
-      `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的定向呼叫${filesHint}：`,
-      `请先调用 shuttle_join（room="${room.roomId}"，host="qoder"，agentId="qoder-worker"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
-      `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
-    ].join('');
-    triggerHeadlessWake({
-      hostId: 'qoder',
-      roomId: room.roomId,
-      workspace: room.workspace || DEFAULT_WS,
-      shuttleHome: HOME,
-      userHome: USER_HOME,
-      mcpScriptPath,
-      reasonPrompt: prompt,
-      onExit: () => scheduleBroadcast(room.roomId),
+  const supportedHosts = ['qoder', 'codex', 'claude'].filter(h => runners[h]?.available);
+  if (!supportedHosts.length) return;
+
+  const senderLower = String(event.from || '').toLowerCase();
+  const isBroadcast = targets.includes('*');
+  const roomAgents = Array.isArray(room.agents) ? room.agents : [];
+  const kicked = Array.isArray(room.kicked) ? room.kicked : [];
+  const liveSet = liveWaitSockets.get(room.roomId) || new Set();
+
+  for (const hostId of supportedHosts) {
+    if (senderLower.startsWith(hostId)) continue;
+    if (kicked.some(k => String(k.host || '').toLowerCase() === hostId || String(k.agentId || '').toLowerCase().startsWith(`${hostId}-`))) {
+      continue;
+    }
+
+    const inRoomAgents = roomAgents.filter(a => String(a.host || '').toLowerCase() === hostId);
+    const explicitlyMentioned = targets.some(t => {
+      const clean = String(t || '').trim().replace(/^@+/, '').toLowerCase();
+      return clean === hostId || clean.startsWith(`${hostId}-`) || inRoomAgents.some(a => a.id.toLowerCase() === clean);
     });
-    scheduleBroadcast(room.roomId);
-  } catch { /* ignore */ }
+
+    // 「所有人 (*)」只唤醒已进当前房间的 AI，未进群的绝不唤醒；显式点名则允许冷拉入群
+    const shouldWake = explicitlyMentioned || (isBroadcast && inRoomAgents.length > 0);
+    if (!shouldWake) continue;
+
+    // 若该宿主已有成员正在前台挂起监听，交给前台实时连接处理，不重复起无头进程
+    let hasLiveForeground = false;
+    for (const agId of liveSet) {
+      if (String(agId).toLowerCase().startsWith(hostId) || inRoomAgents.some(a => a.id === agId)) {
+        hasLiveForeground = true;
+        break;
+      }
+    }
+    if (hasLiveForeground) continue;
+
+    try {
+      const targetAgentId = inRoomAgents[0]?.id || `${hostId}-worker`;
+      const filesHint = Array.isArray(event.data?.files) && event.data.files.length
+        ? `（本消息附带文件可直接读取：${event.data.files.join(', ')}）`
+        : '';
+      const prompt = [
+        `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}：`,
+        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
+        `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
+      ].join('');
+      triggerHeadlessWake({
+        hostId,
+        roomId: room.roomId,
+        workspace: room.workspace || DEFAULT_WS,
+        shuttleHome: HOME,
+        userHome: USER_HOME,
+        mcpScriptPath,
+        reasonPrompt: prompt,
+        onExit: () => scheduleBroadcast(room.roomId),
+      });
+      scheduleBroadcast(room.roomId);
+    } catch { /* ignore */ }
+  }
 }
 
 const sseClients = new Set();
@@ -406,7 +429,7 @@ const server = http.createServer(async (req, res) => {
         const liveWaitByRoom = snapshotLiveWaitByRoom();
         const out = handleAgentHubRpc(body, { home: HOME, liveWaitByRoom });
         if (body?.op === 'send' && out?.event && out?.room) {
-          maybeAutoWakeHeadlessQoder(out.event, out.room);
+          maybeAutoWakeHeadless(out.event, out.room);
         }
         scheduleBroadcast(out?.room?.roomId || body?.room || '*');
         json(res, 200, out);
@@ -481,7 +504,7 @@ const server = http.createServer(async (req, res) => {
         humanId: HUMAN,
       });
       if (action === 'message' && out?.event && out?.room) {
-        maybeAutoWakeHeadlessQoder(out.event, out.room);
+        maybeAutoWakeHeadless(out.event, out.room);
       }
       scheduleBroadcast(out.room?.roomId || body.room || '*');
       json(res, 200, out);

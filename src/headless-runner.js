@@ -110,6 +110,16 @@ export function listActiveHeadlessHosts(roomId) {
   return out;
 }
 
+export function listActiveHeadlessInfo(roomId) {
+  const out = [];
+  for (const item of activeProcs.values()) {
+    if (!roomId || item.roomId === roomId) {
+      out.push({ hostId: item.hostId, roomId: item.roomId, startedAt: item.startedAt });
+    }
+  }
+  return out;
+}
+
 export function killHeadlessForHost(roomId, hostId) {
   const key = `${roomId}:${String(hostId || '').toLowerCase()}`;
   const cur = activeProcs.get(key);

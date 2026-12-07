@@ -68,6 +68,7 @@ export { hubInfoPath, readHubInfo, ensureHubConnection, callHubRpc, callHubWait 
 export {
   detectHeadlessRunners,
   listActiveHeadlessHosts,
+  listActiveHeadlessInfo,
   killHeadlessForHost,
   triggerHeadlessWake,
 } from './headless-runner.js';

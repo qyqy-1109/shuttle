@@ -310,6 +310,7 @@
   .nav-row.active .ag-dot { border-color: var(--panel); }
   .ag-dot.waiting { background: var(--green); }
   .ag-dot.hook { background: var(--blue); }
+  .ag-dot.headless { background: var(--cyan); }
   .ag-dot.working { background: var(--terra); }
   .ag-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   .ag-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
@@ -367,6 +368,8 @@
   }
   .seat-chip.online .seat-ring { border-color: var(--green); }
   .seat-chip.hook .seat-ring { border-color: var(--blue); }
+  .seat-chip.headless .seat-ring { border-color: var(--cyan); }
+  .seat-chip.working .seat-ring { border-color: var(--terra); }
 
   #live {
     display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500;
@@ -479,9 +482,55 @@
     background: var(--pad-bg); box-shadow: var(--shadow-card); border: 1px solid transparent;
     border-radius: 6px 16px 16px 16px; padding: 11px 15px;
     color: var(--text); font-size: var(--fs-md); line-height: 1.68;
-    word-break: break-word; max-width: 66ch;
+    word-break: break-word; max-width: 76ch;
   }
-  .bubble-body { white-space: pre-wrap; }
+  .bubble-body { white-space: normal; }
+  .bubble-body .md-p { margin: 0 0 7px; white-space: pre-wrap; }
+  .bubble-body .md-p:last-child { margin-bottom: 0; }
+  .bubble-body .md-h1 { font: 700 16.5px/1.35 var(--serif); margin: 10px 0 6px; color: var(--text); }
+  .bubble-body .md-h2 { font: 600 15px/1.38 var(--serif); margin: 10px 0 5px; color: var(--text); }
+  .bubble-body .md-h3 { font: 600 14px/1.4 var(--ui); margin: 8px 0 4px; color: var(--text); }
+  .bubble-body .md-h1:first-child, .bubble-body .md-h2:first-child, .bubble-body .md-h3:first-child { margin-top: 0; }
+  .bubble-body .md-hr { border: none; border-top: 1px solid var(--border2); margin: 10px 0; }
+  .bubble-body .md-quote {
+    margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--terra-border);
+    background: var(--hover); border-radius: 0 8px 8px 0; color: var(--muted); font-size: var(--fs-sm);
+  }
+  .bubble-body .md-list { margin: 4px 0 8px; padding-left: 20px; }
+  .bubble-body .md-list:last-child { margin-bottom: 0; }
+  .bubble-body .md-list li { margin: 2.5px 0; }
+  .bubble-body .md-table-wrap {
+    margin: 8px 0; overflow-x: auto; border-radius: 9px; border: 1px solid var(--border2);
+  }
+  .bubble-body .md-table {
+    width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.5; text-align: left;
+  }
+  .bubble-body .md-table th {
+    background: var(--panel2); font-weight: 600; color: var(--text); padding: 6px 10px;
+    border-bottom: 1px solid var(--border2); white-space: nowrap;
+  }
+  .bubble-body .md-table td {
+    padding: 5.5px 10px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: top;
+  }
+  .bubble-body .md-table tr:last-child td { border-bottom: none; }
+
+  .thinking-bar {
+    align-self: flex-start; display: inline-flex; align-items: center; gap: 9px;
+    padding: 8px 14px; border-radius: 14px; background: var(--pad-bg);
+    border: 1px solid var(--terra-border); box-shadow: var(--shadow-card);
+    font-size: var(--fs-xs); color: var(--muted);
+  }
+  .thinking-dots { display: inline-flex; gap: 3.5px; align-items: center; }
+  .thinking-dots i {
+    width: 5.5px; height: 5.5px; border-radius: 50%; background: var(--terra);
+    animation: shuttlePulse 1.2s infinite ease-in-out;
+  }
+  .thinking-dots i:nth-child(2) { animation-delay: 0.2s; }
+  .thinking-dots i:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes shuttlePulse {
+    0%, 80%, 100% { opacity: 0.28; transform: scale(0.85); }
+    40% { opacity: 1; transform: scale(1.1); }
+  }
   /* Claude.ai 标志性暖沙色人类提问胶囊：柔和不刺眼 */
   .msg-row.me .bubble {
     background: var(--me-bg); border-color: var(--me-border); box-shadow: none;
@@ -1126,17 +1175,133 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
-function renderRichText(raw) {
-  const safe = esc(raw);
-  const blocks = [];
-  let text = safe.replace(/```(?:[\w+-]*)\n?([\s\S]*?)```/g, (_m, code) => {
-    const idx = blocks.push(`<pre class="msg-code">${code.replace(/\n$/, '')}</pre>`) - 1;
-    return `\u0000BLOCK_${idx}\u0000`;
-  });
-  text = text
+function renderInlineMd(s) {
+  return s
     .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  return text.replace(/\u0000BLOCK_(\d+)\u0000/g, (_m, i) => blocks[Number(i)]);
+}
+
+function renderRichText(raw) {
+  const safe = esc(raw).replace(/\r\n/g, '\n');
+  const codeBlocks = [];
+  const withPlaceholders = safe.replace(/```(?:[\w+-]*)\n?([\s\S]*?)```/g, (_m, code) => {
+    const idx = codeBlocks.push(`<pre class="msg-code">${code.replace(/\n$/, '')}</pre>`) - 1;
+    return `\n\u0000CODEBLOCK_${idx}\u0000\n`;
+  });
+
+  const lines = withPlaceholders.split('\n');
+  const out = [];
+  let i = 0;
+
+  const isTableSep = (ln) => /^\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(ln);
+  const splitCells = (ln) => ln.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) { i++; continue; }
+
+    const codeHit = /^\u0000CODEBLOCK_(\d+)\u0000$/.exec(trimmed);
+    if (codeHit) {
+      out.push(codeBlocks[Number(codeHit[1])]);
+      i++;
+      continue;
+    }
+
+    if (/^([-*_])\1{2,}$/.test(trimmed)) {
+      out.push('<hr class="md-hr">');
+      i++;
+      continue;
+    }
+
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out.push(`<div class="md-h${lvl}">${renderInlineMd(hMatch[2])}</div>`);
+      i++;
+      continue;
+    }
+
+    // GFM 表格
+    if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = splitCells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        rows.push(splitCells(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map(h => `<th>${renderInlineMd(h)}</th>`).join('')}</tr></thead>`;
+      const tbody = `<tbody>${rows.map(r => `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody>`;
+      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // 引用块
+    if (/^&gt;\s?/.test(trimmed)) {
+      const qLines = [];
+      while (i < lines.length && /^&gt;\s?/.test(lines[i].trim())) {
+        qLines.push(renderInlineMd(lines[i].trim().replace(/^&gt;\s?/, '')));
+        i++;
+      }
+      out.push(`<blockquote class="md-quote">${qLines.join('<br>')}</blockquote>`);
+      continue;
+    }
+
+    // 无序列表
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^[-*+]\s+/, ''))}</li>`);
+        i++;
+      }
+      out.push(`<ul class="md-list">${items.join('')}</ul>`);
+      continue;
+    }
+
+    // 有序列表
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^\d+[.)]\s+/, ''))}</li>`);
+        i++;
+      }
+      out.push(`<ol class="md-list">${items.join('')}</ol>`);
+      continue;
+    }
+
+    // 普通段落（合并连续普通行）
+    const pLines = [];
+    while (i < lines.length) {
+      const cur = lines[i];
+      const ct = cur.trim();
+      if (!ct) break;
+      if (/^\u0000CODEBLOCK_\d+\u0000$/.test(ct)) break;
+      if (/^([-*_])\1{2,}$/.test(ct) || /^#{1,3}\s+/.test(ct) || /^&gt;\s?/.test(ct)) break;
+      if (/^[-*+]\s+/.test(ct) || /^\d+[.)]\s+/.test(ct)) break;
+      if (cur.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+      pLines.push(renderInlineMd(cur));
+      i++;
+    }
+    if (pLines.length) {
+      out.push(`<p class="md-p">${pLines.join('\n')}</p>`);
+    }
+  }
+  return out.join('');
+}
+
+function getHeadlessHostSet() {
+  return new Set((OVERVIEW?.hosts || []).filter(h => h.headlessAvailable).map(h => h.id));
+}
+function getActiveHeadlessMap() {
+  return new Map((DETAIL?.activeHeadlessInfo || []).map(x => [String(x.hostId || '').toLowerCase(), x]));
+}
+function isAgentReady(ag) {
+  if (!ag) return false;
+  if (ag.effectiveStatus !== 'offline') return true;
+  const h = String(ag.host || '').toLowerCase();
+  return getHeadlessHostSet().has(h) || getActiveHeadlessMap().has(h);
 }
 
 const roleName = (r) => ROLE_CN[String(r || 'worker').replace(/^@/, '').toLowerCase()] || String(r || '开发').replace(/^@/, '');
@@ -1314,23 +1479,28 @@ function renderHeaderAndRoundtable() {
   const ws = rm?.workspace;
   $('#hdr-ws').innerHTML = `${ico('folder', 13)}<span>${esc(ws || '绑定项目路径…')}</span>`;
 
-  // 标志性圆桌席位簇：把已接通软件与当前在岗成员映射为圆桌头像环
-  const onlineAgents = (rm?.agents || []).filter(a => a.effectiveStatus !== 'offline');
+  // 标志性圆桌席位簇：把已接通软件与当前在岗/随叫随醒成员映射为圆桌头像环
+  const readyAgents = (rm?.agents || []).filter(isAgentReady);
+  const activeHeadless = getActiveHeadlessMap();
+  const headlessHosts = getHeadlessHostSet();
   const kickedHosts = new Set((rm?.kicked || []).map(k => String(k.host || '').toLowerCase()).filter(Boolean));
   const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected && !kickedHosts.has(h.id));
   const seats = [];
   const seenHosts = new Set();
 
-  for (const ag of onlineAgents) {
+  for (const ag of readyAgents) {
     const hKey = String(ag.host || '').toLowerCase();
     seenHosts.add(hKey);
     const pMode = ag.presenceMode || 'live';
-    const modeLbl = ag.effectiveStatus === 'working' ? '处理中' : (pMode === 'hook' ? '钩子待命' : '实时在席');
+    const isBusy = ag.effectiveStatus === 'working' || activeHeadless.has(hKey);
+    const isStandby = !isBusy && ag.effectiveStatus === 'offline' && headlessHosts.has(hKey);
+    const modeLbl = isBusy ? '正在处理中' : (isStandby ? '随叫随醒' : (pMode === 'hook' ? '钩子待命' : '实时在席'));
+    const ringCls = isBusy ? 'working' : (isStandby ? 'headless' : (pMode === 'hook' ? 'hook' : 'online'));
     seats.push({
       target: ag.id,
       mono: hostMono(hKey || ag.role),
       cls: hostTileCls(hKey),
-      ringCls: pMode === 'hook' && ag.effectiveStatus !== 'working' ? 'hook' : 'online',
+      ringCls,
       tip: `${ag.id}（${roleName(ag.role)} · ${modeLbl}）— 点击 @TA`,
     });
   }
@@ -1493,8 +1663,10 @@ async function inviteAgentBack({ agentId, host }) {
 function renderAgents() {
   const agents = DETAIL?.room?.agents || [];
   const kicked = DETAIL?.room?.kicked || [];
-  const online = agents.filter(a => a.effectiveStatus !== 'offline');
-  $('#cnt-agents').textContent = `${online.length}/${agents.length}`;
+  const headlessHosts = getHeadlessHostSet();
+  const activeHeadless = getActiveHeadlessMap();
+  const ready = agents.filter(isAgentReady);
+  $('#cnt-agents').textContent = `${ready.length}/${agents.length}`;
   const el = $('#agents-list');
 
   if (!agents.length && !kicked.length) {
@@ -1502,18 +1674,27 @@ function renderAgents() {
     return;
   }
 
-  const order = { waiting: 0, working: 1, offline: 2 };
-  const sorted = [...agents].sort((a, b) => (order[a.effectiveStatus] ?? 9) - (order[b.effectiveStatus] ?? 9));
+  const rankOf = (a) => {
+    const h = String(a.host || '').toLowerCase();
+    if (a.effectiveStatus === 'working' || activeHeadless.has(h)) return 0;
+    if (a.effectiveStatus === 'waiting') return 1;
+    if (headlessHosts.has(h)) return 2;
+    return 3;
+  };
+  const sorted = [...agents].sort((a, b) => rankOf(a) - rankOf(b));
 
   const activeHtml = sorted.map(a => {
+    const h = String(a.host || '').toLowerCase();
     const st = a.effectiveStatus || 'offline';
     const pMode = a.presenceMode || (st === 'offline' ? 'resting' : 'live');
-    const dotCls = st === 'working'
+    const isBusy = st === 'working' || activeHeadless.has(h);
+    const isStandby = !isBusy && st === 'offline' && headlessHosts.has(h);
+    const dotCls = isBusy
       ? 'working'
-      : (pMode === 'live' ? 'waiting' : (pMode === 'hook' ? 'hook' : 'offline'));
-    const statusLbl = st === 'working'
-      ? '正在思考处理'
-      : (pMode === 'live' ? '实时在席' : (pMode === 'hook' ? '钩子待命' : '休息中'));
+      : (isStandby ? 'headless' : (pMode === 'live' ? 'waiting' : (pMode === 'hook' ? 'hook' : 'offline')));
+    const statusLbl = isBusy
+      ? '正在后台处理'
+      : (isStandby ? '随叫随醒' : (pMode === 'live' ? '实时在席' : (pMode === 'hook' ? '钩子待命' : '休息中')));
     const isSel = CHAT_TARGET === a.id ? 'active' : '';
     return `<div class="nav-row ${isSel}" role="button" tabindex="0" data-agent="${esc(a.id)}" title="点击在聊天框定向 @${esc(a.id)}">
       <div class="host-tile ${esc(hostTileCls(a.host))}" translate="no">
@@ -1778,10 +1959,10 @@ function labelForTarget(val) {
 }
 
 function getAllTargetOptions() {
-  const agents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
+  const agents = (DETAIL?.room?.agents || []).filter(isAgentReady);
   const kickedHosts = new Set((DETAIL?.room?.kicked || []).map(k => String(k.host || '').toLowerCase()).filter(Boolean));
   const connHosts = (OVERVIEW?.hosts || []).filter(h => h.connected && !kickedHosts.has(h.id));
-  const opts = [{ val: '*', label: '所有人', sub: '广播全员', group: '常用' }];
+  const opts = [{ val: '*', label: '所有人', sub: '唤醒本群全部成员', group: '常用' }];
   const seen = new Set(['*']);
   const onlineHostSet = new Set(agents.map(a => String(a.host || '').toLowerCase()));
 
@@ -1821,16 +2002,17 @@ function getAllTargetOptions() {
 }
 
 function renderTargetChips() {
-  const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
-  const visible = [{ val: '*', label: '所有人', sub: '广播给当前房间全员' }];
+  const onlineAgents = (DETAIL?.room?.agents || []).filter(isAgentReady);
+  const visible = [{ val: '*', label: '所有人', sub: '唤醒当前房间内所有已入群成员（不打扰未进群软件）' }];
   const shownVals = new Set(['*']);
 
-  // 仅常驻展示真正在房间里落座的成员（最多 4 个），绝不把未入席软件和全部角色全铺在输入框上
+  // 常驻展示真正在房间里落座或随叫随醒的成员（最多 4 个）
   for (const ag of onlineAgents.slice(0, 4)) {
+    const isStandby = ag.effectiveStatus === 'offline';
     visible.push({
       val: ag.id,
       label: `@${ag.id}`,
-      sub: `${hostName(ag.host)} · ${roleName(ag.role)}（已在席）`,
+      sub: `${hostName(ag.host)} · ${roleName(ag.role)}（${isStandby ? '随叫随醒' : '已在席'}）`,
       online: true,
     });
     shownVals.add(ag.id);
@@ -2073,6 +2255,7 @@ function renderChatFeed() {
 
   const allRoomAgents = DETAIL?.room?.agents || [];
   const eventsBySeq = new Map(events.map(e => [e.seq, e]));
+  const seenJoinedAgents = new Set();
 
   for (const ev of visibleEvents) {
     const d = ev.data || {};
@@ -2214,7 +2397,12 @@ function renderChatFeed() {
     }
 
     let sysText = ev.summary || ev.type;
+    if (ev.type === 'agent.remove') {
+      seenJoinedAgents.delete(d.agentId || ev.from);
+    }
     if (ev.type === 'agent.join') {
+      if (FEED_FILTER !== 'all' && seenJoinedAgents.has(ev.from)) continue;
+      seenJoinedAgents.add(ev.from);
       sysText = `${ev.from} (${hostName(d.host || senderHost)}) 已入席，担任${roleName(d.role || senderRole)}`;
     } else if (ev.type === 'task.create') {
       const list = (d.tasks || []).map(x => `#${x.id} ${x.title}`).join('、');
@@ -2230,6 +2418,33 @@ function renderChatFeed() {
       sysText = ev.summary;
     }
     htmlParts.push(`<div class="sys-line"><span>${esc(sysText)}</span><span class="num">${fmtClock(ev.ts)}</span></div>`);
+  }
+
+  // 聊天区底部实时「正在后台思考处理…」呼吸状态条（消除 20-30s 等待黑盒感）
+  const busyItems = [];
+  const busyNames = new Set();
+  for (const info of (DETAIL?.activeHeadlessInfo || [])) {
+    const hKey = String(info.hostId || '').toLowerCase();
+    const matchedAg = allRoomAgents.find(a => String(a.host || '').toLowerCase() === hKey);
+    const label = matchedAg?.id || hostName(hKey) || hKey;
+    busyNames.add(label);
+    busyItems.push({ label, since: info.startedAt || Date.now() });
+  }
+  for (const ag of allRoomAgents) {
+    if (ag.effectiveStatus === 'working' && !busyNames.has(ag.id)) {
+      busyNames.add(ag.id);
+      busyItems.push({ label: ag.id, since: ag.lastSeenAt || Date.now() });
+    }
+  }
+  if (busyItems.length) {
+    const earliest = Math.min(...busyItems.map(x => x.since));
+    const sec = Math.max(0, Math.floor((Date.now() - earliest) / 1000));
+    const namesText = busyItems.map(x => x.label).join('、');
+    htmlParts.push(`<div class="thinking-bar" id="thinking-bar" data-since="${earliest}">
+      <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span><strong style="color:var(--text)">${esc(namesText)}</strong> 正在后台读取并处理中…</span>
+      <span class="num" id="thinking-elapsed" style="color:var(--dim)">${sec}s</span>
+    </div>`);
   }
 
   feed.innerHTML = htmlParts.join('');
@@ -3199,6 +3414,14 @@ function connectSSE() {
 
 await refreshAll({ scrollBottom: true });
 connectSSE();
+setInterval(() => {
+  const bar = $('#thinking-bar');
+  const el = $('#thinking-elapsed');
+  if (bar && el) {
+    const since = Number(bar.dataset.since || Date.now());
+    el.textContent = `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
+  }
+}, 1000);
 </script>
 </body>
 </html>

@@ -29,6 +29,7 @@ import {
   generateSetupGuide,
   detectHeadlessRunners,
   listActiveHeadlessHosts,
+  listActiveHeadlessInfo,
   killHeadlessForHost,
   triggerHeadlessWake,
   ValidationError,
@@ -473,15 +474,17 @@ export function getRoomDetail({ home = defaultShuttleHome(), room, limit = 150, 
   const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(targetRoom) || new Set()) : null;
   const snapshot = readRoomSnapshot({ home, room: targetRoom, liveWaitAgentIds: liveSet });
   if (!snapshot) {
-    return { exists: false, room: null, events: [], activeHeadlessHosts: [] };
+    return { exists: false, room: null, events: [], activeHeadlessHosts: [], activeHeadlessInfo: [] };
   }
   const events = readRoomEvents({ home, room: snapshot.roomId }, { fromSeq: 1, limit: Number(limit) || 150 });
-  const activeHeadlessHosts = [...listActiveHeadlessHosts(snapshot.roomId)];
+  const activeHeadlessInfo = listActiveHeadlessInfo(snapshot.roomId);
+  const activeHeadlessHosts = activeHeadlessInfo.map(x => x.hostId);
   return {
     exists: true,
     room: snapshot,
     events,
     activeHeadlessHosts,
+    activeHeadlessInfo,
   };
 }
 
