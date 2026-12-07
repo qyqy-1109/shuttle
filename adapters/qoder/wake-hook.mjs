@@ -361,6 +361,7 @@ try {
 
   appendLog({ mode: 'wake', room: roomId, agentId: myId, sessionId, count: matched.length, seq: finalSeq });
   process.stdout.write(wakePrompt + '\n');
+  process.stderr.write(wakePrompt + '\n');
   process.exit(2);
 } catch (err) {
   appendLog({ mode: 'error', message: err?.message || String(err) });

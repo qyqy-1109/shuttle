@@ -354,10 +354,12 @@ export function connectLocalHost(hostId, {
     settings.enabledPlugins = settings.enabledPlugins || {};
     settings.enabledPlugins['shuttle@local'] = true;
 
-    // Qoder Desktop 的 FileChangedWatcher 只按 settings.json 静态路径监听：
-    // 统一监听单一固定全局门铃文件 ~/.shuttle/qoder-doorbell.json，无论新建多少个独立房间（如 check_mago）都能零重启秒级唤醒！
+    // Qoder Desktop 的两阶段匹配实测机制：
+    // 1. FileChangedWatcher 按 | 拆分 matcher 当作绝对路径挂监听（靠前半段全路径触发 change）；
+    // 2. HookRunner 触发时用 path.basename(file) = "qoder-doorbell.json" 匹配 matcher（靠后半段文件名命中）！
+    // 两者用 | 拼接，即可同时打通“跨房间文件监听”与“HookRunner 文件名命中”！
     ensureDoorbellFile(shuttleHome);
-    const exactMatcher = `${normHome}/${QODER_DOORBELL_FILENAME}`;
+    const exactMatcher = `${normHome}/${QODER_DOORBELL_FILENAME}|${QODER_DOORBELL_FILENAME}`;
     settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
     const stripShuttleHooks = (arr) => (Array.isArray(arr)
       ? arr.filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')))
