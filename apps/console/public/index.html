@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" id="meta-color-scheme" content="only light">
 <meta name="theme-color" id="meta-theme-color" content="#f3efe6">
 <title>Shuttle · 多端协同圆桌</title>
 <style>
   :root {
-    color-scheme: light;
+    color-scheme: only light;
     /* 07-warm-organic-soft (Claude × Notion Warm Atelier Paper) — 15/15 WCAG AA >= 4.5 */
     --bg: #f3efe6;
     --panel: #faf8f3;
@@ -72,7 +73,7 @@
   }
 
   [data-theme="dark"] {
-    color-scheme: dark;
+    color-scheme: only dark;
     /* Cohesive Warm Espresso Night Mode (Claude Dark Surface System) */
     --bg: #161513;
     --panel: #1f1e1b;
@@ -150,33 +151,95 @@
     background: var(--panel2); border: 1px solid var(--border); color: var(--muted);
   }
 
-  /* ── 工作室画布骨架：左亚麻导航栏 + 中央悬浮纸页 + 右侧悬浮单据匣 ── */
+  /* ── 工作室画布骨架：左亚麻导航栏 + 中央悬浮纸页 + 右侧丝滑伸缩单据匣 ── */
   #app {
-    display: grid;
-    grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w);
-    gap: 10px;
+    display: flex;
     padding: 10px 10px 10px 0;
     height: 100vh;
     background: var(--bg);
+    overflow: hidden;
   }
-  #app.docket-collapsed {
-    grid-template-columns: var(--left-w) minmax(0, 1fr);
+
+  aside.left-pane {
+    width: var(--left-w);
+    flex: none;
+    margin-right: 10px;
   }
-  #app.docket-collapsed aside.right-pane { display: none; }
+
+  main.paper-stage {
+    flex: 1;
+    min-width: 0;
+  }
+
+  aside.right-pane {
+    width: var(--right-w);
+    flex: none;
+    margin-left: 10px;
+    background: var(--panel);
+    border-radius: var(--r-sheet);
+    box-shadow: var(--shadow-sheet);
+    border: 1px solid transparent;
+    overflow: hidden;
+    opacity: 1;
+    will-change: width, margin-left, opacity;
+    transition:
+      width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      margin-left 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 220ms ease,
+      box-shadow 220ms ease;
+  }
+  .right-pane-inner {
+    width: var(--right-w);
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 12px 20px;
+    transform: translateX(0);
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #app.docket-collapsed aside.right-pane {
+    width: 0;
+    margin-left: 0;
+    opacity: 0;
+    box-shadow: none;
+    border-color: transparent;
+    pointer-events: none;
+  }
+  #app.docket-collapsed .right-pane-inner {
+    transform: translateX(18px);
+  }
 
   @media (max-width: 1120px) {
-    #app, #app.docket-collapsed { grid-template-columns: 220px minmax(0, 1fr); }
-    aside.right-pane {
-      display: none !important; position: fixed; top: 10px; right: 10px; bottom: 10px; width: min(340px, calc(100vw - 20px)); z-index: 45;
+    aside.left-pane { width: 220px; }
+    aside.right-pane,
+    #app.docket-collapsed aside.right-pane {
+      position: fixed; top: 10px; right: 10px; bottom: 10px;
+      width: min(340px, calc(100vw - 20px));
+      margin-left: 0; z-index: 45;
       box-shadow: var(--shadow-overlay) !important;
+      opacity: 0; pointer-events: none;
+      transform: translateX(calc(100% + 24px));
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
     }
-    aside.right-pane.drawer-open { display: flex !important; }
+    .right-pane-inner,
+    #app.docket-collapsed .right-pane-inner {
+      width: 100%;
+      transform: none;
+    }
+    aside.right-pane.drawer-open,
+    #app.docket-collapsed aside.right-pane.drawer-open {
+      opacity: 1; pointer-events: auto; transform: translateX(0);
+    }
   }
   #drawer-backdrop {
-    display: none; position: fixed; inset: 0; z-index: 40;
+    position: fixed; inset: 0; z-index: 40;
     background: rgba(24, 23, 21, 0.32); backdrop-filter: blur(2px);
+    opacity: 0; pointer-events: none;
+    transition: opacity 240ms ease;
   }
-  #drawer-backdrop.open { display: block; }
+  #drawer-backdrop.open { opacity: 1; pointer-events: auto; }
   .rail-footer {
     margin-top: auto; padding: 10px 6px 2px; border-top: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -734,12 +797,6 @@
   @media (max-width: 720px) { .kbd-hint { display: none; } }
 
   /* ── 右栏：悬浮任务与备忘单据匣（Floating Studio Docket） ── */
-  aside.right-pane {
-    background: var(--panel); border-radius: var(--r-sheet);
-    box-shadow: var(--shadow-sheet); border: 1px solid transparent;
-    overflow-y: auto; overscroll-behavior: contain;
-    display: flex; flex-direction: column; padding: 6px 12px 20px;
-  }
   .docket-head {
     display: flex; align-items: center; gap: 6px; padding: 10px 4px 6px;
   }
@@ -1020,6 +1077,7 @@
 
   <!-- 右栏：悬浮任务与备忘单据匣（Floating Studio Docket） -->
   <aside class="right-pane" id="right-pane" aria-label="协作任务与备忘单据匣">
+    <div class="right-pane-inner">
     <div class="docket-head">
       <span class="docket-title">任务账本</span>
       <span class="badge mono num" id="cnt-tasks">0/0</span>
@@ -1080,6 +1138,7 @@
       <span class="cnt num" id="cnt-claims">0</span>
     </div>
     <div class="sub-list" id="claims-list"></div>
+    </div>
   </aside>
 </div>
 <div id="drawer-backdrop"></div>
@@ -1093,6 +1152,14 @@
 <script type="module">
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const _htmlCache = new WeakMap();
+function setHtml(el, html) {
+  if (!el) return false;
+  if (_htmlCache.get(el) === html) return false;
+  _htmlCache.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
 
 // ── 统一 1.75px 线性几何单色图标 ──────────────────────────────────────
 const SVG_PATHS = {
@@ -1133,6 +1200,8 @@ function applyTheme(next) {
   localStorage.setItem('shuttle-atelier-theme', THEME);
   const meta = $('#meta-theme-color');
   if (meta) meta.setAttribute('content', THEME === 'dark' ? '#161513' : '#f3efe6');
+  const csMeta = $('#meta-color-scheme');
+  if (csMeta) csMeta.setAttribute('content', THEME === 'dark' ? 'only dark' : 'only light');
   const btn = $('#btn-theme');
   if (btn) btn.innerHTML = THEME === 'dark' ? ico('sun', 15) : ico('moon', 15);
 }
@@ -1513,7 +1582,7 @@ function renderHeaderAndRoundtable() {
   $('#hdr-room').textContent = title;
 
   const ws = rm?.workspace;
-  $('#hdr-ws').innerHTML = `${ico('folder', 13)}<span>${esc(ws || '绑定项目路径…')}</span>`;
+  setHtml($('#hdr-ws'), `${ico('folder', 13)}<span>${esc(ws || '绑定项目路径…')}</span>`);
 
   // 标志性圆桌席位簇：把已接通软件与当前在岗/随叫随醒成员映射为圆桌头像环
   const readyAgents = (rm?.agents || []).filter(isAgentReady);
@@ -1553,19 +1622,20 @@ function renderHeaderAndRoundtable() {
   }
 
   const cluster = $('#roundtable-seats');
-  cluster.innerHTML = seats.map(s => `
+  const seatsHtml = seats.map(s => `
     <button type="button" class="seat-chip host-tile ${esc(s.cls)} ${esc(s.ringCls)}" data-seat="${esc(s.target)}" title="${esc(s.tip)}" aria-label="${esc(s.tip)}">
       <span translate="no">${esc(s.mono)}</span>
       <span class="seat-ring"></span>
     </button>
   `).join('');
-
-  cluster.querySelectorAll('[data-seat]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectChatTarget(btn.dataset.seat, true);
-      renderAgents();
+  if (setHtml(cluster, seatsHtml)) {
+    cluster.querySelectorAll('[data-seat]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        selectChatTarget(btn.dataset.seat, true);
+        renderAgents();
+      });
     });
-  });
+  }
 }
 
 function renderRooms() {
@@ -1577,7 +1647,7 @@ function renderRooms() {
   $('#cnt-rooms').textContent = rooms.length;
   const el = $('#rooms-list');
 
-  el.innerHTML = rooms.map(r => {
+  const roomsHtml = rooms.map(r => {
     const active = r.roomId === CURRENT_ROOM ? 'active' : '';
     const isDefault = r.roomId === OVERVIEW?.activeRoomId;
     const nm = r.roomId === 'main' && (!r.projectName || r.projectName === 'main') ? '主协同室' : (r.projectName || r.roomId);
@@ -1594,6 +1664,8 @@ function renderRooms() {
       </div>
     </div>`;
   }).join('');
+
+  if (!setHtml(el, roomsHtml)) return;
 
   el.querySelectorAll('[data-room]').forEach(node => {
     const activate = async (e) => {
@@ -1768,7 +1840,8 @@ function renderAgents() {
       </div>`).join('')
     : '';
 
-  el.innerHTML = (activeHtml || `<div class="empty-state" style="padding:6px 10px">当前无在席成员</div>`) + kickedHtml;
+  const agentsHtml = (activeHtml || `<div class="empty-state" style="padding:6px 10px">当前无在席成员</div>`) + kickedHtml;
+  if (!setHtml(el, agentsHtml)) return;
 
   el.querySelectorAll('[data-agent]').forEach(row => {
     const activate = (e) => {
@@ -1842,7 +1915,7 @@ function renderHostsSidebar() {
   );
 
   const el = $('#hosts-sidebar');
-  el.innerHTML = hosts.map(h => {
+  const hostsHtml = hosts.map(h => {
     const targetKey = `@${h.id}`;
     const isTarget = CHAT_TARGET.toLowerCase() === targetKey
       || onlineAgents.some(a => a.id === CHAT_TARGET && String(a.host || '').toLowerCase() === h.id);
@@ -1894,6 +1967,7 @@ function renderHostsSidebar() {
       ${rightActionHtml}
     </div>`;
   }).join('');
+  if (!setHtml(el, hostsHtml)) return;
 
   async function doConnect(hostId, labelEl) {
     if (labelEl) labelEl.textContent = '接入中…';
@@ -2078,40 +2152,42 @@ function renderTargetChips() {
   const replyChipHtml = REPLY_TO_SEQ
     ? `<button type="button" class="t-chip active" id="btn-clear-reply" title="点击取消引用 #${REPLY_TO_SEQ}"><span>引用 #${REPLY_TO_SEQ}</span><span class="chip-x">×</span></button>`
     : '';
-  wrap.innerHTML = visible.map(p => {
+  const chipsHtml = visible.map(p => {
     const dotHtml = p.online ? '<span class="chip-dot on" aria-hidden="true"></span>' : '';
     const clearHtml = p.removable ? '<span class="chip-x" data-clear-target="1" title="取消定向，切回所有人">×</span>' : '';
     return `<button type="button" class="t-chip ${CHAT_TARGET === p.val ? 'active' : ''}" data-target="${esc(p.val)}" title="${esc(p.sub || '')}">${dotHtml}<span>${esc(p.label)}</span>${clearHtml}</button>`;
   }).join('') + replyChipHtml + `<button type="button" class="t-chip picker-btn" id="btn-pick-target" title="选择角色或其他已接入软件">@ 指定…</button>`;
 
-  const clearReplyBtn = $('#btn-clear-reply');
-  if (clearReplyBtn) {
-    clearReplyBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      REPLY_TO_SEQ = null;
-      renderTargetChips();
-    });
-  }
-
-  wrap.querySelectorAll('[data-target]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      if (e.target.closest('[data-clear-target]')) {
+  if (setHtml(wrap, chipsHtml)) {
+    const clearReplyBtn = $('#btn-clear-reply');
+    if (clearReplyBtn) {
+      clearReplyBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        selectChatTarget('*');
-        renderAgents();
-        return;
-      }
-      selectChatTarget(btn.dataset.target);
-      renderAgents();
-    });
-  });
+        REPLY_TO_SEQ = null;
+        renderTargetChips();
+      });
+    }
 
-  const pickBtn = $('#btn-pick-target');
-  if (pickBtn) {
-    pickBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      toggleAtPickerMenu();
+    wrap.querySelectorAll('[data-target]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        if (e.target.closest('[data-clear-target]')) {
+          e.stopPropagation();
+          selectChatTarget('*');
+          renderAgents();
+          return;
+        }
+        selectChatTarget(btn.dataset.target);
+        renderAgents();
+      });
     });
+
+    const pickBtn = $('#btn-pick-target');
+    if (pickBtn) {
+      pickBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleAtPickerMenu();
+      });
+    }
   }
 
   const inp = $('#chat-input');
@@ -2520,7 +2596,7 @@ function renderChatFeed() {
     </div>`);
   }
 
-  feed.innerHTML = htmlParts.join('');
+  if (!setHtml(feed, htmlParts.join(''))) return;
 
   const zeroHostsBtn = $('#btn-zero-hosts', feed);
   if (zeroHostsBtn) zeroHostsBtn.addEventListener('click', openHostsModal);
