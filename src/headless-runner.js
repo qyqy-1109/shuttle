@@ -94,10 +94,14 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     codexBin = findNewestExecutable(path.join(localAppData, 'OpenAI', 'Codex', 'bin'), 'codex.exe');
   }
 
-  // 2. Claude Code CLI
+  // 2. Claude Code CLI（优先直调原生 claude.exe，避免 cmd.exe 参数转义坑）
   let claudeBin = null;
   const appData = process.env.APPDATA || path.join(u, 'AppData', 'Roaming');
+  const nodeDir = path.dirname(process.execPath);
   const claudeCandidates = [
+    path.join(nodeDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
+    path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
+    path.join(nodeDir, process.platform === 'win32' ? 'claude.cmd' : 'claude'),
     path.join(appData, 'npm', process.platform === 'win32' ? 'claude.cmd' : 'claude'),
     path.join(u, '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
     path.join(u, '.claude', 'local', process.platform === 'win32' ? 'claude.cmd' : 'claude'),
@@ -112,7 +116,6 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
   // 3. Qoder CLI（优先直调 bundle/qodercli.js 彻底避免 cmd.exe 参数转义坑）
   let qoderBin = null;
   let qoderScript = null;
-  const nodeDir = path.dirname(process.execPath);
   const qoderScriptCandidates = [
     path.join(nodeDir, 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
     path.join(appData, 'npm', 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
@@ -363,11 +366,28 @@ export function triggerHeadlessWake({
         : spawn(info.binPath, qArgs, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     }
   } else {
+    const mcpFile = path.join(absHome, 'claudecli-mcp.json');
+    fs.writeFileSync(mcpFile, JSON.stringify({
+      mcpServers: {
+        shuttle: {
+          command: process.execPath.replace(/\\/g, '/'),
+          args: [path.resolve(mcpScriptPath).replace(/\\/g, '/')],
+          env: {
+            SHUTTLE_HOME: absHome.replace(/\\/g, '/'),
+            SHUTTLE_HOST: 'claude',
+            SHUTTLE_ROOM: roomId,
+            SHUTTLE_AGENT_ID: fixedAgentId,
+          },
+        },
+      },
+    }, null, 2) + '\n', 'utf8');
     const claudeArgs = [
-      '-p', prompt,
+      '--mcp-config', mcpFile,
+      '--dangerously-skip-permissions',
       '--output-format', 'stream-json',
       '--verbose',
       ...(resumeSessionId ? ['--resume', resumeSessionId] : []),
+      '-p', prompt,
     ];
     const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
     child = isCmd
