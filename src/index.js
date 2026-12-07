@@ -21,6 +21,8 @@ export {
   TASK_STATUSES,
   MESSAGE_KINDS,
   FLOOR_MODES,
+  QODER_DOORBELL_FILENAME,
+  ensureDoorbellFile,
   normalizeRole,
   validateAgentId,
   normalizeTargets,

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MAIN_ROOM,
+  QODER_DOORBELL_FILENAME,
+  ensureDoorbellFile,
   validateRoomId,
   defaultShuttleHome,
   getActiveRoom,
@@ -352,11 +354,10 @@ export function connectLocalHost(hostId, {
     settings.enabledPlugins = settings.enabledPlugins || {};
     settings.enabledPlugins['shuttle@local'] = true;
 
-    // Qoder Desktop 的 FileChangedWatcher 会将 matcher 当作路径解析（绝不能写正则锚点 $，否则拼出死路径）！
-    // 这里直接收集所有房间 events.jsonl 的真实绝对路径并用 | 连接，零轮询直接监听真文件！
-    const roomIds = [...new Set([DEFAULT_MAIN_ROOM, ...listRooms(shuttleHome)])];
-    const realEventPaths = roomIds.map(rid => `${normHome}/rooms/${rid}/events.jsonl`);
-    const exactMatcher = realEventPaths.join('|');
+    // Qoder Desktop 的 FileChangedWatcher 只按 settings.json 静态路径监听：
+    // 统一监听单一固定全局门铃文件 ~/.shuttle/qoder-doorbell.json，无论新建多少个独立房间（如 check_mago）都能零重启秒级唤醒！
+    ensureDoorbellFile(shuttleHome);
+    const exactMatcher = `${normHome}/${QODER_DOORBELL_FILENAME}`;
     settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
     const stripShuttleHooks = (arr) => (Array.isArray(arr)
       ? arr.filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')))

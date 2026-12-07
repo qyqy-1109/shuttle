@@ -112,6 +112,30 @@ test('Qoder wake-hook: --register mounts watchPaths (exit 0), FileChanged cold-j
       },
     });
     assert.equal(whileShortWait.status, 0);
+
+    // 6. 新建独立房间（如 check_mago）时，统一全局门铃文件 qoder-doorbell.json 被敲响，
+    //    FileChanged 仅监听门铃即可精准定位新房间并唤醒 Qoder（exit 2），无需重启或改 settings.json！
+    const doorbellPath = path.join(home, 'qoder-doorbell.json').replace(/\\/g, '/');
+    assert.ok(regJson.hookSpecificOutput.watchPaths.includes(doorbellPath));
+    postMessage({
+      home,
+      room: 'check_mago',
+      from: 'human',
+      to: ['@qoder'],
+      kind: 'handoff',
+      text: '进新房间调研 AI 获客',
+    });
+    const customRoomWake = runHook({
+      home,
+      stdinObj: {
+        hook_event_name: 'FileChanged',
+        file_path: doorbellPath,
+        event: 'change',
+      },
+    });
+    assert.equal(customRoomWake.status, 2);
+    assert.match(customRoomWake.stdout, /check_mago/);
+    assert.match(customRoomWake.stdout, /进新房间调研 AI 获客/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_MAIN_ROOM,
+  QODER_DOORBELL_FILENAME,
+  ensureDoorbellFile,
   defaultShuttleHome,
   getActiveRoom,
   listRooms,
@@ -104,8 +106,9 @@ function ensureMainEventsFile() {
 
 function collectWatchPaths() {
   ensureMainEventsFile();
+  const bellPath = ensureDoorbellFile(HOME).replace(/\\/g, '/');
   const roomIds = new Set([DEFAULT_MAIN_ROOM, getActiveRoom(HOME).roomId, ...listRooms(HOME)]);
-  const files = [];
+  const files = [bellPath];
   for (const id of roomIds) {
     const f = path.join(HOME, 'rooms', id, 'events.jsonl');
     if (fs.existsSync(f)) files.push(f.replace(/\\/g, '/'));
@@ -209,8 +212,19 @@ try {
 
   // ── FileChanged (asyncRewake: true) 路径 ──────────────────────────────
   const touchedFile = String(input.file_path || '').replace(/\\/g, '/');
-  const m = /\/rooms\/([a-z0-9][a-z0-9_-]{0,63})\/events\.jsonl$/i.exec(touchedFile);
-  const roomId = m ? m[1].toLowerCase() : getActiveRoom(HOME).roomId;
+  let roomId = null;
+  if (touchedFile.endsWith(`/${QODER_DOORBELL_FILENAME}`) || touchedFile === QODER_DOORBELL_FILENAME) {
+    try {
+      const bell = JSON.parse(fs.readFileSync(path.join(HOME, QODER_DOORBELL_FILENAME), 'utf8'));
+      if (bell && typeof bell.roomId === 'string' && bell.roomId.trim()) {
+        roomId = bell.roomId.trim().toLowerCase();
+      }
+    } catch { /* fallback below */ }
+  }
+  if (!roomId) {
+    const m = /\/rooms\/([a-z0-9][a-z0-9_-]{0,63})\/events\.jsonl$/i.exec(touchedFile);
+    roomId = m ? m[1].toLowerCase() : getActiveRoom(HOME).roomId;
+  }
 
   const snap0 = readRoomSnapshot({ home: HOME, room: roomId });
   if (!snap0) {

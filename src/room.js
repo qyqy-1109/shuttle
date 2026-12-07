@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { canonical } from './canonical.js';
 import { withLock } from './lock.js';
 import { ValidationError, ClaimConflictError, RoomAccessDeniedError } from './errors.js';
-import { resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js';
+import { DEFAULT_MAIN_ROOM, resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js';
 import { findRoomClaimConflict, pruneExpiredClaims, pathsOverlap, normClaimPath } from './claims.js';
 
 export const DEFAULT_CLAIM_LEASE_MS = 30 * 60 * 1000; // 30 分钟默认路径锁租约
@@ -443,6 +443,38 @@ function loadOrInitState(resolved) {
   return st;
 }
 
+export const QODER_DOORBELL_FILENAME = 'qoder-doorbell.json';
+
+export function ensureDoorbellFile(home = defaultShuttleHome()) {
+  const dir = path.resolve(home);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, QODER_DOORBELL_FILENAME);
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, JSON.stringify({ roomId: DEFAULT_MAIN_ROOM, seq: 0, ts: 0 }) + '\n', 'utf8');
+  }
+  return file;
+}
+
+function ringDoorbell(home, ev, roomId) {
+  try {
+    const dir = path.resolve(home);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, QODER_DOORBELL_FILENAME);
+    // 必须原地 writeFileSync（不可 rename 替换），确保 Windows 上 Qoder FileChangedWatcher 持续收到 change 事件
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        roomId,
+        seq: ev.seq,
+        ts: ev.ts,
+        from: ev.from,
+        wakeTargets: ev.wakeTargets,
+      }) + '\n',
+      'utf8',
+    );
+  } catch { /* ignore */ }
+}
+
 function commitEvent(resolved, state, partial) {
   const { state: stateFile, events: eventsFile } = roomFiles(resolved.roomDir);
   const now = Date.now();
@@ -461,6 +493,9 @@ function commitEvent(resolved, state, partial) {
   applyEventToState(state, ev);
   appendEventLine(eventsFile, ev);
   writeJsonAtomic(stateFile, state);
+  if (ev.wakeTargets.length > 0) {
+    ringDoorbell(resolved.home, ev, resolved.roomId);
+  }
   return ev;
 }
 
