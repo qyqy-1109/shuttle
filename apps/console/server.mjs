@@ -323,6 +323,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/hub/shutdown') {
+      if (req.headers['x-shuttle-token'] !== HUB_TOKEN) {
+        json(res, 403, { error: 'Invalid Hub token' });
+        return;
+      }
+      json(res, 200, { ok: true, stopping: true });
+      setTimeout(() => {
+        try { fs.rmSync(hubInfoPath(HOME), { force: true }); } catch { /* ignore */ }
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 500).unref();
+      }, 80);
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/overview') {
       const liveWaitByRoom = snapshotLiveWaitByRoom();
       json(res, 200, getConsoleOverview({
@@ -494,7 +508,17 @@ const server = http.createServer(async (req, res) => {
         '/api/claim/release': 'claim-release',
         '/api/message': 'message',
         '/api/host/connect': 'connect-host',
+        '/api/host/disconnect': 'disconnect-host',
       };
+      if (url.pathname === '/api/server/stop') {
+        json(res, 200, { ok: true, stopping: true });
+        setTimeout(() => {
+          try { fs.rmSync(hubInfoPath(HOME), { force: true }); } catch { /* ignore */ }
+          server.close(() => process.exit(0));
+          setTimeout(() => process.exit(0), 500).unref();
+        }, 120);
+        return;
+      }
       const action = actionMap[url.pathname];
       if (!action) {
         json(res, 404, { error: 'Unknown API endpoint' });

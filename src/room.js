@@ -753,7 +753,7 @@ export function updateContext(options = {}) {
         from,
         to: normalizeTargets(options.notify, []),
         wakeTargets: normalizeTargets(options.notify, []),
-        summary: `${from} removed shared context [${key}]`,
+        summary: `${from === 'human' ? '我' : from} 删除了共享备忘「${key}」`,
         data: { key },
       });
       return { event: ev, room: formatRoomView(state, { agentId: from }) };

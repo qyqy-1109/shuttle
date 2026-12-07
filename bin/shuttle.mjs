@@ -6,6 +6,7 @@ import {
   defaultShuttleHome,
   listRoomSummaries,
   readRoomSnapshot,
+  readHubInfo,
   syncRoom,
   postMessage,
 } from '../src/index.js';
@@ -20,15 +21,16 @@ function opt(name, fallback) {
 }
 
 function printHelp() {
-  console.log(`Shuttle v2 — Multi-Agent Collaboration & Mutual Wakeup Hub
+  console.log(`Shuttle — 多 AI 编程工具协同中枢（无需 API Key，连接你本机已装好的 AI 一起干活）
 
-Usage:
-  shuttle console [--port 7317]           Start Warm Atelier web roundtable (http://127.0.0.1:7317)
-  shuttle setup                           Print 1-minute MCP config for Qoder, DSH, Claude Code, Codex & Antigravity
-  shuttle mcp                             Run stdio MCP server (invoked automatically by MCP hosts)
-  shuttle rooms [--home <dir>]            List all collaboration rooms
-  shuttle status [--room <id>]            Show room snapshot (goal, online agents, tasks, active claims)
-  shuttle post <text> [--to @role]        Send a message / wakeup from CLI into active collaboration room`);
+常用命令:
+  shuttle console [--port 7317]    启动网页协同总控台（http://127.0.0.1:7317）
+  shuttle stop                     优雅关闭正在后台运行的协同总控台服务
+  shuttle setup                    打印 5 大 AI 宿主的配置文件路径与一键接入片段
+  shuttle rooms [--home <dir>]     列出当前所有协同房间
+  shuttle status [--room <id>]     查看指定房间状态（目标、在席成员、任务、文件锁）
+  shuttle post <内容> [--to @角色] 从命令行往房间发消息并唤醒目标
+  shuttle mcp                      以 stdio MCP 服务模式运行（由宿主自动调用）`);
 }
 
 if (!argv.length || argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') {
@@ -44,18 +46,41 @@ const workspace = opt('workspace', process.cwd());
 try {
   if (cmd === 'mcp') {
     startMcpStdioServer({ home, cwd: workspace });
+  } else if (cmd === 'stop') {
+    const info = readHubInfo(home);
+    if (!info) {
+      console.log('未检测到正在运行的 Shuttle 后台服务。');
+      process.exit(0);
+    }
+    let stopped = false;
+    try {
+      const res = await fetch(`${info.url}/api/hub/shutdown`, {
+        method: 'POST',
+        headers: { 'x-shuttle-token': info.token },
+      });
+      if (res.ok) stopped = true;
+    } catch { /* fallback to pid */ }
+    if (!stopped && info.pid) {
+      try {
+        process.kill(info.pid);
+        stopped = true;
+      } catch { /* already dead */ }
+    }
+    console.log(stopped ? `已关闭 Shuttle 后台服务（端口 ${info.port || 7317}）。` : 'Shuttle 后台服务已停止。');
   } else if (cmd === 'setup') {
     const guide = generateSetupGuide({
       mcpScriptPath: path.join(here, 'shuttle-mcp.mjs'),
       shuttleHome: home,
     });
-    console.log('=== 1. Qoder / Antigravity / DSH (JSON MCP Config) ===\n' + guide.jsonSnippet);
-    console.log('\n=== 2. Claude Code (Run Once in Terminal) ===\n' + guide.claudeCmd);
-    console.log('\n=== 3. Codex (~/.codex/config.toml) ===\n' + guide.codexToml);
-    console.log('\n=== 4. Ready-to-Use Role Prompts ===');
-    console.log('• [Lead]:     ' + guide.quickPrompts.lead);
-    console.log('• [Worker]:   ' + guide.quickPrompts.worker);
-    console.log('• [Reviewer]: ' + guide.quickPrompts.reviewer);
+    console.log('推荐直接打开网页总控台（shuttle console）在左侧「本机软件连接」里一键接入。\n手动配置路径参考：');
+    console.log('\n=== 1. Claude Code（终端运行一次，写入 ~/.claude.json）===\n' + guide.claudeCmd);
+    console.log('\n=== 2. Codex（写入 ~/.codex/config.toml）===\n' + guide.codexToml);
+    console.log('\n=== 3. Antigravity（~/.gemini/config/mcp_config.json） / Qoder（~/.qoder-cn/plugins/.../.mcp.json）===\n' + guide.jsonSnippet);
+    console.log('\n=== 4. DSH（通过网页一键接入，自动写入 ~/.dsh/profiles/desktop/cordis.patch.yml）===');
+    console.log('\n=== 5. 常用开局口令 ===');
+    console.log('• [主控]: ' + guide.quickPrompts.lead);
+    console.log('• [开发]: ' + guide.quickPrompts.worker);
+    console.log('• [审查]: ' + guide.quickPrompts.reviewer);
   } else if (cmd === 'console') {
     const port = Number(opt('port', 7317));
     const noOpen = argv.includes('--no-open');

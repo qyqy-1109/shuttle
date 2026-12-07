@@ -1,18 +1,1 @@
-@echo off
-setlocal
-cd /d "%~dp0"
-title Shuttle Console - http://127.0.0.1:7317
-
-set "NODE_EXE=%USERPROFILE%\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
-if not exist "%NODE_EXE%" (
-  if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
-)
-if not exist "%NODE_EXE%" set "NODE_EXE=node"
-
-chcp 65001 >nul
-"%NODE_EXE%" "%~dp0bin\shuttle.mjs" console %*
-if errorlevel 1 (
-  echo.
-  echo [ERROR] Shuttle Console exited with an error.
-  pause
-)
+@echo off\r\nsetlocal\r\ncd /d "%~dp0"\r\ntitle Shuttle Console - http://127.0.0.1:7317\r\n\r\nset "NODE_EXE="\r\nfor %%I in (node.exe) do set "NODE_EXE=%%~$PATH:I"\r\nif not defined NODE_EXE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"\r\nif not defined NODE_EXE if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "NODE_EXE=%LOCALAPPDATA%\Programs\nodejs\node.exe"\r\n\r\nif not defined NODE_EXE (\r\n  echo.\r\n  echo [ERROR] Node.js 20+ is required to run Shuttle.\r\n  echo Please download and install Node.js LTS from: https://nodejs.org/\r\n  echo.\r\n  pause\r\n  exit /b 1\r\n)\r\n\r\n"%NODE_EXE%" "%~dp0bin\shuttle.mjs" console %*\r\nif errorlevel 1 (\r\n  echo.\r\n  echo [ERROR] Shuttle Console exited with an error.\r\n  pause\r\n)\r\n

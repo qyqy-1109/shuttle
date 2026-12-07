@@ -337,6 +337,32 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     assert.equal(msgWithAtt.ok, true);
     assert.ok(msgWithAtt.event.data.files.includes(upRes.attachment.path));
     assert.equal(msgWithAtt.event.data.attachments[0].name, '调研笔记.md');
+
+    // 10. 新手体验升级：仅填中文名自动生成安全英文房间 ID + 断开软件接入（/api/host/disconnect）
+    const cnRoomRes = await (await fetch(`${srv.baseUrl}/api/room/init`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectName: '贪吃蛇测试', goal: '快速做个贪吃蛇' }),
+    })).json();
+    assert.equal(cnRoomRes.ok, true);
+    assert.equal(cnRoomRes.room.projectName, '贪吃蛇测试');
+    assert.match(cnRoomRes.room.roomId, /^[a-z0-9][a-z0-9_-]{0,63}$/);
+
+    const connCodex = await (await fetch(`${srv.baseUrl}/api/host/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ hostId: 'codex' }),
+    })).json();
+    assert.equal(connCodex.ok, true);
+    assert.equal(connCodex.hosts.find(h => h.id === 'codex').connected, true);
+
+    const discCodex = await (await fetch(`${srv.baseUrl}/api/host/disconnect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ hostId: 'codex' }),
+    })).json();
+    assert.equal(discCodex.ok, true);
+    assert.equal(discCodex.hosts.find(h => h.id === 'codex').connected, false);
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });

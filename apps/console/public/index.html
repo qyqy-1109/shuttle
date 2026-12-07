@@ -165,12 +165,21 @@
   #app.docket-collapsed aside.right-pane { display: none; }
 
   @media (max-width: 1120px) {
-    #app, #app.docket-collapsed { grid-template-columns: 236px minmax(0, 1fr); }
+    #app, #app.docket-collapsed { grid-template-columns: 220px minmax(0, 1fr); }
     aside.right-pane {
-      display: none !important; position: fixed; top: 10px; right: 10px; bottom: 10px; width: 336px; z-index: 45;
+      display: none !important; position: fixed; top: 10px; right: 10px; bottom: 10px; width: min(340px, calc(100vw - 20px)); z-index: 45;
       box-shadow: var(--shadow-overlay) !important;
     }
     aside.right-pane.drawer-open { display: flex !important; }
+  }
+  #drawer-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 40;
+    background: rgba(24, 23, 21, 0.32); backdrop-filter: blur(2px);
+  }
+  #drawer-backdrop.open { display: block; }
+  .rail-footer {
+    margin-top: auto; padding: 10px 6px 2px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
   }
 
   /* ── 通用按钮与纸感徽章 ── */
@@ -335,17 +344,18 @@
   }
 
   .stage-head {
-    display: flex; align-items: center; gap: 10px; padding: 12px 20px 10px;
-    border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    display: flex; align-items: center; gap: 8px; padding: 11px 18px 9px;
+    border-bottom: 1px solid var(--border); flex-wrap: nowrap; min-width: 0;
   }
   .stage-title {
-    font: 600 18px/1.2 var(--serif); letter-spacing: -0.02em; color: var(--text); margin: 0;
+    font: 600 17px/1.2 var(--serif); letter-spacing: -0.02em; color: var(--text); margin: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; flex-shrink: 1;
   }
   .ws-chip {
     display: inline-flex; align-items: center; gap: 5px;
     font: 11.5px var(--mono); color: var(--muted); background: var(--panel2);
     border: 1px solid var(--border); padding: 3px 9px; border-radius: 999px;
-    max-width: 24vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 22vw; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2;
     transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .ws-chip:active { transform: scale(0.97); }
@@ -713,10 +723,11 @@
   .intent-pills { display: inline-flex; align-items: center; gap: 3px; }
   .intent-btn {
     font-size: 11.5px; padding: 3px 9px; border-radius: 7px; color: var(--muted);
-    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    border: 1px solid transparent;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .intent-btn:active { transform: scale(0.96); }
-  .intent-btn.active { background: var(--panel2); color: var(--text); font-weight: 600; }
+  .intent-btn.active { background: var(--terra-soft); border-color: var(--terra-border); color: var(--terra); font-weight: 600; }
   @media (hover: hover) and (pointer: fine) { .intent-btn:not(.active):hover { background: var(--hover); color: var(--text); } }
   .send-area { display: flex; align-items: center; gap: 10px; margin-left: auto; }
   .kbd-hint { font-size: 11px; color: var(--dim); }
@@ -786,13 +797,29 @@
     padding: 4px 8px; font-size: var(--fs-xs);
   }
 
-  .sub-list { padding: 2px 2px; display: flex; flex-direction: column; gap: 5px; }
+  .sub-list { padding: 2px 2px; display: flex; flex-direction: column; gap: 6px; }
   .kv-row {
-    display: flex; align-items: flex-start; gap: 6px; padding: 7px 10px; border-radius: 10px;
+    display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px;
     background: var(--pad-bg); box-shadow: var(--shadow-card); font-size: var(--fs-xs);
   }
-  .kv-key { font: 600 11.5px var(--mono); color: var(--terra); }
-  .kv-val { flex: 1; color: var(--text); word-break: break-word; min-width: 0; }
+  .kv-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .kv-key { font: 600 11.5px var(--mono); color: var(--terra); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .kv-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+  .kv-val { color: var(--text); word-break: break-word; white-space: pre-wrap; line-height: 1.5; }
+  .kv-val.clamped {
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .kv-toggle { align-self: flex-start; font-size: 11px; color: var(--terra); padding: 1px 0; }
+  .kv-toggle:hover { text-decoration: underline; }
+  .zero-ai-banner {
+    align-self: center; max-width: 560px; width: 100%; margin-top: 6px;
+    padding: 13px 16px; border-radius: 14px; background: var(--pad-bg);
+    border: 1px solid var(--terra-border); box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .zero-ai-title { font: 600 14px/1.35 var(--serif); color: var(--terra); }
+  .zero-ai-desc { font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; }
+  .zero-ai-acts { display: flex; gap: 8px; flex-wrap: wrap; }
 
   .claim-row {
     padding: 8px 10px; border-radius: 10px; background: var(--pad-bg); box-shadow: var(--shadow-card);
@@ -895,11 +922,16 @@
 
     <div class="rail-divider"></div>
     <div class="sect">
-      <span>本机软件连接</span>
+      <span>本机 AI 软件</span>
       <span class="cnt num" id="cnt-hosts">0/5</span>
-      <button type="button" class="btn xs ghost sect-act" id="btn-hosts-detail">配置</button>
+      <button type="button" class="btn xs ghost sect-act" id="btn-hosts-detail">管理</button>
     </div>
     <div class="nav-list" id="hosts-sidebar"></div>
+
+    <div class="rail-footer">
+      <span style="font-size:11px;color:var(--dim)">本机服务 · 7317</span>
+      <button type="button" class="btn xs ghost" id="btn-stop-server" title="优雅关闭本机 Shuttle 后台服务进程">退出服务</button>
+    </div>
   </aside>
 
   <!-- 中栏：悬浮雪花石膏纸页（Floating Alabaster Paper Stage） -->
@@ -916,7 +948,6 @@
       <div class="roundtable-cluster" id="roundtable-seats" aria-label="圆桌席位"></div>
 
       <button type="button" class="btn xs" id="btn-quick-guide"></button>
-      <button type="button" class="btn xs soft" id="btn-hosts-modal"></button>
       <button type="button" class="btn icon-only ghost" id="btn-toggle-docket" aria-label="展开或收起右侧任务单据匣" title="展开 / 收起右侧任务栏"></button>
     </header>
 
@@ -939,13 +970,13 @@
     </div>
 
     <div class="feed-bar">
-      <span id="feed-summary">圆桌对话与交验记录</span>
+      <span id="feed-summary">精简对话与任务记录</span>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <button type="button" class="btn xs" id="btn-floor-mode" title="点击切换圆桌发言秩序（控麦防抢话）">秩序：点名控麦</button>
-        <button type="button" class="btn xs warn" id="btn-quiet-room" title="清空未读积压并拦截收声前滞后生成的旧长文，让全员立即安静待命">收声止聊</button>
+        <button type="button" class="btn xs" id="btn-floor-mode" title="控制群里 AI 之间怎么互相接话（点击切换）">发言：有序点名</button>
+        <button type="button" class="btn xs warn" id="btn-quiet-room" title="让正在排队回复的 AI 立即安静停手，不再刷屏">全员静音</button>
         <div class="seg-tabs" role="tablist">
-          <button type="button" class="seg-tab active" data-filter="chat">对话与交验</button>
-          <button type="button" class="seg-tab" data-filter="all">全部事件簿</button>
+          <button type="button" class="seg-tab active" data-filter="chat">精简对话</button>
+          <button type="button" class="seg-tab" data-filter="all">完整记录</button>
         </div>
       </div>
     </div>
@@ -1045,12 +1076,13 @@
 
     <div class="rail-divider" style="margin:8px 4px 2px"></div>
     <div class="sect" style="padding:10px 4px 5px">
-      <span>文件防撞占用签</span>
+      <span>文件编辑锁</span>
       <span class="cnt num" id="cnt-claims">0</span>
     </div>
     <div class="sub-list" id="claims-list"></div>
   </aside>
 </div>
+<div id="drawer-backdrop"></div>
 
 <div class="modal-mask" id="modal-mask">
   <div id="modal-container" style="width:100%;display:flex;justify-content:center"></div>
@@ -1084,6 +1116,8 @@ const SVG_PATHS = {
   zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
   paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
 };
 
 function ico(name, size = 14) {
@@ -1124,6 +1158,7 @@ let QUICK_ROLE = 'backend';
 let REWORK_OPEN_TASK = null;
 let REPLY_TO_SEQ = null;
 let PENDING_ATTACHMENTS = [];
+const EXPANDED_CTX = new Set();
 
 function fmtBytes(n) {
   const v = Number(n || 0);
@@ -1133,25 +1168,26 @@ function fmtBytes(n) {
 }
 
 const ROLE_CN = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' };
+const CN_TO_ROLE = Object.fromEntries(Object.entries(ROLE_CN).map(([k, v]) => [v, k]));
 const AUTO_WAKE_HOSTS = new Set(['dsh']);
 const FLOOR_META = {
   moderated: {
-    label: '点名控麦',
+    label: '有序点名',
     next: 'strict',
     cls: '',
-    tip: '当前：点名控麦（禁 AI 用 * 大喇叭群发抢麦，允许定向交接）— 点击切为「仅答人类」',
+    tip: '当前：有序点名（不允许 AI 群发 @所有人 刷屏，允许按需定向交接）— 点击切为「仅答人类」',
   },
   strict: {
     label: '仅答人类',
     next: 'open',
     cls: 'soft',
-    tip: '当前：严格独控（AI 仅回复人类，禁 AI 横向闲聊互唤）— 点击切为「自由研讨」',
+    tip: '当前：仅答人类（AI 只回复你的消息，不会互相接话）— 点击切为「自由讨论」',
   },
   open: {
-    label: '自由研讨',
+    label: '自由讨论',
     next: 'moderated',
     cls: 'ok',
-    tip: '当前：自由研讨（允许 AI 全员头脑风暴群聊）— 点击切回「点名控麦」',
+    tip: '当前：自由讨论（允许 AI 之间互相接话头脑风暴）— 点击切回「有序点名」',
   },
 };
 const HOST_META = {
@@ -1545,14 +1581,14 @@ function renderRooms() {
     const active = r.roomId === CURRENT_ROOM ? 'active' : '';
     const isDefault = r.roomId === OVERVIEW?.activeRoomId;
     const nm = r.roomId === 'main' && (!r.projectName || r.projectName === 'main') ? '主协同室' : (r.projectName || r.roomId);
-    return `<div class="nav-row ${active}" role="button" tabindex="0" data-room="${esc(r.roomId)}">
+    return `<div class="nav-row ${active}" role="button" tabindex="0" data-room="${esc(r.roomId)}" data-room-name="${esc(nm)}">
       <div class="room-col">
         <div class="room-r1">
           <span class="room-dot" aria-hidden="true"></span>
           <span class="room-nm">${esc(nm)}</span>
           ${isDefault ? '<span class="badge terra">焦点</span>' : ''}
           ${r.onlineCount ? `<span class="badge green num">${r.onlineCount}</span>` : ''}
-          ${r.roomId !== 'main' ? `<button type="button" class="row-x" data-del-room="${esc(r.roomId)}" aria-label="删除房间" title="删除此房间">${ico('x', 12)}</button>` : ''}
+          ${r.roomId !== 'main' ? `<button type="button" class="row-x" data-del-room="${esc(r.roomId)}" data-del-room-name="${esc(nm)}" aria-label="删除房间" title="删除此房间">${ico('x', 12)}</button>` : ''}
         </div>
         <div class="room-sub">${esc(r.goal || r.workspace || (r.roomId === 'main' ? '所有软件默认汇合于此' : r.roomId))}</div>
       </div>
@@ -1563,11 +1599,12 @@ function renderRooms() {
     const activate = async (e) => {
       if (e.target.closest('[data-del-room]')) return;
       const room = node.dataset.room;
+      const rName = node.dataset.roomName || (room === 'main' ? '主协同室' : room);
       CURRENT_ROOM = room;
       try {
         await apiPost('/api/room/focus', { room });
         await refreshAll({ scrollBottom: true });
-        toast(`已切换焦点至“${room === 'main' ? '主协同室' : room}”`, 'ok');
+        toast(`已切换至“${rName}”`, 'ok');
       } catch (err) { toast(err.message, 'err'); }
     };
     node.addEventListener('click', activate);
@@ -1578,8 +1615,9 @@ function renderRooms() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const room = btn.dataset.delRoom;
+      const rName = btn.dataset.delRoomName || room;
       confirmDialog({
-        title: `删除房间“${room}”`,
+        title: `删除房间“${rName}”`,
         desc: '删除后该独立房间的对话与任务单据将被永久移除，默认焦点会自动切回主协同室。',
         confirmText: '删除房间',
         danger: true,
@@ -1588,7 +1626,7 @@ function renderRooms() {
             await apiPost('/api/room/delete', { room });
             CURRENT_ROOM = 'main';
             await refreshAll({ scrollBottom: true });
-            toast(`已删除房间 ${room}`);
+            toast(`已删除房间“${rName}”`);
           } catch (err) { toast(err.message, 'err'); }
         },
       });
@@ -1670,7 +1708,7 @@ function renderAgents() {
   const el = $('#agents-list');
 
   if (!agents.length && !kicked.length) {
-    el.innerHTML = `<div class="empty-state">圆桌暂无在岗成员。向已接通软件发一句 <strong style="color:var(--text)">进协同待命</strong> 即会自动落座。</div>`;
+    el.innerHTML = `<div class="empty-state">房间里暂无 AI 成员。先在下方接入本机 AI 软件，再去对应软件发一句 <strong style="color:var(--text)">进协同待命</strong> 即可入群。</div>`;
     return;
   }
 
@@ -1693,8 +1731,8 @@ function renderAgents() {
       ? 'working'
       : (isStandby ? 'headless' : (pMode === 'live' ? 'waiting' : (pMode === 'hook' ? 'hook' : 'offline')));
     const statusLbl = isBusy
-      ? '正在后台处理'
-      : (isStandby ? '随叫随醒' : (pMode === 'live' ? '实时在席' : (pMode === 'hook' ? '钩子待命' : '休息中')));
+      ? '处理中'
+      : (isStandby ? '随叫随醒' : (pMode === 'live' ? '在线' : (pMode === 'hook' ? '后台待命' : '休息中')));
     const isSel = CHAT_TARGET === a.id ? 'active' : '';
     return `<div class="nav-row ${isSel}" role="button" tabindex="0" data-agent="${esc(a.id)}" title="点击在聊天框定向 @${esc(a.id)}">
       <div class="host-tile ${esc(hostTileCls(a.host))}" translate="no">
@@ -1791,7 +1829,6 @@ function renderHostsSidebar() {
   const hosts = OVERVIEW?.hosts || [];
   const connectedCount = hosts.filter(h => h.connected).length;
   $('#cnt-hosts').textContent = `${connectedCount}/${hosts.length}`;
-  $('#btn-hosts-modal').innerHTML = `${ico('plug', 13)}<span>软件接入 (${connectedCount}/${hosts.length})</span>`;
 
   const onlineAgents = (DETAIL?.room?.agents || []).filter(a => a.effectiveStatus !== 'offline');
   const onlineByHost = new Map();
@@ -1814,34 +1851,41 @@ function renderHostsSidebar() {
     const kickedRec = kickedMap.get(h.id);
     const autoWake = AUTO_WAKE_HOSTS.has(h.id);
     const isHeadlessRunning = activeHeadless.has(h.id);
-    let subText = h.desc;
-    let rightActionHtml = `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`;
+    let subText = h.installed ? '已安装 · 点此接入' : '本机未安装（可跳过）';
+    let rightActionHtml = h.installed
+      ? `<span class="btn xs soft" data-connect-host="${esc(h.id)}">接入</span>`
+      : `<span class="badge">未安装</span>`;
+    let rowTitle = h.installed
+      ? `点击一键接入 ${h.name}`
+      : `本机未检测到 ${h.name}，点击查看安装与接入说明`;
+
     if (h.connected) {
+      rowTitle = kickedRec ? `点击邀请 ${h.name} 重新入群` : `点击在聊天框定向 @${h.name}`;
       if (kickedRec) {
-        subText = '已被请出本房 · 点击重新邀请';
+        subText = '已请出 · 点右侧邀请';
         rightActionHtml = `<span class="btn xs warn" data-reinvite-host="${esc(h.id)}">邀请</span>`;
       } else if (isHeadlessRunning) {
-        subText = '无头拉起运行中 · 点击 @对话';
-        rightActionHtml = `<span class="badge terra conn-pill">运行中</span><span class="badge terra at-hint">@对话</span>`;
+        subText = '后台处理中 · 点此 @TA';
+        rightActionHtml = `<span class="badge terra conn-pill">处理中</span><span class="badge terra at-hint">@对话</span>`;
       } else if (isOnline) {
         const isHook = hostAgent.presenceMode === 'hook' && hostAgent.effectiveStatus !== 'working';
-        subText = isHook ? '钩子后台待命（0 空转）· 点击 @TA' : '实时挂起在席 · 点击 @对话';
+        subText = isHook ? '后台待命 · 点此 @TA' : '已入群 · 点此 @TA';
         rightActionHtml = isHook
-          ? `<span class="badge blue conn-pill">钩子待命</span><span class="badge terra at-hint">@对话</span>`
-          : `<span class="badge green conn-pill">实时在席</span><span class="badge terra at-hint">@对话</span>`;
+          ? `<span class="badge blue conn-pill">待命中</span><span class="badge terra at-hint">@对话</span>`
+          : `<span class="badge green conn-pill">在线</span><span class="badge terra at-hint">@对话</span>`;
       } else if (autoWake) {
-        subText = '支持后台钩子唤醒 · 点击 @TA';
-        rightActionHtml = `<span class="badge blue conn-pill">钩子待命</span><span class="badge terra at-hint">@对话</span>`;
+        subText = '自动唤醒 · 点此 @TA';
+        rightActionHtml = `<span class="badge blue conn-pill">自动醒</span><span class="badge terra at-hint">@对话</span>`;
       } else if (h.headlessAvailable) {
-        subText = '休息中 · 可点右侧一键无头拉起';
-        rightActionHtml = `<button type="button" class="btn xs soft" data-wake-headless="${esc(h.id)}" title="免开窗口在后台拉起 ${esc(h.name)} 处理当前房间未读消息">${ico('zap', 11)}<span>拉起</span></button>`;
+        subText = '休息中 · 点右侧拉起';
+        rightActionHtml = `<button type="button" class="btn xs soft" data-wake-headless="${esc(h.id)}" title="支持命令行后台唤醒：点此直接拉起 ${esc(h.name)} 处理当前房间消息">${ico('zap', 11)}<span>拉起</span></button>`;
       } else {
-        subText = '休息中 · 去该软件发“进协同待命”';
+        subText = '休息中 · 发“进协同待命”';
         rightActionHtml = `<span class="badge conn-pill">休息中</span><span class="badge terra at-hint">@对话</span>`;
       }
     }
     return `
-    <div class="nav-row ${h.connected && !kickedRec && !h.headlessAvailable ? 'is-conn' : (h.connected && isOnline ? 'is-conn' : '')} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" data-kicked="${kickedRec ? '1' : '0'}" title="${kickedRec ? `点击邀请 ${esc(h.name)} 重新入席` : (h.connected ? `点击在聊天框定向 @${esc(h.name)}` : `点击一键接入 ${esc(h.name)}`)}">
+    <div class="nav-row ${h.connected && !kickedRec && !h.headlessAvailable ? 'is-conn' : (h.connected && isOnline ? 'is-conn' : '')} ${isTarget ? 'active' : ''}" role="button" tabindex="0" data-host-row="${esc(h.id)}" data-connected="${h.connected ? '1' : '0'}" data-installed="${h.installed ? '1' : '0'}" data-kicked="${kickedRec ? '1' : '0'}" title="${esc(rowTitle)}">
       <div class="host-tile ${h.connected && !kickedRec ? esc(hostTileCls(h.id)) : ''}" translate="no">${esc(hostMono(h.id))}</div>
       <div class="host-info">
         <div class="host-nm" translate="no">${esc(h.name)}</div>
@@ -1852,14 +1896,14 @@ function renderHostsSidebar() {
   }).join('');
 
   async function doConnect(hostId, labelEl) {
-    if (labelEl) labelEl.textContent = '写入中…';
+    if (labelEl) labelEl.textContent = '接入中…';
     try {
       await apiPost('/api/host/connect', { hostId });
       await refreshAll();
       const item = OVERVIEW.hosts.find(x => x.id === hostId);
       const hint = AUTO_WAKE_HOSTS.has(hostId)
-        ? `${item?.name || hostId} 已接入配置`
-        : `${item?.name || hostId} 已写入配置，去该软件发一句“进协同待命”即可入席`;
+        ? `${item?.name || hostId} 已接入`
+        : `${item?.name || hostId} 已接入，去该软件发一句“进协同待命”即可入群`;
       toast(hint, 'ok');
     } catch (err) {
       if (labelEl) labelEl.textContent = '接入';
@@ -1884,8 +1928,10 @@ function renderHostsSidebar() {
       } else if (row.dataset.connected === '1') {
         selectChatTarget(resolveHostChatTarget(hostId), true);
         renderAgents();
-      } else {
+      } else if (row.dataset.installed === '1') {
         doConnect(hostId, row.querySelector('[data-connect-host]'));
+      } else {
+        openHostsModal();
       }
     };
     row.addEventListener('click', activate);
@@ -1910,13 +1956,13 @@ function renderGoalAndAttention() {
   const floorBtn = $('#btn-floor-mode');
   if (floorBtn) {
     floorBtn.className = `btn xs ${fMeta.cls}`.trim();
-    floorBtn.innerHTML = `${ico('mic', 11)}<span>秩序：${esc(fMeta.label)}</span>`;
+    floorBtn.innerHTML = `${ico('mic', 11)}<span>发言：${esc(fMeta.label)}</span>`;
     floorBtn.title = fMeta.tip;
   }
 
   const quietBtn = $('#btn-quiet-room');
   if (quietBtn) {
-    quietBtn.textContent = rm?.quietActive ? '已收声（发话解除）' : '收声止聊';
+    quietBtn.textContent = rm?.quietActive ? '已静音（发话解除）' : '全员静音';
   }
 
   const blockedTask = (rm?.tasks || []).find(t => t.status === 'blocked');
@@ -2170,8 +2216,8 @@ function buildWelcomeGuideHtml() {
   return `<div class="atelier-welcome">
     <div class="aw-head">
       <div>
-        <h2 class="aw-title">今天想让哪几位 AI 搭档配合？</h2>
-        <div class="aw-sub">无需输入任何函数名或房间代号。挑一种协作方式，复制下面一句日常指令发给对应软件，它们就会自动汇入这张圆桌待命：</div>
+        <h2 class="aw-title">把电脑里的 AI 编程工具拉进同一个群</h2>
+        <div class="aw-sub"><strong style="color:var(--text)">Shuttle 自己不带大模型，也不用填 API Key</strong>——它把你电脑里已装好的 AI 工具（DSH / Qoder / Claude Code / Codex / Antigravity）连到一起协同干活。先在左侧「本机 AI 软件」接入已装工具，再把下面任意一句口令发给对应软件即可入群：</div>
       </div>
       <button type="button" class="btn xs ghost" id="btn-hide-guide">收起引导</button>
     </div>
@@ -2233,12 +2279,12 @@ function renderChatFeed() {
   const hasChat = events.some(e =>
     e.type === 'message' || e.type === 'task.submit_review' || e.type === 'task.request_changes' || e.type === 'task.block',
   );
-  const NOISE_TYPES = new Set(['task.claim', 'task.update', 'claim.acquire', 'claim.release', 'claim.renew']);
+  const NOISE_TYPES = new Set(['task.claim', 'task.update', 'claim.acquire', 'claim.release', 'claim.renew', 'floor.set']);
   const visibleEvents = FEED_FILTER === 'all' ? events : events.filter(e => !NOISE_TYPES.has(e.type));
 
   $('#feed-summary').textContent = FEED_FILTER === 'all'
     ? `共 ${visibleEvents.length} 条完整事件记录`
-    : '圆桌对话与交验记录（已自动折叠底层锁与心跳事件）';
+    : '对话与验收记录（已隐藏系统状态杂项）';
 
   const htmlParts = [];
   if (!hasChat && !DISMISS_ONBOARD) {
@@ -2311,6 +2357,7 @@ function renderChatFeed() {
           <div class="msg-col">
             <div class="msg-meta">
               ${toStr ? `<span class="badge terra">致 ${esc(toStr)}</span>` : ''}
+              ${KIND_BADGE[d.kind] || ''}
               ${replyRefBadge}
               ${taskRef}
               ${seqBadge}
@@ -2460,7 +2507,25 @@ function renderChatFeed() {
     }
   }
 
+  // 若当前房间 0 个 AI 在群且用户已发出消息，给出醒目引导卡片，避免“空气凝固”
+  const hasHumanMsg = events.some(e => e.type === 'message' && e.from === 'human');
+  if (allRoomAgents.length === 0 && hasHumanMsg) {
+    htmlParts.push(`<div class="zero-ai-banner">
+      <div><strong>当前房间里还没有 AI 成员，暂时没人能看到你的消息。</strong></div>
+      <div>Shuttle 自己不带大模型，请先接入你电脑里已安装的 AI 编程工具，再向它发一句“进协同待命”或点右侧「拉起」把它喊进群：</div>
+      <div class="z-actions">
+        <button type="button" class="btn xs primary" id="btn-zero-hosts">${ico('plug', 12)}<span>接入本机 AI 软件</span></button>
+        <button type="button" class="btn xs soft" id="btn-zero-guide">${ico('sparkles', 12)}<span>看怎么喊 AI 进群</span></button>
+      </div>
+    </div>`);
+  }
+
   feed.innerHTML = htmlParts.join('');
+
+  const zeroHostsBtn = $('#btn-zero-hosts', feed);
+  if (zeroHostsBtn) zeroHostsBtn.addEventListener('click', openHostsModal);
+  const zeroGuideBtn = $('#btn-zero-guide', feed);
+  if (zeroGuideBtn) zeroGuideBtn.addEventListener('click', openQuickGuideModal);
 
   const hideBtn = $('#btn-hide-guide', feed);
   if (hideBtn) hideBtn.addEventListener('click', () => { DISMISS_ONBOARD = true; renderChatFeed(); });
@@ -2615,19 +2680,60 @@ function renderTasksAndRightPane() {
   $('#cnt-ctx').textContent = entries.length;
   const ctxEl = $('#ctx-list');
   if (!entries.length) {
-    ctxEl.innerHTML = `<div class="empty-state">可将接口契约、分支名或测试命令钉在此处，全员实时对齐。</div>`;
+    ctxEl.innerHTML = `<div class="empty-state">可将接口约定、分支名或测试命令钉在此处，全员实时对齐。</div>`;
   } else {
-    ctxEl.innerHTML = entries.map(c => `<div class="kv-row">
-      <span class="kv-key" translate="no">${esc(c.key)}</span>
-      <span class="kv-val">${esc(typeof c.value === 'string' ? c.value : JSON.stringify(c.value))}</span>
-      <button type="button" class="row-x" style="opacity:1" data-del-ctx="${esc(c.key)}" aria-label="删除备忘">${ico('x', 12)}</button>
-    </div>`).join('');
+    ctxEl.innerHTML = entries.map(c => {
+      const valStr = typeof c.value === 'string' ? c.value : JSON.stringify(c.value);
+      const isLong = valStr.length > 110 || valStr.split('\n').length > 4;
+      const isExp = EXPANDED_CTX.has(c.key);
+      return `<div class="kv-row">
+        <div class="kv-head">
+          <span class="kv-key" translate="no">${esc(c.key)}</span>
+          <div class="kv-actions">
+            <button type="button" class="row-x" style="opacity:1" data-edit-ctx="${esc(c.key)}" aria-label="编辑备忘" title="编辑备忘">${ico('edit', 12)}</button>
+            <button type="button" class="row-x" style="opacity:1" data-del-ctx="${esc(c.key)}" aria-label="删除备忘" title="删除备忘">${ico('x', 12)}</button>
+          </div>
+        </div>
+        <div class="kv-val ${isLong && !isExp ? 'clamped' : ''}">${esc(valStr)}</div>
+        ${isLong ? `<button type="button" class="kv-toggle" data-toggle-ctx="${esc(c.key)}">${isExp ? '收起内容' : '展开全部'}</button>` : ''}
+      </div>`;
+    }).join('');
+    ctxEl.querySelectorAll('[data-toggle-ctx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.toggleCtx;
+        if (EXPANDED_CTX.has(k)) EXPANDED_CTX.delete(k);
+        else EXPANDED_CTX.add(k);
+        renderTasksAndRightPane();
+      });
+    });
+    ctxEl.querySelectorAll('[data-edit-ctx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.editCtx;
+        const item = entries.find(x => x.key === k);
+        if (!item) return;
+        inlineCtxBox.classList.add('open');
+        $('#qc-key').value = item.key;
+        $('#qc-val').value = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
+        $('#qc-val').focus();
+      });
+    });
     ctxEl.querySelectorAll('[data-del-ctx]').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        try {
-          await apiPost('/api/context', { room: CURRENT_ROOM, deleteKey: btn.dataset.delCtx });
-          await refreshAll();
-        } catch (err) { toast(err.message, 'err'); }
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.delCtx;
+        confirmDialog({
+          title: `删除共享备忘“${k}”`,
+          desc: '删除后该备忘将从房间移除，不可撤回。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: async () => {
+            try {
+              await apiPost('/api/context', { room: CURRENT_ROOM, deleteKey: k });
+              EXPANDED_CTX.delete(k);
+              await refreshAll();
+              toast(`已删除共享备忘“${k}”`);
+            } catch (err) { toast(err.message, 'err'); }
+          },
+        });
       });
     });
   }
@@ -2657,15 +2763,45 @@ function renderTasksAndRightPane() {
   }
 }
 
-// ── 行内极速表单与右侧单据栏折叠 ──────────────────────────────────────
+// ── 行内极速表单、右侧抽屉遮罩与退出服务 ────────────────────────────────
+
+function setMobileDrawer(open) {
+  $('#right-pane').classList.toggle('drawer-open', open);
+  $('#drawer-backdrop').classList.toggle('open', open);
+}
 
 $('#btn-toggle-docket').addEventListener('click', () => {
   if (window.innerWidth <= 1120) {
-    $('#right-pane').classList.toggle('drawer-open');
+    setMobileDrawer(!$('#right-pane').classList.contains('drawer-open'));
   } else {
     $('#app').classList.toggle('docket-collapsed');
   }
 });
+$('#drawer-backdrop').addEventListener('click', () => setMobileDrawer(false));
+
+function confirmStopServer() {
+  confirmDialog({
+    title: '关闭 Shuttle 后台服务？',
+    desc: '关闭后本机控制台（127.0.0.1:7317）将停止运行并释放端口。下次使用时重新双击「启动协同总控台.cmd」即可恢复，所有房间记录与备忘都会保留。',
+    confirmText: '关闭后台服务',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await apiPost('/api/server/stop', {});
+        const live = $('#live');
+        if (live) {
+          live.className = '';
+          live.querySelector('b').textContent = '服务已关闭';
+        }
+        toast('后台服务已关闭，现在可以直接关闭此网页标签页', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    },
+  });
+}
+$('#btn-stop-server').innerHTML = `${ico('power', 12)}<span>退出服务</span>`;
+$('#btn-stop-server').addEventListener('click', confirmStopServer);
 
 const inlineTaskBox = $('#inline-task-box');
 $('#btn-new-task').addEventListener('click', () => {
@@ -3019,11 +3155,22 @@ async function sendChatMessage() {
   }
   let target = CHAT_TARGET || '*';
 
-  const leadAt = /^@([a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(text);
+  const leadAt = /^@([\u4e00-\u9fa5a-zA-Z0-9_-]+)\s+([\s\S]+)$/.exec(text);
   if (leadAt && target === '*') {
-    const rawKey = leadAt[1].toLowerCase();
-    if (HOST_META[rawKey] || ROLE_CN[rawKey]) {
+    const raw = leadAt[1];
+    const rawKey = raw.toLowerCase();
+    const mappedRole = CN_TO_ROLE[raw];
+    const matchedAgent = (DETAIL?.room?.agents || []).find(a => a.id.toLowerCase() === rawKey);
+    if (mappedRole) {
+      target = `@${mappedRole}`;
+      text = leadAt[2].trim();
+      selectChatTarget(target);
+    } else if (HOST_META[rawKey] || ROLE_CN[rawKey]) {
       target = `@${rawKey}`;
+      text = leadAt[2].trim();
+      selectChatTarget(target);
+    } else if (matchedAgent) {
+      target = matchedAgent.id;
       text = leadAt[2].trim();
       selectChatTarget(target);
     }
@@ -3220,31 +3367,35 @@ $('#hdr-ws').addEventListener('click', () => {
 function openNewRoomModal() {
   openModal(`
     <h3>新建独立协同房间</h3>
-    <div style="font-size:var(--fs-xs);color:var(--muted)">日常单一项目直接使用“主协同室”即可；同时推进多个互不相关的工程时，可建立独立房间隔离上下文。</div>
-    <div class="field"><label for="m-rid">房间标识（小写字母 / 数字 / 短横线）</label><input id="m-rid" autocomplete="off" spellcheck="false" placeholder="例如：shop-v2…"></div>
-    <div class="field"><label for="m-rname">显示名称</label><input id="m-rname" autocomplete="off" placeholder="例如：商城二期重构…"></div>
+    <div style="font-size:var(--fs-xs);color:var(--muted)">日常单个项目直接用“主协同室”即可；同时做多个不同项目时，可以建独立房间分开聊天和任务。</div>
+    <div class="field"><label for="m-rname">房间名称（支持中文）</label><input id="m-rname" autocomplete="off" placeholder="例如：贪吃蛇小游戏 / 商城二期重构…"></div>
     <div class="field"><label for="m-rws">绑定项目目录（选填）</label><input id="m-rws" autocomplete="off" spellcheck="false" value="${esc(OVERVIEW?.defaultWorkspace || '')}"></div>
-    <div class="field"><label for="m-rgoal">初始议题目标（选填）</label><input id="m-rgoal" autocomplete="off" placeholder="一句话描述该空间的目标…"></div>
+    <div class="field"><label for="m-rgoal">初始目标（选填）</label><input id="m-rgoal" autocomplete="off" placeholder="一句话说明这个房间要做什么…"></div>
+    <details>
+      <summary style="cursor:pointer;font-size:var(--fs-xs);color:var(--muted)">高级：自定义英文房间标识（留空自动生成）</summary>
+      <div class="field" style="margin-top:8px"><label for="m-rid">英文标识（仅小写字母 / 数字 / 短横线）</label><input id="m-rid" autocomplete="off" spellcheck="false" placeholder="留空自动生成，例如：shop-v2…"></div>
+    </details>
     <div style="display:flex;justify-content:flex-end;gap:8px">
       <button type="button" class="btn" data-close>取消</button>
       <button type="button" class="btn primary" id="m-save">创建并切换过去</button>
     </div>
   `, box => {
-    $('#m-rid', box).focus();
+    $('#m-rname', box).focus();
     $('#m-save', box).addEventListener('click', async () => {
-      const room = $('#m-rid', box).value.trim().toLowerCase();
-      if (!room) return toast('请填写房间标识', 'err');
+      const name = $('#m-rname', box).value.trim();
+      const rid = $('#m-rid', box).value.trim().toLowerCase();
+      if (!name && !rid) return toast('请填写房间名称', 'err');
       try {
         const res = await apiPost('/api/room/init', {
-          room,
-          projectName: $('#m-rname', box).value.trim() || room,
+          ...(rid ? { room: rid } : {}),
+          projectName: name || rid,
           workspace: $('#m-rws', box).value.trim() || null,
           goal: $('#m-rgoal', box).value.trim(),
         });
         CURRENT_ROOM = res.room.roomId;
         closeModal();
         await refreshAll({ scrollBottom: true });
-        toast('已创建并切换至新房间', 'ok');
+        toast(`已创建房间“${res.room.projectName || res.room.roomId}”`, 'ok');
       } catch (err) { toast(err.message, 'err'); }
     });
   });
@@ -3286,31 +3437,44 @@ $('#btn-clean-round').addEventListener('click', () => {
 function openHostsModal() {
   const hosts = OVERVIEW?.hosts || [];
   const s = OVERVIEW?.setup || {};
-  openModal(`
-    <h3>${ico('plug', 16)}<span>本机 5 大软件一键接入中心</span></h3>
-    <div style="font-size:var(--fs-xs);color:var(--muted)">点击“一键接入”会自动备份原配置（<code translate="no">.bak-shuttle</code>）并写入 Shuttle 全局配置，全程无需手改文件：</div>
-    <div style="display:flex;flex-direction:column;gap:8px">
-      ${hosts.map(h => `
-        <div class="recipe-card" style="flex-direction:row;align-items:center;gap:12px">
-          <div class="host-tile ${h.connected ? esc(hostTileCls(h.id)) : ''}" style="width:34px;height:34px" translate="no">${esc(hostMono(h.id))}</div>
-          <div style="flex:1;min-width:0">
-            <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:var(--fs-sm)">
-              <span translate="no">${esc(h.name)}</span>
-              ${h.connected ? '<span class="badge green">已接通</span>' : '<span class="badge">未接入</span>'}
-            </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(h.desc)} · <code style="font-family:var(--mono);font-size:11px" translate="no">${esc(h.configPath)}</code></div>
-            <div style="font-size:11px;color:var(--amber);margin-top:2px">${esc(h.note)}</div>
-          </div>
-          <button type="button" class="btn xs ${h.connected ? '' : 'primary'}" data-modal-connect="${esc(h.id)}">${h.connected ? '重新写入' : '一键接入'}</button>
+  const installedHosts = hosts.filter(h => h.installed || h.connected);
+  const missingHosts = hosts.filter(h => !h.installed && !h.connected);
+
+  const renderHostCard = (h) => `
+    <div class="recipe-card" style="flex-direction:row;align-items:center;gap:12px">
+      <div class="host-tile ${h.connected ? esc(hostTileCls(h.id)) : ''}" style="width:34px;height:34px" translate="no">${esc(hostMono(h.id))}</div>
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;font-size:var(--fs-sm)">
+          <span translate="no">${esc(h.name)}</span>
+          ${h.connected
+            ? '<span class="badge green">已接入</span>'
+            : (h.installed ? '<span class="badge amber">已安装 · 未接入</span>' : '<span class="badge">本机未安装</span>')}
+          ${h.headlessAvailable ? '<span class="badge blue" title="本机已安装命令行版，可直接点「拉起」在后台唤醒">支持一键拉起</span>' : ''}
         </div>
-      `).join('')}
+        <div style="font-size:12px;color:var(--text-2);margin-top:3px">${esc(h.summary || h.desc)}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(h.note)}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0;align-items:flex-end">
+        <button type="button" class="btn xs ${h.connected ? '' : (h.installed ? 'primary' : '')}" data-modal-connect="${esc(h.id)}">${h.connected ? '重新写入' : (h.installed ? '一键接入' : '仍要写入')}</button>
+        ${h.connected ? `<button type="button" class="btn xs ghost" style="color:var(--red)" data-modal-disconnect="${esc(h.id)}" data-modal-name="${esc(h.name)}">断开连接</button>` : ''}
+      </div>
+    </div>`;
+
+  openModal(`
+    <h3>${ico('plug', 16)}<span>本机 AI 软件接入管理</span></h3>
+    <div style="font-size:var(--fs-xs);color:var(--muted);line-height:1.6">
+      只需接入你电脑里<strong style="color:var(--text)">已经安装</strong>的软件，没装的直接跳过即可；接入前会自动备份原配置，随时可点「断开连接」撤回。
+      <br>说明：装了命令行版的软件（如 Qoder CLI / Codex）可在左侧点「拉起」后台唤醒；其余软件切过去发一句“进协同待命”即可入群。
     </div>
+    ${installedHosts.length ? `<div style="font-size:11.5px;font-weight:600;color:var(--muted)">本机已检测到（${installedHosts.length}）</div><div style="display:flex;flex-direction:column;gap:8px">${installedHosts.map(renderHostCard).join('')}</div>` : ''}
+    ${missingHosts.length ? `<details ${installedHosts.length === 0 ? 'open' : ''}><summary style="cursor:pointer;font-size:12px;color:var(--muted)">本机未检测到以下 ${missingHosts.length} 款软件（未安装可跳过）</summary><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">${missingHosts.map(renderHostCard).join('')}</div></details>` : ''}
     <details>
-      <summary style="cursor:pointer;font-size:var(--fs-xs);color:var(--muted)">查看手动 CLI / JSON 配置片段（高级参考）</summary>
+      <summary style="cursor:pointer;font-size:var(--fs-xs);color:var(--muted)">高级：查看各软件配置文件路径与手动片段</summary>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        <div style="font-size:11px;color:var(--muted);line-height:1.6">${hosts.map(h => `<div><strong translate="no">${esc(h.name)}</strong>：<code style="font-family:var(--mono)" translate="no">${esc(h.configPath)}</code></div>`).join('')}</div>
         <pre class="code" translate="no"># Claude Code\n${esc(s.claudeCmd || '')}</pre>
         <pre class="code" translate="no"># Codex (~/.codex/config.toml)\n${esc(s.codexToml || '')}</pre>
-        <pre class="code" translate="no"># 标准 MCP JSON\n${esc(s.jsonSnippet || '')}</pre>
+        <pre class="code" translate="no"># 标准 JSON 配置\n${esc(s.jsonSnippet || '')}</pre>
       </div>
     </details>
     <div style="display:flex;justify-content:flex-end"><button type="button" class="btn" data-close>完成</button></div>
@@ -3324,34 +3488,54 @@ function openHostsModal() {
           await apiPost('/api/host/connect', { hostId });
           await refreshAll();
           openHostsModal();
-          toast(`已写入 ${hostId} 配置`, 'ok');
+          toast(`已接入 ${hostName(hostId) || hostId}`, 'ok');
         } catch (err) {
           btn.disabled = false;
           toast(err.message, 'err');
         }
       });
     });
+    box.querySelectorAll('[data-modal-disconnect]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const hostId = btn.dataset.modalDisconnect;
+        const hTitle = btn.dataset.modalName || hostId;
+        confirmDialog({
+          title: `断开 ${hTitle} 的接入？`,
+          desc: `会从 ${hTitle} 的配置文件中移除 Shuttle 接入项（不会删除你的其他配置）。随时可以再重新一键接入。`,
+          confirmText: '确认断开',
+          danger: true,
+          onConfirm: async () => {
+            try {
+              await apiPost('/api/host/disconnect', { hostId });
+              await refreshAll();
+              openHostsModal();
+              toast(`已断开 ${hTitle} 接入`, 'ok');
+            } catch (err) { toast(err.message, 'err'); }
+          },
+        });
+      });
+    });
   });
 }
-$('#btn-hosts-modal').addEventListener('click', openHostsModal);
 $('#btn-hosts-detail').addEventListener('click', openHostsModal);
 
 // ── Ctrl+K 快捷指令面板（0ms 瞬开） ───────────────────────────────────
 function openCommandPalette() {
   const actions = [
-    { label: '行内快速派发任务', sub: 'Task', run: () => { $('#app').classList.remove('docket-collapsed'); inlineTaskBox.classList.add('open'); $('#qt-title').focus(); } },
-    { label: '打开开局口令与圆桌协作阵型', sub: 'Atelier', run: openQuickGuideModal },
-    { label: `切换为${THEME === 'dark' ? '暖纸日间' : '深咖暗夜'}外观`, sub: 'Theme', run: () => applyTheme(THEME === 'dark' ? 'paper' : 'dark') },
-    { label: '展开 / 收起右侧任务单据匣', sub: 'Layout', run: () => $('#btn-toggle-docket').click() },
+    { label: '行内快速派发任务', sub: '任务', run: () => { $('#app').classList.remove('docket-collapsed'); inlineTaskBox.classList.add('open'); $('#qt-title').focus(); } },
+    { label: '打开开局口令与协作阵型', sub: '引导', run: openQuickGuideModal },
+    { label: `切换为${THEME === 'dark' ? '暖纸日间' : '深咖暗夜'}外观`, sub: '外观', run: () => applyTheme(THEME === 'dark' ? 'paper' : 'dark') },
+    { label: '展开 / 收起右侧任务栏', sub: '布局', run: () => $('#btn-toggle-docket').click() },
     { label: '复制口令：进协同当后端待命', sub: '复制', run: () => copyText('进协同当后端待命') },
     { label: '复制口令：进协同当审查待命', sub: '复制', run: () => copyText('进协同当审查待命') },
     { label: '复制口令：进协同当主控待命', sub: '复制', run: () => copyText('进协同当主控待命') },
-    { label: '打开 5 大软件一键接入中心', sub: 'Connect', run: openHostsModal },
-    { label: '新建独立协同房间', sub: 'Room', run: openNewRoomModal },
-    { label: '归档清理已结单任务', sub: 'Archive', run: async () => { await apiPost('/api/room/archive', { room: CURRENT_ROOM, onlyDone: true }); await refreshAll(); toast('已清理已结单任务', 'ok'); } },
+    { label: '管理本机 AI 软件接入 / 断开', sub: '接入', run: openHostsModal },
+    { label: '新建独立协同房间', sub: '房间', run: openNewRoomModal },
+    { label: '归档清理已结单任务', sub: '整理', run: async () => { await apiPost('/api/room/archive', { room: CURRENT_ROOM, onlyDone: true }); await refreshAll(); toast('已清理已结单任务', 'ok'); } },
+    { label: '关闭 Shuttle 后台服务', sub: '服务', run: confirmStopServer },
     ...(OVERVIEW?.rooms || []).map(r => ({
       label: `切换至房间：${r.roomId === 'main' ? '主协同室' : (r.projectName || r.roomId)}`,
-      sub: r.roomId,
+      sub: '房间',
       run: async () => { CURRENT_ROOM = r.roomId; await apiPost('/api/room/focus', { room: r.roomId }); await refreshAll({ scrollBottom: true }); },
     })),
   ];

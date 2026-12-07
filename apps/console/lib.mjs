@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -140,47 +141,52 @@ export function detectLocalHosts({
     {
       id: 'dsh',
       name: 'DSH',
-      desc: '原生 7 工具 + 空闲自动唤醒',
+      desc: '桌面多智能体工作台 · 支持自动唤醒',
+      summary: 'DeepSeek Harness 桌面端，支持后台自动接话，适合作为主力协同搭档。',
       installed: dshInstalled,
       connected: dshConnected,
       configPath: dshPatch.replace(/\\/g, '/'),
-      note: '改完重载或重启一次 DSH 生效',
+      note: '接入后重启一次 DSH 即可生效',
     },
     {
       id: 'qoder',
       name: 'Qoder',
-      desc: 'shuttle@local 插件 + 零轮询后台唤醒',
+      desc: 'AI 编程助手 · 装好 CLI 可自动响应',
+      summary: '阿里 Qoder 编程工具；安装 qodercli 并登录后支持在总控台直接点名唤醒。',
       installed: qoderInstalled,
       connected: qoderConnected,
       configPath: qoderSettings.replace(/\\/g, '/'),
-      note: '新开 Qoder 会话即启用零空转后台自动唤醒',
+      note: '接入后在 Qoder 新开对话生效',
     },
     {
       id: 'claude',
       name: 'Claude Code',
-      desc: '全局 ~/.claude.json MCP',
+      desc: 'Anthropic 编程助手',
+      summary: 'Anthropic 官方终端/IDE 编程助手，接入后在对话里发“进协同待命”即可入群。',
       installed: claudeInstalled,
       connected: claudeConnected,
       configPath: claudeJson.replace(/\\/g, '/'),
-      note: '新开 claude 会话即生效',
+      note: '接入后新开 Claude 对话生效',
     },
     {
       id: 'codex',
       name: 'Codex',
-      desc: '全局 ~/.codex/config.toml MCP',
+      desc: 'OpenAI 编程助手 · 支持一键拉起',
+      summary: 'OpenAI Codex 桌面/命令行助手，支持在总控台一键后台拉起或切过去发口令入群。',
       installed: codexInstalled,
       connected: codexConnected,
       configPath: codexToml.replace(/\\/g, '/'),
-      note: '新开 codex 会话即生效',
+      note: '接入后新开 Codex 会话生效',
     },
     {
       id: 'antigravity',
       name: 'Antigravity',
-      desc: '全局 mcp_config.json MCP',
+      desc: 'Google 编程助手',
+      summary: 'Google Antigravity 编程工作台，接入后刷新工具列表或新开对话即可入群。',
       installed: agyInstalled,
       connected: agyConnected,
       configPath: agyPrimaryJson.replace(/\\/g, '/'),
-      note: '刷新 MCP 列表或新开对话生效',
+      note: '接入后刷新工具列表或新开对话生效',
     },
   ];
 }
@@ -427,6 +433,77 @@ export function connectLocalHost(hostId, {
   throw new ValidationError(`Unsupported hostId: ${hostId}`);
 }
 
+export function disconnectLocalHost(hostId, {
+  userHome = os.homedir(),
+  shuttleHome = defaultShuttleHome(),
+} = {}) {
+  const u = path.resolve(userHome);
+  const removeJsonMcp = (file) => {
+    if (!fs.existsSync(file)) return;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data?.mcpServers && 'shuttle' in data.mcpServers) {
+        delete data.mcpServers.shuttle;
+        fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+      }
+    } catch { /* ignore */ }
+  };
+
+  if (hostId === 'claude') {
+    removeJsonMcp(path.join(u, '.claude.json'));
+    fs.rmSync(path.join(u, '.claude', 'skills', 'shuttle'), { recursive: true, force: true });
+    return { hostId, connected: false };
+  }
+  if (hostId === 'antigravity') {
+    removeJsonMcp(path.join(u, '.gemini', 'config', 'mcp_config.json'));
+    removeJsonMcp(path.join(u, '.gemini', 'antigravity', 'mcp_config.json'));
+    fs.rmSync(path.join(u, '.gemini', 'config', 'skills', 'shuttle'), { recursive: true, force: true });
+    fs.rmSync(path.join(u, '.gemini', 'antigravity', 'skills', 'shuttle'), { recursive: true, force: true });
+    return { hostId, connected: false };
+  }
+  if (hostId === 'codex') {
+    const file = path.join(u, '.codex', 'config.toml');
+    if (fs.existsSync(file)) {
+      const raw = fs.readFileSync(file, 'utf8').replace(/\n?\[mcp_servers\.shuttle\][\s\S]*?(?=\n\[|$)/g, '').trimEnd();
+      fs.writeFileSync(file, raw ? raw + '\n' : '', 'utf8');
+    }
+    fs.rmSync(path.join(u, '.codex', 'skills', 'shuttle'), { recursive: true, force: true });
+    return { hostId, connected: false };
+  }
+  if (hostId === 'qoder') {
+    const settingsFile = path.join(u, '.qoder-cn', 'settings.json');
+    if (fs.existsSync(settingsFile)) {
+      try {
+        const s = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+        if (s.enabledPlugins) delete s.enabledPlugins['shuttle@local'];
+        if (s.hooks && typeof s.hooks === 'object') {
+          for (const k of Object.keys(s.hooks)) {
+            if (Array.isArray(s.hooks[k])) {
+              s.hooks[k] = s.hooks[k].filter(g => !g?.hooks?.some(h => String(h?.name || '').startsWith('shuttle-qoder-')));
+              if (!s.hooks[k].length) delete s.hooks[k];
+            }
+          }
+        }
+        fs.writeFileSync(settingsFile, JSON.stringify(s, null, 2) + '\n', 'utf8');
+      } catch { /* ignore */ }
+    }
+    fs.rmSync(path.join(u, '.qoder-cn', 'plugins', 'cache', 'local', 'shuttle'), { recursive: true, force: true });
+    return { hostId, connected: false };
+  }
+  if (hostId === 'dsh') {
+    const patchFile = path.join(u, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml');
+    const bakFile = `${patchFile}.bak-shuttle`;
+    if (fs.existsSync(bakFile)) {
+      fs.copyFileSync(bakFile, patchFile);
+    } else if (fs.existsSync(patchFile)) {
+      const raw = fs.readFileSync(patchFile, 'utf8').replace(/\n?- insert:\s*\n\s*- id: shuttle-hub[\s\S]*?(?=\n- |\n?$)/g, '').trimEnd();
+      fs.writeFileSync(patchFile, raw ? raw + '\n' : '', 'utf8');
+    }
+    return { hostId, connected: false };
+  }
+  throw new ValidationError(`Unsupported hostId: ${hostId}`);
+}
+
 export function ensureMainRoomExists(home = defaultShuttleHome()) {
   const snap = readRoomSnapshot({ home, room: DEFAULT_MAIN_ROOM });
   if (!snap) {
@@ -574,14 +651,23 @@ export function handleConsoleAction(action, body = {}, {
   }
 
   if (action === 'init-room') {
-    const roomId = body.room
-      ? validateRoomId(String(body.room).trim().toLowerCase())
-      : DEFAULT_MAIN_ROOM;
+    let rawRoom = String(body.room || '').trim().toLowerCase();
+    if (!rawRoom) {
+      const asciiSlug = String(body.projectName || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24);
+      rawRoom = asciiSlug && /^[a-z0-9]/.test(asciiSlug)
+        ? `${asciiSlug}-${randomBytes(2).toString('hex')}`
+        : `room-${randomBytes(3).toString('hex')}`;
+    }
+    const roomId = validateRoomId(rawRoom);
     const out = updateContext({
       home,
       room: roomId,
       from: humanId,
-      projectName: body.projectName || undefined,
+      projectName: body.projectName || roomId,
       targetWorkspace: body.workspace !== undefined ? body.workspace : undefined,
       goal: typeof body.goal === 'string' ? body.goal : '',
       notify: body.goal ? ['*'] : [],
@@ -743,6 +829,18 @@ export function handleConsoleAction(action, body = {}, {
       userHome,
       shuttleHome: home,
       mcpScriptPath,
+    });
+    return {
+      ok: true,
+      ...res,
+      hosts: detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }),
+    };
+  }
+
+  if (action === 'disconnect-host') {
+    const res = disconnectLocalHost(body.hostId, {
+      userHome,
+      shuttleHome: home,
     });
     return {
       ok: true,
