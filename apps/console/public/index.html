@@ -1676,11 +1676,24 @@ function renderGoalAndAttention() {
   const lastEvent = events[events.length - 1];
   const bar = $('#attention-bar');
 
+  const isAddressedToHuman = (ev) => {
+    const targets = Array.isArray(ev?.to) ? ev.to : [];
+    if (!targets.length) return true;
+    return targets.some(t => {
+      const clean = String(t || '').trim().replace(/^@+/, '').toLowerCase();
+      return clean === '*' || clean === 'human' || clean === 'user' || clean === 'lead';
+    });
+  };
+
   if (blockedTask) {
     bar.classList.add('show');
     $('#attention-text').textContent = `任务 #${blockedTask.id}“${blockedTask.title}”受阻：${blockedTask.reviewNote || '等待你的指示'}`;
     $('#attention-reply').onclick = () => selectChatTarget(blockedTask.assignee || '*', true);
-  } else if (lastEvent?.type === 'message' && lastEvent.from !== 'human' && (lastEvent.data?.kind === 'blocker' || lastEvent.data?.kind === 'question')) {
+  } else if (
+    lastEvent?.type === 'message'
+    && lastEvent.from !== 'human'
+    && (lastEvent.data?.kind === 'blocker' || (lastEvent.data?.kind === 'question' && isAddressedToHuman(lastEvent)))
+  ) {
     bar.classList.add('show');
     $('#attention-text').textContent = `${lastEvent.from} 正在等待回复：${(lastEvent.data?.text || '').slice(0, 84)}`;
     $('#attention-reply').onclick = () => selectChatTarget(lastEvent.from, true);
