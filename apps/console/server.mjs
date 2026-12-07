@@ -204,8 +204,9 @@ function maybeAutoWakeHeadless(event, room) {
     const shouldWake = explicitlyMentioned || (isBroadcast && inRoomAgents.length > 0);
     if (!shouldWake) continue;
 
-    // 若该宿主已有成员正在前台挂起监听，交给前台实时连接处理，不重复起无头进程
-    let hasLiveForeground = false;
+    // 若该宿主已有成员正在前台挂起监听或刚在活跃工作中（如用户正在 Qoder 桌面端手动跑任务），
+    // 交给前台处理，避免再拉起一个无头 qodercli 实例撞车重复干活！
+    let hasLiveForeground = inRoomAgents.some(a => a.effectiveStatus === 'working');
     for (const agId of liveSet) {
       if (String(agId).toLowerCase().startsWith(hostId) || inRoomAgents.some(a => a.id === agId)) {
         hasLiveForeground = true;
