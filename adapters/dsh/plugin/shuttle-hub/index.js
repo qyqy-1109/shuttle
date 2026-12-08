@@ -519,10 +519,18 @@ export function apply(ctx, config = {}) {
     // 预记录当前焦点房间的基线序号，避免把启动前的历史消息误当成新呼叫
     try { getColdBaseline(getActiveRoom(shuttleHome).roomId); } catch { /* ignore */ }
 
+    const hasSessionInRoom = (rid) => {
+      for (const e of sessions.values()) {
+        if (!e.disposed && e.roomId === rid) return true;
+      }
+      return false;
+    };
+
     const checkColdHumanCall = () => {
       coldTimer = null;
-      if (effectDisposed || sessions.size > 0) return;
+      if (effectDisposed) return;
       const activeRoomId = getActiveRoom(shuttleHome).roomId;
+      if (hasSessionInRoom(activeRoomId)) return;
       const since = getColdBaseline(activeRoomId);
       const resolved = resolveRoomTarget({ home: shuttleHome, room: activeRoomId });
       const fresh = readRoomEvents(resolved, { fromSeq: since + 1 });
@@ -549,6 +557,15 @@ export function apply(ctx, config = {}) {
       if (!liveAgent) return;
 
       const sid = liveAgent?.session?.id || liveAgent?.sessionId || liveAgent?.id || 'default';
+      // 若该会话之前绑在旧房间，优雅切出旧房间监听再绑定到新焦点房间
+      const prevEntry = sessions.get(sid);
+      if (prevEntry && prevEntry.roomId !== activeRoomId) {
+        if (prevEntry.timer) clearTimeout(prevEntry.timer);
+        if (prevEntry.watcher) {
+          try { prevEntry.watcher.close(); } catch { /* ignore */ }
+        }
+        prevEntry.disposed = true;
+      }
       const joined = joinRoom({
         home: shuttleHome,
         room: activeRoomId,
@@ -603,7 +620,7 @@ export function apply(ctx, config = {}) {
 
     const subWatchers = new Map();
     const triggerColdCheck = (_ev, filename) => {
-      if (effectDisposed || sessions.size > 0) return;
+      if (effectDisposed) return;
       if (filename && (filename.endsWith('.lock') || filename.includes('.tmp-'))) return;
       if (coldTimer) clearTimeout(coldTimer);
       coldTimer = setTimeout(checkColdHumanCall, cfg.debounceMs);
