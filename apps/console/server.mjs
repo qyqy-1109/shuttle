@@ -359,6 +359,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
+      const rel = url.pathname.slice('/assets/'.length);
+      if (!rel || path.basename(rel) !== rel || rel.includes('..')) {
+        json(res, 400, { error: 'Invalid asset path' });
+        return;
+      }
+      const absAsset = path.join(here, 'public', 'assets', rel);
+      if (!fs.existsSync(absAsset) || !fs.statSync(absAsset).isFile()) {
+        json(res, 404, { error: 'Asset not found' });
+        return;
+      }
+      const ext = path.extname(rel).toLowerCase();
+      res.writeHead(200, {
+        'content-type': MIME_BY_EXT[ext] || 'application/octet-stream',
+        'cache-control': 'public, max-age=3600',
+      });
+      fs.createReadStream(absAsset).pipe(res);
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/home') {
       const liveWaitByRoom = snapshotLiveWaitByRoom();
       json(res, 200, getHomeSnapshot({
