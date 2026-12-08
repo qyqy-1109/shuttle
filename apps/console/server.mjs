@@ -235,7 +235,8 @@ function maybeAutoWakeHeadless(event, room) {
         : '';
       const prompt = [
         `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}（你当前在房间里的身份是「${targetRole}」）：`,
-        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
+        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文；`,
+        `若人类要求分工、拆任务、并行推进（或你担任主控 lead），务必同步调用 shuttle_task(action="create") 把子任务落到右侧任务账本并用 shuttle_context 记录分工约定（注意避免和队友重复建同一张单）；若你认领或完成了账本里的任务，同步用 shuttle_task 更新状态。`,
         `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
       ].join('');
       const wakeRes = triggerHeadlessWake({

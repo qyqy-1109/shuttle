@@ -735,11 +735,12 @@ export function setRoomAgentRole(options = {}) {
       throw new ValidationError(`agent "${targetAgentId}" not found in room "${resolved.roomId}"`);
     }
     const prevRole = ag.role;
+    const roleLabel = { lead: '主控', backend: '后端', frontend: '前端', reviewer: '审查', tester: '测试', worker: '开发' }[role] || role;
     const ev = commitEvent(resolved, state, {
       type: 'agent.role',
       from,
       wakeTargets: [],
-      summary: `${from === 'human' ? '我' : from} 将 ${targetAgentId} 的身份改为「${role}」`,
+      summary: `${from === 'human' ? '我' : from} 将 ${targetAgentId} 的身份改为「${roleLabel}」`,
       data: {
         agentId: targetAgentId,
         role,
@@ -1567,7 +1568,7 @@ export async function waitForWake(options = {}) {
         events: matched,
         allUnreadEvents: freshEvents,
         replyInstruction: fromHuman
-          ? '收到来自人类指挥台的消息！请务必调用 shuttle_send 将你的回复发回房间（这样人类在总控台群聊界面才能看到你的回答）；处理完后若仍需协同请继续调用 shuttle_wait 待命。'
+          ? '收到来自人类指挥台的消息！请务必调用 shuttle_send 将你的回复发回房间（这样人类在总控台群聊界面才能看到你的回答）；若人类要求分工、拆任务或并行推进，请同步调用 shuttle_task(action="create") 把子任务写入右侧任务账本并用 shuttle_context 记下分工约定；处理完后若仍需协同请继续调用 shuttle_wait 待命。'
           : '收到队友事件！处理并调用 shuttle_send / shuttle_task 反馈后，若协作尚未全部结束，请继续调用 shuttle_wait 待命。',
         room: formatRoomView(state, { agentId }),
       };
