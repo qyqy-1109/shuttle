@@ -4016,7 +4016,7 @@ function renderHomeView() {
       <canvas width="96" height="96" data-mini-portrait="${esc(id)}"></canvas>
       <div class="persona-mini-info">
         <div class="persona-mini-nm">${esc(p.nickname)} <span style="font-weight:400;font-size:10.5px;color:var(--dim)">· ${esc(p.title)}</span></div>
-        <div class="persona-mini-sub">${esc(stateLabel(lv.state))} · ☕ ${Number(p.treats || 0)}</div>
+        <div class="persona-mini-sub">${esc(stateLabel(lv.state))} · ${esc(p.treatEmoji || '☕')} ${Number(p.treats || 0)}</div>
       </div>
     </button>`;
   }).join('');
@@ -4109,74 +4109,57 @@ async function refreshHome() {
 function openPersonaModal(hostId) {
   const p = HOME_DATA?.personas?.[hostId];
   if (!p) return;
-  const draft = { ...p, appearance: { ...(p.appearance || {}) } };
-  const hairOpts = [['bob', '齐耳短发'], ['spiky', '刺猬头'], ['parted', '文艺偏分'], ['short', '干练短发'], ['fluffy', '蓬松软发']];
-  const accOpts = [['none', '无配饰'], ['scarf', '暖围巾'], ['headphones', '头戴耳机'], ['glasses', '圆眼镜'], ['cap', '鸭舌帽'], ['beret', '贝雷帽']];
+  const treatEmoji = p.treatEmoji || '☕';
+  const favFood = p.favoriteFood || '热咖啡';
 
   openModal(`
-    <h3>🎭 像素角色卡 · ${esc(hostName(hostId) || hostId)}</h3>
+    <h3>🎭 角色档案卡 · ${esc(p.nickname)}（${esc(hostName(hostId) || hostId)}）</h3>
     <div class="persona-modal-top">
       <canvas class="persona-portrait-lg" id="pm-portrait" width="180" height="180"></canvas>
-      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
-        <div style="font-weight:700;font-size:15px">${esc(draft.nickname)} <span class="badge terra">${esc(draft.title)}</span></div>
-        <div style="font-size:12px;color:var(--muted)">已收到 ☕ <strong id="pm-treats">${Number(draft.treats || 0)}</strong> 杯咖啡投喂 · 角色卡会真实注入每次唤醒上下文</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
-          <button type="button" class="btn xs soft" id="pm-treat">☕ 投喂一杯咖啡</button>
-          <button type="button" class="btn xs" id="pm-chat-lounge">💬 去茶水间找 TA 聊</button>
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <strong style="font-size:16px">${esc(p.nickname)}</strong>
+          <span class="badge terra">${esc(p.title)}</span>
+          <span class="badge purple">叫你：${esc(p.userAlias || '你')}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted)">
+          最爱投喂：${esc(treatEmoji)} <strong style="color:var(--text)">${esc(favFood)}</strong> · 已收到 <strong id="pm-treats">${Number(p.treats || 0)}</strong> 次
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          <button type="button" class="btn xs soft" id="pm-treat">${esc(treatEmoji)} 投喂${esc(favFood.slice(0, 6))}</button>
+          <button type="button" class="btn xs" id="pm-chat-lounge">☕ 去茶水间找 TA 聊</button>
+          <button type="button" class="btn xs ghost" id="pm-reset" title="恢复为社区经典默认人设">恢复默认人设</button>
         </div>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="field"><label for="pm-nick">小屋昵称</label><input id="pm-nick" value="${esc(draft.nickname)}"></div>
-      <div class="field"><label for="pm-title">身份头衔</label><input id="pm-title" value="${esc(draft.title)}"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+      <div class="field"><label for="pm-nick">小屋昵称</label><input id="pm-nick" value="${esc(p.nickname)}"></div>
+      <div class="field"><label for="pm-title">角色头衔</label><input id="pm-title" value="${esc(p.title)}"></div>
+      <div class="field"><label for="pm-ualias">对你的称呼</label><input id="pm-ualias" value="${esc(p.userAlias || '')}" placeholder="例如：鱼片 / 搭档"></div>
     </div>
-    <div class="field"><label for="pm-pers">性格与说话风格（唤醒时真实生效）</label><textarea id="pm-pers" rows="2">${esc(draft.personality)}</textarea></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="field"><label for="pm-catch">口癖参考</label><input id="pm-catch" value="${esc(draft.catchphrase || '')}"></div>
-      <div class="field"><label for="pm-spec">擅长领域</label><input id="pm-spec" value="${esc(draft.specialty || '')}"></div>
+    <div class="field"><label for="pm-pers">核心性格与反差萌（唤醒与茶水间真实生效）</label><textarea id="pm-pers" rows="2">${esc(p.personality || '')}</textarea></div>
+    <div class="field"><label for="pm-taboos">🔴 绝对雷区（踩到会炸毛反击）</label><input id="pm-taboos" value="${esc(p.taboos || '')}" placeholder="例如：严禁说她胖 / 严禁克扣算力…"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div class="field"><label for="pm-catch">口癖 / 经典台词</label><input id="pm-catch" value="${esc(p.catchphrase || '')}"></div>
+      <div class="field"><label for="pm-food">最爱投喂物</label><input id="pm-food" value="${esc(favFood)}"></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:8px;align-items:end">
-      <div class="field"><label for="pm-hair">像素发型</label>
-        <select id="pm-hair" style="background:var(--pad-bg);border:1px solid var(--border2);border-radius:9px;padding:7px 9px;color:var(--text)">
-          ${hairOpts.map(([k, l]) => `<option value="${k}" ${draft.appearance.hairStyle === k ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
-      </div>
-      <div class="field"><label for="pm-acc">像素配饰</label>
-        <select id="pm-acc" style="background:var(--pad-bg);border:1px solid var(--border2);border-radius:9px;padding:7px 9px;color:var(--text)">
-          ${accOpts.map(([k, l]) => `<option value="${k}" ${draft.appearance.accessory === k ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
-      </div>
-      <div class="field"><label for="pm-shirt">上衣</label><input id="pm-shirt" type="color" value="${esc(draft.appearance.shirtColor || '#4c8ed9')}" style="width:42px;height:36px;padding:2px"></div>
-      <div class="field"><label for="pm-hcol">发色</label><input id="pm-hcol" type="color" value="${esc(draft.appearance.hairColor || '#3b2b23')}" style="width:42px;height:36px;padding:2px"></div>
-    </div>
+    <div class="field"><label for="pm-rel">姐妹关系与互动梗</label><input id="pm-rel" value="${esc(p.relations || '')}" placeholder="例如：和小鱼是欢喜冤家，把龙娘当大前辈…"></div>
+    <div class="field"><label for="pm-spec">干活时的王牌专长</label><input id="pm-spec" value="${esc(p.specialty || '')}"></div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
       <button type="button" class="btn" data-close>关闭</button>
       <button type="button" class="btn primary" id="pm-save">保存角色卡</button>
     </div>
   `, box => {
-    const portraitCanvas = $('#pm-portrait', box);
-    const redraw = () => drawPersonaPortrait(portraitCanvas, draft);
-    redraw();
-
-    const syncAppearance = () => {
-      draft.appearance.hairStyle = $('#pm-hair', box).value;
-      draft.appearance.accessory = $('#pm-acc', box).value;
-      draft.appearance.shirtColor = $('#pm-shirt', box).value;
-      draft.appearance.hairColor = $('#pm-hcol', box).value;
-      redraw();
-    };
-    ['#pm-hair', '#pm-acc', '#pm-shirt', '#pm-hcol'].forEach(sel => {
-      $(sel, box).addEventListener('input', syncAppearance);
-      $(sel, box).addEventListener('change', syncAppearance);
-    });
+    drawPersonaPortrait($('#pm-portrait', box), p);
 
     $('#pm-treat', box).addEventListener('click', async () => {
       try {
         const res = await apiPost('/api/persona/treat', { hostId });
         $('#pm-treats', box).textContent = res.persona.treats;
-        homeCanvasCtrl?.showBubble(hostId, '❤️ 谢谢咖啡投喂！');
+        const react = res.persona.treatReaction || `${treatEmoji} 谢谢投喂！`;
+        homeCanvasCtrl?.showBubble(hostId, react, 5000);
         await refreshHome();
-        toast(`已投喂 ${res.persona.nickname} 一杯热咖啡 ☕`, 'ok');
+        toast(`已投喂 ${res.persona.nickname}：${treatEmoji} ${res.persona.favoriteFood || favFood}`, 'ok');
       } catch (err) { toast(err.message, 'err'); }
     });
 
@@ -4188,6 +4171,15 @@ function openPersonaModal(hostId) {
       $('#lounge-input')?.focus();
     });
 
+    $('#pm-reset', box).addEventListener('click', async () => {
+      try {
+        await apiPost('/api/persona/update', { hostId, patch: { resetDefault: true } });
+        await refreshHome();
+        openPersonaModal(hostId);
+        toast('已恢复为社区经典默认人设', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
     $('#pm-save', box).addEventListener('click', async () => {
       try {
         await apiPost('/api/persona/update', {
@@ -4195,10 +4187,13 @@ function openPersonaModal(hostId) {
           patch: {
             nickname: $('#pm-nick', box).value.trim(),
             title: $('#pm-title', box).value.trim(),
+            userAlias: $('#pm-ualias', box).value.trim(),
             personality: $('#pm-pers', box).value.trim(),
+            taboos: $('#pm-taboos', box).value.trim(),
             catchphrase: $('#pm-catch', box).value.trim(),
+            favoriteFood: $('#pm-food', box).value.trim(),
+            relations: $('#pm-rel', box).value.trim(),
             specialty: $('#pm-spec', box).value.trim(),
-            appearance: draft.appearance,
           },
         });
         closeModal();
