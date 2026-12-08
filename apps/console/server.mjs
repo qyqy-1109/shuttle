@@ -15,6 +15,8 @@ import {
   waitForWake,
   hubInfoPath,
   detectHeadlessRunners,
+  listActiveHeadlessHosts,
+  readWorkerSessions,
   triggerHeadlessWake,
   ValidationError,
   ClaimConflictError,
@@ -204,13 +206,23 @@ function maybeAutoWakeHeadless(event, room) {
     const shouldWake = explicitlyMentioned || (isBroadcast && inRoomAgents.length > 0);
     if (!shouldWake) continue;
 
-    // 若该宿主已有成员正在前台挂起监听或刚在活跃工作中（如用户正在 Qoder 桌面端手动跑任务），
-    // 交给前台处理，避免再拉起一个无头 qodercli 实例撞车重复干活！
-    let hasLiveForeground = inRoomAgents.some(a => a.effectiveStatus === 'working');
+    // 若该宿主已有成员正在前台挂起监听（liveWaitSockets）或非托管前台刚在活跃工作中，
+    // 交给前台处理，避免撞车；若是本中枢托管的无头进程正在跑，交由 triggerHeadlessWake 排队续跑绝不漏消息！
+    const activeHeadlessNow = listActiveHeadlessHosts(room.roomId);
+    const isManagedHeadlessRunning = activeHeadlessNow.has(hostId);
+    let hasLiveForeground = false;
     for (const agId of liveSet) {
       if (String(agId).toLowerCase().startsWith(hostId) || inRoomAgents.some(a => a.id === agId)) {
         hasLiveForeground = true;
         break;
+      }
+    }
+    if (!isManagedHeadlessRunning && !hasLiveForeground) {
+      // 仅当存在非托管前台（例如手动开的桌面端，且没有 headless 托管记录）处于 working 时才避让
+      const wsSessions = readWorkerSessions(HOME, room.roomId);
+      const isManagedWorker = Boolean(wsSessions[hostId]);
+      if (!isManagedWorker && inRoomAgents.some(a => a.effectiveStatus === 'working')) {
+        hasLiveForeground = true;
       }
     }
     if (hasLiveForeground) continue;
@@ -236,7 +248,12 @@ function maybeAutoWakeHeadless(event, room) {
         mcpScriptPath,
         reasonPrompt: prompt,
         onUpdate: () => scheduleBroadcast(room.roomId),
-        onExit: () => scheduleBroadcast(room.roomId),
+        onExit: () => {
+          try {
+            handleAgentHubRpc({ op: 'presence', room: room.roomId, agentId: targetAgentId, status: 'offline' }, { home: HOME });
+          } catch { /* ignore */ }
+          scheduleBroadcast(room.roomId);
+        },
       });
       if (!inRoomAgents.length && (wakeRes.started || wakeRes.alreadyRunning)) {
         try {

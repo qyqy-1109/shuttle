@@ -785,7 +785,10 @@ export function handleConsoleAction(action, body = {}, {
       mcpScriptPath,
       reasonPrompt: body.prompt || '',
       onUpdate: body.onUpdate || null,
-      onExit: body.onExit || null,
+      onExit: () => {
+        try { setAgentPresence({ home, room: chosenRoom, agentId, status: 'offline' }); } catch { /* ignore */ }
+        try { body.onExit?.(); } catch { /* ignore */ }
+      },
     });
     // 点击「拉起」即刻登记入席，避免模型跳过 shuttle_join 导致左侧成员列表与 @所有人 感知不到
     if (!inRoomAg && (res.started || res.alreadyRunning)) {

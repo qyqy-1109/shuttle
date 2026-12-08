@@ -312,8 +312,23 @@ export function triggerHeadlessWake({
   }
 
   const key = `${roomId}:${h}`;
-  if (activeProcs.has(key)) {
-    return { started: false, alreadyRunning: true, hostId: h, roomId };
+  const existing = activeProcs.get(key);
+  if (existing) {
+    // 正在跑上一轮时收到新呼叫：登记 1 条合并后的待续唤醒，上一轮一退出立即接棒，绝不漏接队友消息！
+    existing.pendingWake = {
+      hostId: h,
+      agentId: agentId || existing.agentId,
+      roomId,
+      workspace,
+      shuttleHome,
+      userHome,
+      mcpScriptPath,
+      reasonPrompt,
+      onUpdate,
+      onExit,
+      onError,
+    };
+    return { started: false, alreadyRunning: true, queued: true, hostId: h, roomId };
   }
 
   const absHome = path.resolve(shuttleHome);
@@ -542,6 +557,13 @@ export function triggerHeadlessWake({
       try { onError?.({ hostId: h, agentId: fixedAgentId, roomId, error: errMsg }); } catch { /* ignore */ }
     }
     try { onExit?.({ hostId: h, agentId: fixedAgentId, roomId, code, failed, error: errMsg }); } catch { /* ignore */ }
+    if (record.pendingWake && !record.killed) {
+      const nextWake = record.pendingWake;
+      record.pendingWake = null;
+      setTimeout(() => {
+        try { triggerHeadlessWake(nextWake); } catch { /* ignore */ }
+      }, 250);
+    }
   };
 
   child.once('exit', (code) => finalize(code));
