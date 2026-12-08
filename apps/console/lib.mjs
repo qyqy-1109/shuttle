@@ -771,10 +771,12 @@ export function handleConsoleAction(action, body = {}, {
 
   if (action === 'wake-headless') {
     const snap = readRoomSnapshot(baseTarget);
-    const inRoomAg = (snap?.agents || []).find(a => String(a.host || '').toLowerCase() === String(body.hostId || '').toLowerCase());
+    const hostLower = String(body.hostId || '').toLowerCase();
+    const inRoomAg = (snap?.agents || []).find(a => String(a.host || '').toLowerCase() === hostLower);
+    const agentId = inRoomAg?.id || `${hostLower}-worker`;
     const res = triggerHeadlessWake({
-      hostId: body.hostId,
-      agentId: inRoomAg?.id || `${String(body.hostId || '').toLowerCase()}-worker`,
+      hostId: hostLower,
+      agentId,
       roomId: chosenRoom,
       workspace: snap?.workspace || undefined,
       shuttleHome: home,
@@ -784,6 +786,12 @@ export function handleConsoleAction(action, body = {}, {
       onUpdate: body.onUpdate || null,
       onExit: body.onExit || null,
     });
+    // 点击「拉起」即刻登记入席，避免模型跳过 shuttle_join 导致左侧成员列表与 @所有人 感知不到
+    if (!inRoomAg && (res.started || res.alreadyRunning)) {
+      try {
+        joinRoom({ home, room: chosenRoom, agentId, host: hostLower, role: 'worker' });
+      } catch { /* ignore if kicked */ }
+    }
     return { ok: true, ...res };
   }
 

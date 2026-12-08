@@ -297,9 +297,9 @@ export function triggerHeadlessWake({
   const resumeSessionId = prevSession?.sessionId || null;
 
   const prompt = reasonPrompt || [
-    `人类在 Shuttle 总控台房间 "${roomId}" 唤醒了你（固定身份：${fixedAgentId}）。`,
-    `请立即调用 shuttle_sync（room="${roomId}"）查看最新消息与任务，`,
-    `使用 shuttle_send（room="${roomId}"，kind="info"，to=["human"]）把你的回答发回房间，发完后直接结束本轮退出，不要调用 shuttle_wait！`,
+    `人类在 Shuttle 总控台房间 "${roomId}" 点击「拉起」唤醒了你（固定身份：${fixedAgentId}）。`,
+    `请先调用 shuttle_join（room="${roomId}"，host="${h}"，agentId="${fixedAgentId}"）入席报到，再调用 shuttle_sync（room="${roomId}"）查看最新目标、消息与任务。`,
+    `如果房间里已有明确提问或目标，请直接处理并用 shuttle_send（room="${roomId}"，kind="info"，to=["human"]）把回答发回房间；如果暂时还没派具体任务，发一句简短的“已入席待命”即可。发完后直接结束本轮退出，不要调用 shuttle_wait！`,
   ].join('');
 
   // 强绑定 SHUTTLE_AGENT_ID 环境变量，从源头杜绝跳 join 产生 qoder-worker-17652 之类分身

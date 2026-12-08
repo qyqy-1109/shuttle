@@ -225,7 +225,7 @@ function maybeAutoWakeHeadless(event, room) {
         `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
         `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
       ].join('');
-      triggerHeadlessWake({
+      const wakeRes = triggerHeadlessWake({
         hostId,
         agentId: targetAgentId,
         roomId: room.roomId,
@@ -237,6 +237,11 @@ function maybeAutoWakeHeadless(event, room) {
         onUpdate: () => scheduleBroadcast(room.roomId),
         onExit: () => scheduleBroadcast(room.roomId),
       });
+      if (!inRoomAgents.length && (wakeRes.started || wakeRes.alreadyRunning)) {
+        try {
+          handleAgentHubRpc({ op: 'join', room: room.roomId, agentId: targetAgentId, host: hostId, role: 'worker' }, { home: HOME });
+        } catch { /* ignore */ }
+      }
       scheduleBroadcast(room.roomId);
     } catch { /* ignore */ }
   }
