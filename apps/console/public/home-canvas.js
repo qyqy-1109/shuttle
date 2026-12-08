@@ -15,32 +15,32 @@ const NOTE_PALETTE = {
   lavender: { bg: '#e3d3fb', fold: '#b89ce3', pin: '#6b46c1' },
 };
 
-// 精准对齐 cottage-bg.jpg（1280×720）家具坐标
+// 精准对齐新日系暖木咖啡厅工作室（1280×720）家具坐标
 const DESK_SPOTS = [
-  { x: 242, y: 422, monX: 210, monY: 272, monW: 52, monH: 34 },
-  { x: 416, y: 422, monX: 384, monY: 272, monW: 52, monH: 34 },
-  { x: 590, y: 422, monX: 558, monY: 272, monW: 52, monH: 34 },
+  { x: 238, y: 468, monX: 213, monY: 291, monW: 72, monH: 45 },
+  { x: 406, y: 468, monX: 380, monY: 291, monW: 72, monH: 45 },
+  { x: 576, y: 468, monX: 548, monY: 291, monW: 72, monH: 45 },
 ];
 
 const LOUNGE_SPOTS = [
-  { x: 992, y: 560 },
-  { x: 1208, y: 560 },
-  { x: 1100, y: 636 },
-  { x: 1016, y: 428 },
-  { x: 1130, y: 428 },
+  { x: 996, y: 632 },
+  { x: 1216, y: 632 },
+  { x: 1062, y: 506 },
+  { x: 1142, y: 506 },
+  { x: 1222, y: 506 },
 ];
 
 const SOFA_SPOTS = [
-  { x: 232, y: 586 },
-  { x: 316, y: 586 },
-  { x: 400, y: 586 },
-  { x: 510, y: 576 },
-  { x: 636, y: 548 },
+  { x: 238, y: 622 },
+  { x: 326, y: 622 },
+  { x: 416, y: 622 },
+  { x: 546, y: 604 },
+  { x: 672, y: 566 },
 ];
 
 const HOTSPOTS = {
-  bulletin: { x: 414, y: 54, w: 236, h: 150, label: '📌 墙上软木留言板 · 点击读写便利贴' },
-  lounge: { x: 942, y: 248, w: 326, h: 438, label: '☕ 茶水间吧台 · 点击进来摸鱼开聊' },
+  bulletin: { x: 428, y: 82, w: 220, h: 142, label: '📌 墙上软木留言板 · 点击读写便利贴' },
+  lounge: { x: 904, y: 274, w: 364, h: 424, label: '☕ 茶水间吧台 · 点击进来摸鱼开聊' },
 };
 
 const SPRITE_CACHE = new Map(); // hostId -> { ready, canvas, listeners: Set }
@@ -51,24 +51,24 @@ function ensureBgImage() {
   if (bgImage) return bgImage;
   bgImage = new Image();
   bgImage.onload = () => { bgReady = true; };
-  bgImage.src = '/assets/cottage-bg.jpg';
+  bgImage.src = '/assets/cottage-bg.jpg?v=4';
   return bgImage;
 }
 
 /**
- * 边缘 BFS 洪水填充抠除纯品红（#FF00FF）背景，并做 1px 去紫边 + 紧致裁切，
- * 绝不误伤角色内部（如 Gemini 紫色瞳孔/头发）。
+ * 高精细绿幕（#00FF00）BFS 边缘抠图 + 平滑绿边去溢色 + 紧致裁切。
+ * 保留柔和抗锯齿边缘，适配 2.5 头身日系赛璐璐 Q 版立绘（蔚蓝档案/明日方舟宿舍风）。
  */
-function chromaKeyMagentaToCanvas(img) {
+function chromaKeyGreenToCanvas(img) {
   const sw = img.naturalWidth || img.width;
   const sh = img.naturalHeight || img.height;
-  // 先缩到 160×160 处理，速度极快且边缘利落
-  const target = 160;
+  const target = 360;
   const off = document.createElement('canvas');
   off.width = target;
   off.height = target;
   const octx = off.getContext('2d', { willReadFrequently: true });
-  octx.imageSmoothingEnabled = false;
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
   octx.drawImage(img, 0, 0, sw, sh, 0, 0, target, target);
 
   const imgData = octx.getImageData(0, 0, target, target);
@@ -77,12 +77,12 @@ function chromaKeyMagentaToCanvas(img) {
   const bgG = d[1];
   const bgB = d[2];
 
-  const isBgLike = (i) => {
+  const isGreenBg = (i) => {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-    if (dist < 135) return true;
-    // 品红压缩溢出边：红蓝高、绿很低
-    if (r > 165 && b > 145 && g < 110 && (r - g) > 70 && (b - g) > 55) return true;
+    if (dist < 130) return true;
+    const maxRB = Math.max(r, b);
+    if (g > 110 && (g - maxRB) > 48) return true;
     return false;
   };
 
@@ -96,7 +96,7 @@ function chromaKeyMagentaToCanvas(img) {
     const idx = y * target + x;
     if (visited[idx]) return;
     visited[idx] = 1;
-    if (isBgLike(idx * 4)) {
+    if (isGreenBg(idx * 4)) {
       queue[qt++] = idx;
     }
   };
@@ -122,16 +122,23 @@ function chromaKeyMagentaToCanvas(img) {
     if (y < target - 1) push(x, y + 1);
   }
 
-  // 1px 抗锯齿紫边轻柔清理（仅清理紧贴透明区的品红半透明残边）
-  for (let y = 1; y < target - 1; y++) {
-    for (let x = 1; x < target - 1; x++) {
-      const idx = y * target + x;
-      if (removed[idx]) continue;
-      if (removed[idx - 1] || removed[idx + 1] || removed[idx - target] || removed[idx + target]) {
+  // 2px 边缘柔和去绿溢色（Despill），消除发丝/白裙边缘绿色残光
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 1; y < target - 1; y++) {
+      for (let x = 1; x < target - 1; x++) {
+        const idx = y * target + x;
+        if (removed[idx]) continue;
+        const nearRemoved = removed[idx - 1] || removed[idx + 1] || removed[idx - target] || removed[idx + target];
+        if (!nearRemoved && pass === 0) continue;
         const i = idx * 4;
         const r = d[i], g = d[i + 1], b = d[i + 2];
-        if (r > g + 35 && b > g + 35 && g < 140) {
-          d[i + 3] = 0;
+        const maxRB = Math.max(r, b);
+        const spill = g - maxRB;
+        if (spill > 24 && nearRemoved) {
+          d[i + 3] = Math.max(0, Math.round(255 * (1 - spill / 64)));
+          d[i + 1] = maxRB;
+        } else if (spill > 10 && nearRemoved) {
+          d[i + 1] = Math.round((g + maxRB) / 2);
         }
       }
     }
@@ -143,7 +150,7 @@ function chromaKeyMagentaToCanvas(img) {
   let minX = target, minY = target, maxX = 0, maxY = 0;
   for (let y = 0; y < target; y++) {
     for (let x = 0; x < target; x++) {
-      if (d[(y * target + x) * 4 + 3] > 20) {
+      if (d[(y * target + x) * 4 + 3] > 24) {
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x > maxX) maxX = x;
@@ -159,7 +166,8 @@ function chromaKeyMagentaToCanvas(img) {
   trimmed.width = cw;
   trimmed.height = ch;
   const tctx = trimmed.getContext('2d');
-  tctx.imageSmoothingEnabled = false;
+  tctx.imageSmoothingEnabled = true;
+  tctx.imageSmoothingQuality = 'high';
   tctx.drawImage(off, minX, minY, cw, ch, 0, 0, cw, ch);
   return trimmed;
 }
@@ -172,14 +180,14 @@ function getSpriteEntry(hostId, onReady = null) {
     SPRITE_CACHE.set(h, entry);
     const img = new Image();
     img.onload = () => {
-      entry.canvas = chromaKeyMagentaToCanvas(img);
+      entry.canvas = chromaKeyGreenToCanvas(img);
       entry.ready = true;
       for (const fn of entry.listeners) {
         try { fn(entry.canvas); } catch { /* ignore */ }
       }
       entry.listeners.clear();
     };
-    img.src = `/assets/sprite-${h}.jpg?v=3`;
+    img.src = `/assets/sprite-${h}.jpg?v=4`;
   }
   if (onReady) {
     if (entry.ready) onReady(entry.canvas);
@@ -225,8 +233,9 @@ export function drawPersonaPortrait(canvas, persona) {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, cw, ch);
     if (!spr) return;
-    ctx.imageSmoothingEnabled = false;
-    const pad = Math.round(cw * 0.08);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const pad = Math.round(cw * 0.05);
     const availW = cw - pad * 2;
     const availH = ch - pad * 2;
     const scale = Math.min(availW / spr.width, availH / spr.height);
@@ -400,7 +409,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     const tw = Math.min(240, Math.max(66, ctx.measureText(clipped).width + 22));
     const bh = 28;
     const bx = Math.max(12, Math.min(W - tw - 12, Math.round(x - tw / 2)));
-    const by = Math.max(12, Math.round(y - 118));
+    const by = Math.max(12, Math.round(y - 154));
 
     ctx.fillStyle = 'rgba(46, 28, 14, 0.22)';
     drawRoundedRect(ctx, bx + 2, by + 3, tw, bh, 10);
@@ -459,10 +468,12 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     ctx.save();
     for (let i = 0; i < 3; i++) {
       const p = ((tick * 0.6 + i * 16) % 48) / 48;
-      const alpha = (1 - p) * 0.65;
+      const alpha = (1 - p) * 0.55;
       ctx.fillStyle = `rgba(255, 250, 240, ${alpha})`;
-      ctx.fillRect(1014 + Math.sin(p * 6 + i) * 3, 256 - p * 34, 4, 4);
-      ctx.fillRect(1126 + Math.cos(p * 6 + i) * 3, 294 - p * 30, 4, 4);
+      ctx.beginPath();
+      ctx.arc(1204 + Math.sin(p * 6 + i) * 3, 286 - p * 34, 3.2, 0, Math.PI * 2);
+      ctx.arc(1042 + Math.cos(p * 6 + i) * 3, 352 - p * 30, 3.0, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
 
@@ -508,15 +519,16 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
       }
       ctx.restore();
 
-      // 绘制透明拟人像素小人
+      // 绘制高清平滑日系 Q 版立绘小人（蔚蓝档案/明日方舟宿舍风）
       if (entry.ready && entry.canvas) {
         const spr = entry.canvas;
-        const targetH = 92;
+        const targetH = 128;
         const scale = targetH / spr.height;
         const dw = Math.round(spr.width * scale);
         const dh = Math.round(spr.height * scale);
         ctx.save();
-        ctx.imageSmoothingEnabled = false;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.translate(Math.round(actor.x), Math.round(actor.y + 4 + bob));
         if (tilt) ctx.rotate(tilt);
         if (actor.facing < 0) ctx.scale(-1, 1);
@@ -533,8 +545,8 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
         ctx.strokeStyle = '#5c3c24';
         ctx.lineWidth = 3;
         const zTxt = zf === 0 ? 'z' : (zf === 1 ? 'zZ' : 'zZz');
-        ctx.strokeText(zTxt, actor.x + 24, actor.y - 78 - zf * 4);
-        ctx.fillText(zTxt, actor.x + 24, actor.y - 78 - zf * 4);
+        ctx.strokeText(zTxt, actor.x + 32, actor.y - 108 - zf * 4);
+        ctx.fillText(zTxt, actor.x + 32, actor.y - 108 - zf * 4);
         ctx.restore();
       }
 
@@ -637,7 +649,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
   function hitTest(lx, ly) {
     const rev = [...actors.values()].sort((a, b) => b.y - a.y);
     for (const actor of rev) {
-      if (lx >= actor.x - 36 && lx <= actor.x + 36 && ly >= actor.y - 94 && ly <= actor.y + 34) {
+      if (lx >= actor.x - 46 && lx <= actor.x + 46 && ly >= actor.y - 128 && ly <= actor.y + 34) {
         return { type: 'actor', id: actor.hostId, actor };
       }
     }

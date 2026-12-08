@@ -1000,8 +1000,8 @@
   }
   .persona-mini:hover { transform: translateY(-1px); border-color: var(--terra-border); }
   .persona-mini canvas {
-    width: 34px; height: 34px; border-radius: 8px; flex: none;
-    image-rendering: pixelated; border: 1px solid var(--border);
+    width: 40px; height: 40px; border-radius: 10px; flex: none;
+    border: 1px solid var(--border);
   }
   .persona-mini-info { flex: 1; min-width: 0; }
   .persona-mini-nm { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1066,8 +1066,8 @@
     padding: 10px 12px; border-radius: 14px; background: var(--pad-bg); border: 1px solid var(--border);
   }
   .persona-portrait-lg {
-    width: 78px; height: 78px; border-radius: 12px; flex: none;
-    image-rendering: pixelated; border: 2px solid #7a4f2b;
+    width: 86px; height: 86px; border-radius: 14px; flex: none;
+    border: 2px solid #7a4f2b;
   }
 </style>
 </head>
@@ -4013,7 +4013,7 @@ function renderHomeView() {
     const lv = hostLive[id] || {};
     if (!p) return '';
     return `<button type="button" class="persona-mini" data-open-persona="${esc(id)}" title="点击查看/编辑 ${esc(p.nickname)} 的角色卡">
-      <canvas width="48" height="48" data-mini-portrait="${esc(id)}"></canvas>
+      <canvas width="96" height="96" data-mini-portrait="${esc(id)}"></canvas>
       <div class="persona-mini-info">
         <div class="persona-mini-nm">${esc(p.nickname)} <span style="font-weight:400;font-size:10.5px;color:var(--dim)">· ${esc(p.title)}</span></div>
         <div class="persona-mini-sub">${esc(stateLabel(lv.state))} · ☕ ${Number(p.treats || 0)}</div>
@@ -4116,7 +4116,7 @@ function openPersonaModal(hostId) {
   openModal(`
     <h3>🎭 像素角色卡 · ${esc(hostName(hostId) || hostId)}</h3>
     <div class="persona-modal-top">
-      <canvas class="persona-portrait-lg" id="pm-portrait" width="96" height="96"></canvas>
+      <canvas class="persona-portrait-lg" id="pm-portrait" width="180" height="180"></canvas>
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
         <div style="font-weight:700;font-size:15px">${esc(draft.nickname)} <span class="badge terra">${esc(draft.title)}</span></div>
         <div style="font-size:12px;color:var(--muted)">已收到 ☕ <strong id="pm-treats">${Number(draft.treats || 0)}</strong> 杯咖啡投喂 · 角色卡会真实注入每次唤醒上下文</div>
