@@ -294,6 +294,11 @@
   .badge.purple { color: var(--purple); border-color: rgba(107,47,181,.22); background: rgba(107,47,181,.08); }
   [data-theme="dark"] .badge.purple { border-color: rgba(191,160,247,.3); background: rgba(191,160,247,.12); }
   .badge.red { color: var(--red); border-color: rgba(180,35,24,.25); background: rgba(180,35,24,.08); }
+  .role-edit-btn { cursor: pointer; transition: transform 120ms var(--ease-out), border-color 120ms var(--ease-out); }
+  .role-edit-btn:active { transform: scale(0.95); }
+  @media (hover: hover) and (pointer: fine) {
+    .role-edit-btn:hover { border-color: var(--purple); box-shadow: 0 0 0 1px rgba(107, 47, 181, 0.28); }
+  }
 
   /* ── 左栏：亚麻工作室侧边栏（Atelier Rail） ── */
   aside.left-pane {
@@ -1716,6 +1721,67 @@ function selectChatTarget(targetVal, flashComposer = false) {
   }
 }
 
+function openChangeRoleModal(agentId, currentRole = 'worker') {
+  let selRole = currentRole || 'worker';
+  const presets = [
+    ['lead', '主控'],
+    ['backend', '后端'],
+    ['frontend', '前端'],
+    ['reviewer', '审查'],
+    ['tester', '测试'],
+    ['worker', '开发'],
+  ];
+  const isPreset = presets.some(([k]) => k === selRole);
+  openModal(`
+    <h3>更改成员身份</h3>
+    <div style="font-size:var(--fs-xs);color:var(--muted);line-height:1.6">
+      为 <strong style="color:var(--text)" translate="no">${esc(agentId)}</strong> 指定在本房间的协作身份。更改后会立即生效，后续按 <strong style="color:var(--text)">@角色</strong> 点名或派发任务都会按新身份路由。
+    </div>
+    <div class="field">
+      <label>快捷选择身份</label>
+      <div class="role-pills" id="m-agent-role-pills">
+        ${presets.map(([val, lbl]) => `<button type="button" class="role-chip ${val === selRole ? 'active' : ''}" data-arole="${val}">${lbl}</button>`).join('')}
+      </div>
+    </div>
+    <div class="field">
+      <label for="m-custom-role">或输入自定义身份（选填，例如：架构师 / 产品 / 法务）</label>
+      <input id="m-custom-role" autocomplete="off" value="${isPreset ? '' : esc(selRole)}" placeholder="留空则使用上方选中的身份…">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+      <button type="button" class="btn" data-close>取消</button>
+      <button type="button" class="btn primary" id="m-role-save">保存身份</button>
+    </div>
+  `, box => {
+    const customInp = $('#m-custom-role', box);
+    box.querySelectorAll('[data-arole]').forEach(b => {
+      b.addEventListener('click', () => {
+        selRole = b.dataset.arole;
+        customInp.value = '';
+        box.querySelectorAll('[data-arole]').forEach(x => x.classList.toggle('active', x === b));
+      });
+    });
+    customInp.addEventListener('input', () => {
+      if (customInp.value.trim()) {
+        box.querySelectorAll('[data-arole]').forEach(x => x.classList.remove('active'));
+      }
+    });
+    const save = async () => {
+      const nextRole = customInp.value.trim() || selRole;
+      if (!nextRole) return toast('请选择或输入身份', 'err');
+      try {
+        await apiPost('/api/agent/role', { room: CURRENT_ROOM, agentId, role: nextRole });
+        closeModal();
+        await refreshAll();
+        toast(`已将 ${agentId} 的身份改为「${roleName(nextRole)}」`, 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    $('#m-role-save', box).addEventListener('click', save);
+    customInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) save();
+    });
+  });
+}
+
 function confirmKickAgentDialog(agent) {
   const hostLbl = agent.host ? hostName(agent.host) : '';
   openModal(`
@@ -1811,7 +1877,7 @@ function renderAgents() {
       <div class="ag-body">
         <div class="ag-top">
           <span class="ag-name" translate="no">${esc(a.id)}</span>
-          <span class="badge purple">${esc(roleName(a.role))}</span>
+          <button type="button" class="badge purple role-edit-btn" data-edit-role="${esc(a.id)}" data-cur-role="${esc(a.role || 'worker')}" title="点击更改 ${esc(a.id)} 的协作身份">${esc(roleName(a.role))}</button>
         </div>
         <div class="ag-sub">
           <span>${esc(statusLbl)}</span>
@@ -1842,12 +1908,19 @@ function renderAgents() {
 
   el.querySelectorAll('[data-agent]').forEach(row => {
     const activate = (e) => {
-      if (e.target.closest('[data-remove-agent]')) return;
+      if (e.target.closest('[data-remove-agent]') || e.target.closest('[data-edit-role]')) return;
       selectChatTarget(row.dataset.agent, true);
       renderAgents();
     };
     row.addEventListener('click', activate);
     bindRowKeyActivation(row, activate);
+  });
+
+  el.querySelectorAll('[data-edit-role]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openChangeRoleModal(btn.dataset.editRole, btn.dataset.curRole || 'worker');
+    });
   });
 
   el.querySelectorAll('[data-remove-agent]').forEach(btn => {

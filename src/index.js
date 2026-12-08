@@ -44,6 +44,7 @@ export {
   setFloorMode,
   removeRoomAgent,
   inviteRoomAgent,
+  setRoomAgentRole,
   findKickRecord,
   manageClaim,
   postMessage,

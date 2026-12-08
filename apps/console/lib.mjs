@@ -25,6 +25,7 @@ import {
   setFloorMode,
   removeRoomAgent,
   inviteRoomAgent,
+  setRoomAgentRole,
   manageClaim,
   postMessage,
   generateSetupGuide,
@@ -801,6 +802,16 @@ export function handleConsoleAction(action, body = {}, {
       from: humanId,
       targetAgentId: body.agentId,
       targetHost: body.host,
+    });
+    return { ok: true, ...out };
+  }
+
+  if (action === 'agent-role') {
+    const out = setRoomAgentRole({
+      ...baseTarget,
+      from: humanId,
+      targetAgentId: body.agentId,
+      role: body.role,
     });
     return { ok: true, ...out };
   }

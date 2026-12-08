@@ -69,9 +69,25 @@ function appendEventLine(eventsFile, event) {
   }
 }
 
+const ROLE_CN_TO_KEY = {
+  主控: 'lead',
+  架构主控: 'lead',
+  后端: 'backend',
+  前端: 'frontend',
+  审查: 'reviewer',
+  代码审查: 'reviewer',
+  测试: 'tester',
+  测试验证: 'tester',
+  开发: 'worker',
+  通用开发: 'worker',
+};
+
 export function normalizeRole(role) {
   if (!role || typeof role !== 'string') return 'worker';
-  const clean = role.trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const trimmed = role.trim().replace(/^@+/, '');
+  if (!trimmed) return 'worker';
+  if (ROLE_CN_TO_KEY[trimmed]) return ROLE_CN_TO_KEY[trimmed];
+  const clean = trimmed.toLowerCase().replace(/[^\u4e00-\u9fa5a-z0-9_-]/g, '').slice(0, 24);
   return clean || 'worker';
 }
 
@@ -163,7 +179,7 @@ export function applyEventToState(state, ev) {
   }
 
   const isHumanEvent = ev.from === 'human' || String(ev.from || '').includes('human');
-  if (isHumanEvent && ev.type !== 'room.quiet' && ev.type !== 'floor.set' && ev.type !== 'agent.remove') {
+  if (isHumanEvent && ev.type !== 'room.quiet' && ev.type !== 'floor.set' && ev.type !== 'agent.remove' && ev.type !== 'agent.role') {
     state.quietActive = false;
   }
   if (isHumanEvent || ev.type.startsWith('task.') || ev.type === 'room.quiet' || ev.type === 'room.archive') {
@@ -183,11 +199,15 @@ export function applyEventToState(state, ev) {
         }
       }
       const prev = state.agents[ev.from] || {};
+      const resolvedRole = prev.roleLockedByHuman
+        ? prev.role
+        : normalizeRole(d.role || prev.role || 'worker');
       state.agents[ev.from] = {
         id: ev.from,
         name: d.name || prev.name || ev.from,
         host: d.host || prev.host || 'mcp',
-        role: normalizeRole(d.role || prev.role || 'worker'),
+        role: resolvedRole,
+        roleLockedByHuman: Boolean(prev.roleLockedByHuman),
         capabilities: Array.isArray(d.capabilities) ? d.capabilities : (prev.capabilities || []),
         workspace: d.workspace || prev.workspace || state.workspace || null,
         status: d.status || 'working',
@@ -227,6 +247,13 @@ export function applyEventToState(state, ev) {
         for (const [k, rec] of Object.entries(state.kicked)) {
           if (rec && String(rec.host || '').toLowerCase() === iHost) delete state.kicked[k];
         }
+      }
+      break;
+    }
+    case 'agent.role': {
+      if (d.agentId && state.agents[d.agentId] && d.role) {
+        state.agents[d.agentId].role = normalizeRole(d.role);
+        state.agents[d.agentId].roleLockedByHuman = true;
       }
       break;
     }
@@ -688,6 +715,42 @@ export function setAgentPresence(options = {}) {
     }
     writeJsonAtomic(stateFile, state);
     return ag;
+  });
+}
+
+export function setRoomAgentRole(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const from = validateAgentId(options.from || 'human');
+  const targetAgentId = validateAgentId(options.targetAgentId || options.agentId);
+  const rawRole = String(options.role || '').trim();
+  if (!rawRole) throw new ValidationError('role is required');
+  const role = normalizeRole(rawRole);
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const ag = state.agents[targetAgentId];
+    if (!ag) {
+      throw new ValidationError(`agent "${targetAgentId}" not found in room "${resolved.roomId}"`);
+    }
+    const prevRole = ag.role;
+    const ev = commitEvent(resolved, state, {
+      type: 'agent.role',
+      from,
+      wakeTargets: [],
+      summary: `${from === 'human' ? '我' : from} 将 ${targetAgentId} 的身份改为「${role}」`,
+      data: {
+        agentId: targetAgentId,
+        role,
+        prevRole,
+      },
+    });
+    return {
+      event: ev,
+      agent: state.agents[targetAgentId],
+      room: formatRoomView(state, { agentId: from }),
+    };
   });
 }
 

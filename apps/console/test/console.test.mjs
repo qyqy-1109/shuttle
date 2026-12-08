@@ -363,6 +363,17 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     })).json();
     assert.equal(discCodex.ok, true);
     assert.equal(discCodex.hosts.find(h => h.id === 'codex').connected, false);
+
+    // 11. 更改在岗成员协作身份（POST /api/agent/role）且重连不覆盖人类指定身份
+    const roleRes = await (await fetch(`${srv.baseUrl}/api/agent/role`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'main', agentId: 'dsh-worker', role: '审查' }),
+    })).json();
+    assert.equal(roleRes.ok, true);
+    assert.equal(roleRes.agent.role, 'reviewer');
+    const rejoinLocked = joinRoom({ home, room: 'main', agentId: 'dsh-worker', host: 'dsh', role: 'worker' });
+    assert.equal(rejoinLocked.room.agents.find(a => a.id === 'dsh-worker').role, 'reviewer');
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });

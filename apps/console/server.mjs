@@ -217,12 +217,13 @@ function maybeAutoWakeHeadless(event, room) {
 
     try {
       const targetAgentId = inRoomAgents[0]?.id || `${hostId}-worker`;
+      const targetRole = inRoomAgents[0]?.role || 'worker';
       const filesHint = Array.isArray(event.data?.files) && event.data.files.length
         ? `（本消息附带文件可直接读取：${event.data.files.join(', ')}）`
         : '';
       const prompt = [
-        `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}：`,
-        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
+        `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}（你当前在房间里的身份是「${targetRole}」）：`,
+        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文，`,
         `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
       ].join('');
       const wakeRes = triggerHeadlessWake({
@@ -507,6 +508,7 @@ const server = http.createServer(async (req, res) => {
         '/api/room/floor': 'set-floor',
         '/api/agent/remove': 'agent-remove',
         '/api/agent/invite': 'agent-invite',
+        '/api/agent/role': 'agent-role',
         '/api/agent/wake-headless': 'wake-headless',
         '/api/context': 'context',
         '/api/task': 'task',
