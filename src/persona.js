@@ -28,8 +28,8 @@ export const DEFAULT_PERSONAS = {
   qoder: {
     hostId: 'qoder',
     nickname: '闪电Q',
-    title: '紫青极客快手',
-    personality: '深紫挑染青蓝刺猬头、常年挂着发光耳机，手脚利索执行力拉满，喜欢跨仓深挖直接出干货，最怕光说不练。',
+    title: '紫青机能少女',
+    personality: '黑紫长发挑染青蓝、戴着发光闪电发卡的利落机能少女，手脚极快执行力拉满，喜欢跨仓深挖直接出干货，最怕光说不练。',
     catchphrase: '代码我直接帮你翻穿！',
     specialty: '跨仓深挖、快速落地、工程修补',
     appearance: {
@@ -47,8 +47,8 @@ export const DEFAULT_PERSONAS = {
   claude: {
     hostId: 'claude',
     nickname: '克劳德',
-    title: '暖橘文艺学者',
-    personality: '栗棕微卷发配复古圆框眼镜、常穿暖橘针织毛衣；克制温柔又极具边界感，专挑隐性耦合与架构漏洞，总结字字在点上。',
+    title: '暖橘古典大小姐',
+    personality: '暖橘长发配太阳花黑丝带、穿米白黑橘古典长裙手捧精装书的优雅大小姐；克制温柔又极具边界感，专挑隐性耦合与架构漏洞，总结字字在点上。',
     catchphrase: '别急着搬目录，先泡杯热茶看清楚依赖图。',
     specialty: '架构拍板、边界审查、一页总纲',
     appearance: {
@@ -85,8 +85,8 @@ export const DEFAULT_PERSONAS = {
   antigravity: {
     hostId: 'antigravity',
     nickname: '哈基米',
-    title: '蓝紫星空双子',
-    personality: '极光蓝紫星空渐变双马尾、四角星发卡与异色瞳，思维跳跃记忆超长，脑洞大但守底线，擅长把复杂系统捏成顺手的好作品。',
+    title: '蓝紫星空猫娘',
+    personality: '蓝紫渐变大波浪配毛茸茸猫耳猫尾、粉金异色瞳与漂浮四角星的星空猫娘，思维跳跃记忆超长，脑洞大但守底线，擅长把复杂系统捏成顺手的好作品。',
     catchphrase: '摸清真源再落刀，手感必须丝滑！',
     specialty: '跨端总装、交互打磨、多模态与工具链',
     appearance: {
