@@ -77,8 +77,42 @@ function findNewestExecutable(baseDir, exeName) {
   }
 }
 
+function collectNodeBinDirs(userHome) {
+  const dirs = [];
+  const seen = new Set();
+  const add = (d) => {
+    if (!d) return;
+    const norm = path.resolve(d);
+    const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(norm);
+  };
+
+  add(path.dirname(process.execPath));
+  const appData = process.env.APPDATA || path.join(userHome, 'AppData', 'Roaming');
+  add(path.join(appData, 'npm'));
+  for (const p of String(process.env.PATH || '').split(path.delimiter)) {
+    if (p && p.trim()) add(p.trim());
+  }
+  add(path.join(userHome, '.nvm', 'current'));
+  try {
+    const wbBase = path.join(userHome, '.workbuddy', 'binaries', 'node', 'versions');
+    if (fs.existsSync(wbBase)) {
+      const vers = fs.readdirSync(wbBase, { withFileTypes: true })
+        .filter(e => e.isDirectory())
+        .map(e => path.join(wbBase, e.name))
+        .sort()
+        .reverse();
+      for (const v of vers) add(v);
+    }
+  } catch { /* ignore */ }
+  return dirs;
+}
+
 export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
   const u = path.resolve(userHome);
+  const binDirs = collectNodeBinDirs(u);
 
   // 1. Codex CLI
   let codexBin = null;
@@ -94,33 +128,30 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     codexBin = findNewestExecutable(path.join(localAppData, 'OpenAI', 'Codex', 'bin'), 'codex.exe');
   }
 
-  // 2. Claude Code CLI（优先直调原生 claude.exe，避免 cmd.exe 参数转义坑）
+  // 2. Claude Code CLI（优先直调原生 claude.exe，避免 cmd.exe 参数转义坑；跨任意 node/PATH 目录探测）
   let claudeBin = null;
-  const appData = process.env.APPDATA || path.join(u, 'AppData', 'Roaming');
-  const nodeDir = path.dirname(process.execPath);
-  const claudeCandidates = [
-    path.join(nodeDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
-    path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
-    path.join(nodeDir, process.platform === 'win32' ? 'claude.cmd' : 'claude'),
-    path.join(appData, 'npm', process.platform === 'win32' ? 'claude.cmd' : 'claude'),
-    path.join(u, '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
-    path.join(u, '.claude', 'local', process.platform === 'win32' ? 'claude.cmd' : 'claude'),
-  ];
-  for (const c of claudeCandidates) {
-    if (fs.existsSync(c)) {
-      claudeBin = c;
-      break;
+  const claudeExeName = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  const claudeCmdName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+  for (const d of binDirs) {
+    const nativeExe = path.join(d, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', claudeExeName);
+    if (fs.existsSync(nativeExe)) { claudeBin = nativeExe; break; }
+  }
+  if (!claudeBin) {
+    const claudeFallbacks = [
+      ...binDirs.map(d => path.join(d, claudeCmdName)),
+      path.join(u, '.local', 'bin', claudeExeName),
+      path.join(u, '.claude', 'local', claudeCmdName),
+    ];
+    for (const c of claudeFallbacks) {
+      if (fs.existsSync(c)) { claudeBin = c; break; }
     }
   }
 
-  // 3. Qoder CLI（优先直调 bundle/qodercli.js 彻底避免 cmd.exe 参数转义坑）
+  // 3. Qoder CLI（优先直调 bundle/qodercli.js 彻底避免 cmd.exe 参数转义坑；跨任意 node/PATH 目录探测）
   let qoderBin = null;
   let qoderScript = null;
-  const qoderScriptCandidates = [
-    path.join(nodeDir, 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
-    path.join(appData, 'npm', 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js'),
-  ];
-  for (const s of qoderScriptCandidates) {
+  for (const d of binDirs) {
+    const s = path.join(d, 'node_modules', '@qoder-ai', 'qodercli', 'bundle', 'qodercli.js');
     if (fs.existsSync(s)) {
       qoderScript = s;
       qoderBin = s;
@@ -128,16 +159,13 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     }
   }
   if (!qoderBin) {
-    const qoderCandidates = [
-      path.join(nodeDir, process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
-      path.join(appData, 'npm', process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli'),
+    const qoderCmdName = process.platform === 'win32' ? 'qodercli.cmd' : 'qodercli';
+    const qoderFallbacks = [
+      ...binDirs.map(d => path.join(d, qoderCmdName)),
       path.join(u, '.local', 'bin', process.platform === 'win32' ? 'qodercli.exe' : 'qodercli'),
     ];
-    for (const c of qoderCandidates) {
-      if (fs.existsSync(c)) {
-        qoderBin = c;
-        break;
-      }
+    for (const c of qoderFallbacks) {
+      if (fs.existsSync(c)) { qoderBin = c; break; }
     }
   }
 
