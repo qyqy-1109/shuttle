@@ -179,7 +179,7 @@ function getSpriteEntry(hostId, onReady = null) {
       }
       entry.listeners.clear();
     };
-    img.src = `/assets/sprite-${h}.jpg`;
+    img.src = `/assets/sprite-${h}.jpg?v=2`;
   }
   if (onReady) {
     if (entry.ready) onReady(entry.canvas);
