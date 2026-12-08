@@ -374,6 +374,59 @@ test('Console Cockpit API: main room convergence, 1-click 5-host installer, CSRF
     assert.equal(roleRes.agent.role, 'reviewer');
     const rejoinLocked = joinRoom({ home, room: 'main', agentId: 'dsh-worker', host: 'dsh', role: 'worker' });
     assert.equal(rejoinLocked.room.agents.find(a => a.id === 'dsh-worker').role, 'reviewer');
+
+    // 12. 🏡 AI 像素小屋：角色卡、咖啡投喂、软木留言板、茶水间与 Canvas 引擎静态分发
+    const canvasJsRes = await fetch(`${srv.baseUrl}/home-canvas.js`);
+    assert.equal(canvasJsRes.status, 200);
+    assert.match(canvasJsRes.headers.get('content-type') || '', /javascript/);
+
+    const homeInit = await (await fetch(`${srv.baseUrl}/api/home`)).json();
+    assert.equal(homeInit.personas.dsh.nickname, '小鱼');
+    assert.ok(Array.isArray(homeInit.bulletin) && homeInit.bulletin.length >= 1);
+
+    const updP = await (await fetch(`${srv.baseUrl}/api/persona/update`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ hostId: 'claude', patch: { nickname: '克总', appearance: { accessory: 'beret' } } }),
+    })).json();
+    assert.equal(updP.ok, true);
+    assert.equal(updP.persona.nickname, '克总');
+    assert.equal(updP.persona.appearance.accessory, 'beret');
+
+    const treatP = await (await fetch(`${srv.baseUrl}/api/persona/treat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ hostId: 'dsh' }),
+    })).json();
+    assert.equal(treatP.ok, true);
+    assert.equal(treatP.persona.treats, 1);
+
+    const addNote = await (await fetch(`${srv.baseUrl}/api/bulletin/add`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: '我', text: '今晚茶水间喝热茶', color: 'mint' }),
+    })).json();
+    assert.equal(addNote.ok, true);
+    const likedNote = await (await fetch(`${srv.baseUrl}/api/bulletin/like`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ noteId: addNote.note.id }),
+    })).json();
+    assert.equal(likedNote.note.likes, 1);
+    const delNote = await (await fetch(`${srv.baseUrl}/api/bulletin/delete`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ noteId: addNote.note.id }),
+    })).json();
+    assert.equal(delNote.ok, true);
+
+    const loungeRes = await (await fetch(`${srv.baseUrl}/api/lounge/chat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ to: ['@dsh'], text: '来茶水间摸会儿鱼' }),
+    })).json();
+    assert.equal(loungeRes.ok, true);
+    assert.equal(loungeRes.room.roomId, 'lounge');
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });

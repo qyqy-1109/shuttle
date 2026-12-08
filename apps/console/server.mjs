@@ -18,6 +18,8 @@ import {
   listActiveHeadlessHosts,
   readWorkerSessions,
   triggerHeadlessWake,
+  formatPersonaPrompt,
+  formatBulletinSnippet,
   ValidationError,
   ClaimConflictError,
   RoomAccessDeniedError,
@@ -27,6 +29,7 @@ import {
   verifyConsoleRequest,
   getConsoleOverview,
   getRoomDetail,
+  getHomeSnapshot,
   handleConsoleAction,
   handleAgentHubRpc,
 } from './lib.mjs';
@@ -230,15 +233,27 @@ function maybeAutoWakeHeadless(event, room) {
     try {
       const targetAgentId = inRoomAgents[0]?.id || `${hostId}-worker`;
       const targetRole = inRoomAgents[0]?.role || 'worker';
+      const isLounge = room.roomId === 'lounge';
+      const personaHint = formatPersonaPrompt(HOME, hostId, { mode: isLounge ? 'lounge' : 'work' });
+      const bulletinHint = isLounge ? formatBulletinSnippet(HOME, 4) : '';
       const filesHint = Array.isArray(event.data?.files) && event.data.files.length
         ? `（本消息附带文件可直接读取：${event.data.files.join(', ')}）`
         : '';
-      const prompt = [
-        `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}（你当前在房间里的身份是「${targetRole}」）：`,
-        `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文；`,
-        `若人类要求分工、拆任务、并行推进（或你担任主控 lead），务必同步调用 shuttle_task(action="create") 把子任务落到右侧任务账本并用 shuttle_context 记录分工约定（注意避免和队友重复建同一张单）；若你认领或完成了账本里的任务，同步用 shuttle_task 更新状态。`,
-        `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
-      ].join('');
+      const prompt = isLounge
+        ? [
+          personaHint,
+          bulletinHint,
+          `你在 Shuttle 小屋「☕ 茶水间」（room="lounge"）收到来自 ${event.from} 的消息：`,
+          `请先调用 shuttle_join（room="lounge"，host="${hostId}"，agentId="${targetAgentId}"）和 shuttle_sync（room="lounge"），`,
+          `然后用符合你角色卡性格的自然口吻（简短 2～5 句话，轻松好玩）调用 shuttle_send（room="lounge"，kind="info"，to=["human"]）回一句话；有兴趣也可以顺手调用 shuttle_note(action="add") 往墙上软木留言板贴一张简短便利贴。发完直接结束退出，不要调用 shuttle_wait！`,
+        ].filter(Boolean).join('\n')
+        : [
+          personaHint,
+          `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}（你当前在房间里的身份是「${targetRole}」）：`,
+          `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文；`,
+          `若人类要求分工、拆任务、并行推进（或你担任主控 lead），务必同步调用 shuttle_task(action="create") 把子任务落到右侧任务账本并用 shuttle_context 记录分工约定（注意避免和队友重复建同一张单）；若你认领或完成了账本里的任务，同步用 shuttle_task 更新状态。`,
+          `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
+        ].filter(Boolean).join('');
       const wakeRes = triggerHeadlessWake({
         hostId,
         agentId: targetAgentId,
@@ -335,6 +350,23 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(fs.readFileSync(path.join(here, 'public', 'index.html')));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/home-canvas.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(fs.readFileSync(path.join(here, 'public', 'home-canvas.js')));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/home') {
+      const liveWaitByRoom = snapshotLiveWaitByRoom();
+      json(res, 200, getHomeSnapshot({
+        home: HOME,
+        userHome: USER_HOME,
+        mcpScriptPath,
+        liveWaitByRoom,
+      }));
       return;
     }
 
@@ -534,6 +566,12 @@ const server = http.createServer(async (req, res) => {
         '/api/message': 'message',
         '/api/host/connect': 'connect-host',
         '/api/host/disconnect': 'disconnect-host',
+        '/api/persona/update': 'persona-update',
+        '/api/persona/treat': 'persona-treat',
+        '/api/bulletin/add': 'bulletin-add',
+        '/api/bulletin/like': 'bulletin-like',
+        '/api/bulletin/delete': 'bulletin-delete',
+        '/api/lounge/chat': 'lounge-chat',
       };
       if (url.pathname === '/api/server/stop') {
         json(res, 200, { ok: true, stopping: true });
@@ -562,7 +600,7 @@ const server = http.createServer(async (req, res) => {
         mcpScriptPath,
         humanId: HUMAN,
       });
-      if (action === 'message' && out?.event && out?.room) {
+      if ((action === 'message' || action === 'lounge-chat') && out?.event && out?.room) {
         maybeAutoWakeHeadless(out.event, out.room);
       }
       scheduleBroadcast(out.room?.roomId || body.room || '*');

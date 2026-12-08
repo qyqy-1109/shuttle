@@ -16,6 +16,9 @@ import {
   waitForWake,
   callHubRpc,
   callHubWait,
+  getPersona,
+  readBulletin,
+  addBulletinNote,
   ClaimConflictError,
   RoomAccessDeniedError,
   ValidationError,
@@ -283,6 +286,32 @@ export const MCP_TOOLS = [
         },
         room: { type: 'string', description: 'Optional room ID override.' },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'shuttle_note',
+    description:
+      'Read or post a short sticky note on the Shuttle AI Cottage corkboard (墙上软木留言板). Use action="add" to leave a brief reflection, tip for the next teammate, or lounge thought; use action="list" to read recent notes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'add'],
+          description: 'list = read recent corkboard notes; add = post a new sticky note.',
+        },
+        text: {
+          type: 'string',
+          description: 'Sticky note content (required for add, max 280 chars).',
+        },
+        color: {
+          type: 'string',
+          enum: ['yellow', 'mint', 'peach', 'sky', 'lavender'],
+          description: 'Optional sticky note color.',
+        },
+      },
+      required: ['action'],
       additionalProperties: false,
     },
   },
@@ -622,6 +651,23 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           }
         }
         return out;
+      }
+      case 'shuttle_note': {
+        const act = String(args.action || 'list').trim().toLowerCase();
+        if (act === 'list') {
+          return { notes: readBulletin(session.home) };
+        }
+        if (act === 'add') {
+          const persona = getPersona(session.home, session.host);
+          const author = persona?.nickname || session.agentId || session.host || 'AI';
+          return addBulletinNote(session.home, {
+            author,
+            authorHost: session.host || 'mcp',
+            text: args.text,
+            color: args.color,
+          });
+        }
+        throw new ValidationError(`Unsupported shuttle_note action: ${args.action}`);
       }
       default:
         throw new ValidationError(`Unknown tool: ${name}`);

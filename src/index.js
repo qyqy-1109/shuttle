@@ -76,3 +76,20 @@ export {
   killHeadlessForHost,
   triggerHeadlessWake,
 } from './headless-runner.js';
+export {
+  PERSONA_HOST_IDS,
+  DEFAULT_PERSONAS,
+  readPersonas,
+  getPersona,
+  updatePersona,
+  givePersonaTreat,
+  formatPersonaPrompt,
+} from './persona.js';
+export {
+  BULLETIN_COLORS,
+  readBulletin,
+  addBulletinNote,
+  likeBulletinNote,
+  deleteBulletinNote,
+  formatBulletinSnippet,
+} from './bulletin.js';

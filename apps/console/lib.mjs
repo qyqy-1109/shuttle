@@ -36,6 +36,13 @@ import {
   listActiveHeadlessInfo,
   killHeadlessForHost,
   triggerHeadlessWake,
+  readPersonas,
+  updatePersona,
+  givePersonaTreat,
+  readBulletin,
+  addBulletinNote,
+  likeBulletinNote,
+  deleteBulletinNote,
   ValidationError,
 } from '../../src/index.js';
 
@@ -600,6 +607,86 @@ export function handleAgentHubRpc(body = {}, { home = defaultShuttleHome(), live
   }
 }
 
+export function getHomeSnapshot({
+  home = defaultShuttleHome(),
+  userHome = os.homedir(),
+  mcpScriptPath = DEFAULT_MCP_SCRIPT,
+  liveWaitByRoom = null,
+} = {}) {
+  const personas = readPersonas(home);
+  const bulletin = readBulletin(home);
+  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath });
+  const rooms = listRoomSummaries(home, { liveWaitByRoom });
+  const activeHeadlessInfo = listActiveHeadlessInfo(null);
+
+  // 确保内置茶水间（lounge）可读
+  let loungeDetail = null;
+  const loungeSnap = readRoomSnapshot({
+    home,
+    room: 'lounge',
+    liveWaitAgentIds: liveWaitByRoom instanceof Map ? (liveWaitByRoom.get('lounge') || null) : null,
+  });
+  if (loungeSnap) {
+    loungeDetail = {
+      room: loungeSnap,
+      events: readRoomEvents({ home, room: 'lounge' }, { limit: 60 }),
+    };
+  }
+
+  // 聚合每位 AI 在各房间里的实时状态（工作房优先于茶水间）
+  const hostLive = {};
+  for (const h of hosts) {
+    const running = activeHeadlessInfo.find(x => String(x.hostId || '').toLowerCase() === h.id) || null;
+    let liveRoom = null;
+    let liveAgent = null;
+    for (const r of rooms) {
+      const snap = readRoomSnapshot({
+        home,
+        room: r.roomId,
+        liveWaitAgentIds: liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(r.roomId) || null) : null,
+      });
+      const ag = (snap?.agents || []).find(a => String(a.host || '').toLowerCase() === h.id);
+      if (ag) {
+        if (!liveAgent || ag.effectiveStatus === 'working' || (liveAgent.effectiveStatus === 'offline' && ag.effectiveStatus !== 'offline')) {
+          liveAgent = ag;
+          liveRoom = { roomId: r.roomId, projectName: r.projectName || r.roomId };
+        }
+      }
+    }
+    const isLoungeBusy = Boolean(running && running.roomId === 'lounge');
+    const isWorking = Boolean((running && running.roomId !== 'lounge') || (liveAgent && liveAgent.effectiveStatus === 'working' && liveRoom?.roomId !== 'lounge'));
+    const state = isLoungeBusy
+      ? 'lounge'
+      : (isWorking ? 'working' : (liveAgent && liveAgent.effectiveStatus !== 'offline' ? 'online' : (h.headlessAvailable ? 'standby' : 'resting')));
+
+    hostLive[h.id] = {
+      hostId: h.id,
+      name: h.name,
+      connected: h.connected,
+      installed: h.installed,
+      headlessAvailable: h.headlessAvailable,
+      state,
+      activity: running?.activity || (state === 'working' ? '正在工位处理任务' : (state === 'lounge' ? '正在茶水间聊天' : '')),
+      roomId: running?.roomId || liveRoom?.roomId || null,
+      roomName: liveRoom?.projectName || null,
+      agentId: running?.agentId || liveAgent?.id || null,
+      role: liveAgent?.role || 'worker',
+    };
+  }
+
+  // 最近一个非茶水间工作房的简要摘要（用于「下班复盘夜话」）
+  const recentWorkRoom = rooms.find(r => r.roomId !== 'lounge' && (r.lastSeq > 0 || r.goal)) || rooms.find(r => r.roomId !== 'lounge') || null;
+
+  return {
+    personas,
+    bulletin,
+    hosts,
+    hostLive,
+    lounge: loungeDetail,
+    recentWorkRoom,
+  };
+}
+
 export function handleConsoleAction(action, body = {}, {
   home = defaultShuttleHome(),
   userHome = os.homedir(),
@@ -869,6 +956,59 @@ export function handleConsoleAction(action, body = {}, {
       ...res,
       hosts: detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }),
     };
+  }
+
+  if (action === 'persona-update') {
+    const persona = updatePersona(home, body.hostId, body.patch || body);
+    return { ok: true, persona, personas: readPersonas(home) };
+  }
+
+  if (action === 'persona-treat') {
+    const persona = givePersonaTreat(home, body.hostId);
+    return { ok: true, persona, personas: readPersonas(home) };
+  }
+
+  if (action === 'bulletin-add') {
+    const res = addBulletinNote(home, {
+      author: body.author || '我',
+      authorHost: body.authorHost || 'human',
+      text: body.text,
+      color: body.color,
+    });
+    return { ok: true, ...res };
+  }
+
+  if (action === 'bulletin-like') {
+    const res = likeBulletinNote(home, body.noteId);
+    return { ok: true, ...res };
+  }
+
+  if (action === 'bulletin-delete') {
+    const res = deleteBulletinNote(home, body.noteId);
+    return { ok: true, ...res };
+  }
+
+  if (action === 'lounge-chat') {
+    const loungeTarget = { home, room: 'lounge' };
+    let snap = readRoomSnapshot(loungeTarget);
+    if (!snap) {
+      updateContext({
+        ...loungeTarget,
+        from: humanId,
+        projectName: '☕ 茶水间',
+        goal: '下班摸鱼、轻松闲聊、复盘吐槽的小屋公共客厅（每轮最多接话 4 句自动休息）',
+      });
+      setFloorMode({ ...loungeTarget, from: humanId, floorMode: 'open' });
+    }
+    const rawTargets = Array.isArray(body.to) && body.to.length ? body.to : ['*'];
+    const out = postMessage({
+      ...loungeTarget,
+      from: humanId,
+      to: rawTargets,
+      kind: 'handoff',
+      text: body.text,
+    });
+    return { ok: true, ...out };
   }
 
   throw new ValidationError(`Unknown console action: ${action}`);

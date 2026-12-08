@@ -119,7 +119,7 @@ test('DSH shuttle-hub + Qoder MCP collaborate: workspace auto-bind, in-turn wait
   const qoder = createQoderMcpProcess({ home, workspace: ws });
 
   try {
-    assert.equal(dsh.registeredTools.size, 7);
+    assert.equal(dsh.registeredTools.size, 8);
 
     // 验证 Qoder 协议版本协商与 resources/list 零报错探测
     const initRes = await qoder.rpc('initialize', {

@@ -23,6 +23,10 @@ import {
   resolveRoomTarget,
   joinRoom,
   setAgentPresence,
+  formatPersonaPrompt,
+  getPersona,
+  readBulletin,
+  addBulletinNote,
   syncRoom,
   updateContext,
   mutateTask,
@@ -187,13 +191,15 @@ export function apply(ctx, config = {}) {
         return `• [#${ev.seq}] ${txt}`;
       }).join('\n');
 
+      const personaHint = formatPersonaPrompt(shuttleHome, 'dsh', { mode: entry.roomId === 'lounge' ? 'lounge' : 'work' });
       const promptText = [
+        personaHint,
         `[Shuttle 协同唤醒] 房间 "${entry.roomId}" 有 ${matched.length} 条发给你的新动态：`,
         summaries,
         fromHuman
           ? '⚠️ 这是人类从浏览器总控台发来的消息！请先调用 `shuttle_sync` 对齐最新状态；若人类要求分工、拆任务或并行推进，请同步调用 `shuttle_task(action="create")` 把子任务落到右侧任务账本并用 `shuttle_context` 记下分工约定（认领/交付时同步更新任务状态）；处理后**务必调用 `shuttle_send`** 把你的回答发回房间，让人类在总控台群聊界面直接看到！'
           : '请立即调用 `shuttle_sync` 查看最新共享上下文与任务详情，处理完成后通过 `shuttle_task` 或 `shuttle_send` 反馈给队友。',
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
       try {
         liveAgent.followup({
@@ -462,6 +468,23 @@ export function apply(ctx, config = {}) {
             });
           }
         }
+      }
+
+      case 'shuttle_note': {
+        const act = String(args.action || 'list').trim().toLowerCase();
+        if (act === 'list') {
+          return { notes: readBulletin(shuttleHome) };
+        }
+        if (act === 'add') {
+          const persona = getPersona(shuttleHome, 'dsh');
+          return addBulletinNote(shuttleHome, {
+            author: persona?.nickname || agentId || '小鱼',
+            authorHost: 'dsh',
+            text: args.text,
+            color: args.color,
+          });
+        }
+        throw new Error(`Unsupported shuttle_note action: ${args.action}`);
       }
 
       default:

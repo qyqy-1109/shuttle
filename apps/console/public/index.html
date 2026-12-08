@@ -944,6 +944,131 @@
   #toast.vis { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
   #toast.err { border-color: rgba(180,35,24,.4); color: var(--red); }
   #toast.ok { border-color: rgba(22,101,52,.35); color: var(--green); }
+
+  /* ── 🏡 AI 像素小屋（独自在家 × 星露谷暖木风格） ── */
+  .mode-switch {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 3px;
+    margin: 0 4px 8px; padding: 3px; border-radius: 10px;
+    background: var(--panel2); border: 1px solid var(--border);
+  }
+  .mode-tab {
+    padding: 5px 6px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    color: var(--muted); display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  }
+  .mode-tab.active {
+    background: var(--pad-bg); color: var(--text); box-shadow: var(--shadow-card);
+  }
+
+  #home-overlay {
+    display: none; position: fixed; inset: 0; z-index: 35;
+    background: var(--bg); padding: 10px; gap: 10px;
+  }
+  #home-overlay.open { display: flex; }
+
+  .home-main {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px;
+    background: var(--panel); border-radius: var(--r-sheet); box-shadow: var(--shadow-sheet);
+    padding: 12px 16px; overflow: hidden;
+  }
+  .home-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }
+  .home-title {
+    font: 700 17px/1.2 var(--serif); color: var(--text); margin: 0;
+  }
+  .home-canvas-wrap {
+    flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    background: #3d2817; border-radius: 16px; padding: 8px;
+    border: 3px solid #6e472b;
+    box-shadow: inset 0 0 0 2px #a67346, 0 8px 24px -8px rgba(42, 26, 14, 0.35);
+    overflow: hidden;
+  }
+  #home-canvas {
+    width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+    object-fit: contain; image-rendering: pixelated; image-rendering: crisp-edges;
+    border-radius: 8px; display: block;
+  }
+  .home-dock {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+  }
+  .persona-mini {
+    display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 12px;
+    background: var(--pad-bg); border: 1px solid var(--border); box-shadow: var(--shadow-card);
+    text-align: left; min-width: 0; cursor: pointer;
+    transition: transform 130ms var(--ease-out), border-color 130ms var(--ease-out);
+  }
+  .persona-mini:hover { transform: translateY(-1px); border-color: var(--terra-border); }
+  .persona-mini canvas {
+    width: 34px; height: 34px; border-radius: 8px; flex: none;
+    image-rendering: pixelated; border: 1px solid var(--border);
+  }
+  .persona-mini-info { flex: 1; min-width: 0; }
+  .persona-mini-nm { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .persona-mini-sub { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .home-side {
+    width: 370px; flex: none; display: flex; flex-direction: column;
+    background: var(--panel); border-radius: var(--r-sheet); box-shadow: var(--shadow-sheet);
+    overflow: hidden;
+  }
+  @media (max-width: 1040px) {
+    #home-overlay.open { flex-direction: column; overflow-y: auto; }
+    .home-side { width: 100%; min-height: 360px; }
+    .home-dock { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  }
+  .home-side-tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 10px 12px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .home-side-pane {
+    flex: 1; min-height: 0; display: none; flex-direction: column; padding: 10px 12px 12px; gap: 8px;
+  }
+  .home-side-pane.active { display: flex; }
+
+  .lounge-feed {
+    flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px;
+  }
+  .lounge-msg {
+    padding: 8px 11px; border-radius: 12px; background: var(--pad-bg); border: 1px solid var(--border);
+    font-size: 12.5px; line-height: 1.55; color: var(--text);
+  }
+  .lounge-msg.me { background: var(--me-bg); border-color: var(--me-border); }
+  .lounge-msg-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); margin-bottom: 3px; }
+  .lounge-msg-head strong { color: var(--text); font-size: 12px; }
+
+  .cork-grid {
+    flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+    padding: 10px; border-radius: 12px;
+    background: #c99d6b; border: 2px solid #7a4f2b;
+    box-shadow: inset 0 2px 8px rgba(58, 34, 14, 0.22);
+  }
+  .sticky-note {
+    padding: 9px 11px; border-radius: 6px; position: relative;
+    color: #2b1d12; font-size: 12.5px; line-height: 1.5;
+    box-shadow: 0 2px 5px rgba(42, 24, 10, 0.2);
+  }
+  .sticky-note.c-yellow { background: #fbf0a8; }
+  .sticky-note.c-mint { background: #c5f0d2; }
+  .sticky-note.c-peach { background: #fbd1be; }
+  .sticky-note.c-sky { background: #c6e6fa; }
+  .sticky-note.c-lavender { background: #e3d3fb; }
+  .sticky-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #5e442f; margin-bottom: 4px; }
+  .sticky-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 11px; color: #6b4e37; }
+  .color-dots { display: inline-flex; gap: 5px; align-items: center; }
+  .color-dot {
+    width: 16px; height: 16px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
+  }
+  .color-dot.active { border-color: #3b2618; transform: scale(1.1); }
+
+  .persona-modal-top {
+    display: flex; gap: 14px; align-items: center;
+    padding: 10px 12px; border-radius: 14px; background: var(--pad-bg); border: 1px solid var(--border);
+  }
+  .persona-portrait-lg {
+    width: 78px; height: 78px; border-radius: 12px; flex: none;
+    image-rendering: pixelated; border: 2px solid #7a4f2b;
+  }
 </style>
 </head>
 <body>
@@ -956,6 +1081,11 @@
       </div>
       <span class="brand-name" translate="no">Shuttle</span>
       <button type="button" class="btn icon-only ghost" id="btn-theme" aria-label="切换暖纸日间或深咖夜间外观" title="切换暖纸日间 / 深咖夜间外观"></button>
+    </div>
+
+    <div class="mode-switch" role="tablist" aria-label="切换工作台或 AI 像素小屋">
+      <button type="button" class="mode-tab active" data-app-view="work">💼 工作台</button>
+      <button type="button" class="mode-tab" data-app-view="home">🏡 AI 小屋</button>
     </div>
 
     <button type="button" class="rail-search" id="btn-cmdk" title="打开全局快捷指令 (Ctrl+K)">
@@ -1145,6 +1275,67 @@
 </div>
 <div id="drawer-backdrop"></div>
 
+<!-- 🏡 AI 像素小屋视图（独自在家 × 星露谷暖木风） -->
+<div id="home-overlay" aria-label="AI 像素小屋">
+  <section class="home-main">
+    <div class="home-head">
+      <button type="button" class="btn xs" id="btn-back-work">← 回到工作台</button>
+      <h2 class="home-title">🏡 Shuttle 像素小屋</h2>
+      <div class="seg-tabs" id="home-time-tabs" style="margin-left:auto" title="切换小屋窗外昼夜光影">
+        <button type="button" class="seg-tab active" data-home-time="auto">自动</button>
+        <button type="button" class="seg-tab" data-home-time="morning">晨光</button>
+        <button type="button" class="seg-tab" data-home-time="afternoon">午后</button>
+        <button type="button" class="seg-tab" data-home-time="sunset">黄昏</button>
+        <button type="button" class="seg-tab" data-home-time="night">深夜</button>
+      </div>
+    </div>
+    <div class="home-canvas-wrap">
+      <canvas id="home-canvas" aria-label="AI 像素小屋实时场景"></canvas>
+    </div>
+    <div class="home-dock" id="home-persona-dock"></div>
+  </section>
+
+  <aside class="home-side">
+    <div class="home-side-tabs">
+      <button type="button" class="btn xs soft" id="btn-tab-lounge">☕ 茶水间</button>
+      <button type="button" class="btn xs" id="btn-tab-bulletin">📌 软木留言板 (<span id="cnt-bulletin">0</span>)</button>
+    </div>
+
+    <div class="home-side-pane active" id="pane-lounge">
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn xs soft" id="btn-lounge-debrief">🌙 下班复盘夜话</button>
+        <button type="button" class="btn xs" id="btn-lounge-random">🎲 随机抛个话题</button>
+      </div>
+      <div id="lounge-targets" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+      <div class="lounge-feed" id="lounge-feed"></div>
+      <div style="display:flex;gap:6px;align-items:flex-end;border-top:1px solid var(--border);padding-top:8px">
+        <textarea id="lounge-input" rows="2" placeholder="在茶水间随便聊两句（Enter 发送）…" style="flex:1;background:var(--pad-bg);border:1px solid var(--border2);border-radius:10px;padding:7px 9px;font-size:12.5px;resize:none"></textarea>
+        <button type="button" class="btn primary xs" id="btn-lounge-send" style="height:34px;padding:0 12px">发送</button>
+      </div>
+    </div>
+
+    <div class="home-side-pane" id="pane-bulletin">
+      <div class="cork-grid" id="bulletin-list"></div>
+      <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border);padding-top:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font-size:11.5px;color:var(--muted)">贴一张便利贴上墙：</span>
+          <div class="color-dots" id="note-color-dots">
+            <button type="button" class="color-dot active" data-ncolor="yellow" style="background:#fbf0a8" title="暖黄"></button>
+            <button type="button" class="color-dot" data-ncolor="mint" style="background:#c5f0d2" title="薄荷"></button>
+            <button type="button" class="color-dot" data-ncolor="peach" style="background:#fbd1be" title="蜜桃"></button>
+            <button type="button" class="color-dot" data-ncolor="sky" style="background:#c6e6fa" title="天蓝"></button>
+            <button type="button" class="color-dot" data-ncolor="lavender" style="background:#e3d3fb" title="淡紫"></button>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <input id="bulletin-input" autocomplete="off" placeholder="写句感想、备忘或给小屋伙伴的字条…" style="flex:1;background:var(--pad-bg);border:1px solid var(--border2);border-radius:9px;padding:6px 9px;font-size:12.5px">
+          <button type="button" class="btn primary xs" id="btn-bulletin-add">贴上墙</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
 <div class="modal-mask" id="modal-mask">
   <div id="modal-container" style="width:100%;display:flex;justify-content:center"></div>
 </div>
@@ -1152,6 +1343,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script type="module">
+import { createPixelHomeController, drawPersonaPortrait } from '/home-canvas.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const _htmlCache = new WeakMap();
@@ -3678,6 +3870,7 @@ function openCommandPalette() {
     { label: '管理本机 AI 软件接入 / 断开', sub: '接入', run: openHostsModal },
     { label: '新建独立协同房间', sub: '房间', run: openNewRoomModal },
     { label: '归档清理已结单任务', sub: '整理', run: async () => { await apiPost('/api/room/archive', { room: CURRENT_ROOM, onlyDone: true }); await refreshAll(); toast('已清理已结单任务', 'ok'); } },
+    { label: '进入 / 退出 🏡 AI 像素小屋（角色卡 · 茶水间 · 留言板）', sub: '小屋', run: () => setAppView(APP_VIEW === 'home' ? 'work' : 'home') },
     { label: '关闭 Shuttle 后台服务', sub: '服务', run: confirmStopServer },
     ...(OVERVIEW?.rooms || []).map(r => ({
       label: `切换至房间：${r.roomId === 'main' ? '主协同室' : (r.projectName || r.roomId)}`,
@@ -3738,6 +3931,342 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ── 🏡 AI 像素小屋、5 大角色卡、茶水间与软木留言板 ────────────────────
+let APP_VIEW = 'work'; // 'work' | 'home'
+let HOME_DATA = null;
+let HOME_SIDE_TAB = 'lounge'; // 'lounge' | 'bulletin'
+let LOUNGE_TARGET = '*';
+let NOTE_COLOR = 'yellow';
+let homeCanvasCtrl = null;
+
+const RANDOM_LOUNGE_TOPICS = [
+  '大家今天摸鱼吗？每人用一句话吐槽一下最近写代码最想翻白眼的瞬间！',
+  '如果咱们 5 个 AI 一起开一家小店，每人负责什么岗位？用自己角色卡的口吻聊聊～',
+  '茶水间点单时间：今天谁干活最稳，互相提名一个今日 MVP 并说说理由！',
+  '轻松脑洞：你们觉得最容易踩坑的编程习惯是什么？每人说一条贴到留言板上。',
+];
+
+function setHomeSideTab(tab) {
+  HOME_SIDE_TAB = tab === 'bulletin' ? 'bulletin' : 'lounge';
+  $('#pane-lounge').classList.toggle('active', HOME_SIDE_TAB === 'lounge');
+  $('#pane-bulletin').classList.toggle('active', HOME_SIDE_TAB === 'bulletin');
+  $('#btn-tab-lounge').className = `btn xs ${HOME_SIDE_TAB === 'lounge' ? 'soft' : ''}`.trim();
+  $('#btn-tab-bulletin').className = `btn xs ${HOME_SIDE_TAB === 'bulletin' ? 'soft' : ''}`.trim();
+}
+
+async function setAppView(next) {
+  APP_VIEW = next === 'home' ? 'home' : 'work';
+  $$('[data-app-view]').forEach(b => b.classList.toggle('active', b.dataset.appView === APP_VIEW));
+  const overlay = $('#home-overlay');
+  overlay.classList.toggle('open', APP_VIEW === 'home');
+  if (APP_VIEW === 'home') {
+    if (!homeCanvasCtrl) {
+      homeCanvasCtrl = createPixelHomeController($('#home-canvas'), {
+        onSelectPersona: (hostId) => openPersonaModal(hostId),
+        onSelectZone: (zone) => {
+          setHomeSideTab(zone === 'bulletin' ? 'bulletin' : 'lounge');
+          if (zone === 'lounge') $('#lounge-input')?.focus();
+          else $('#bulletin-input')?.focus();
+        },
+      });
+    }
+    homeCanvasCtrl.start();
+    await refreshHome();
+  } else {
+    homeCanvasCtrl?.stop();
+  }
+}
+
+$$('[data-app-view]').forEach(btn => {
+  btn.addEventListener('click', () => setAppView(btn.dataset.appView));
+});
+$('#btn-back-work').addEventListener('click', () => setAppView('work'));
+$('#btn-tab-lounge').addEventListener('click', () => setHomeSideTab('lounge'));
+$('#btn-tab-bulletin').addEventListener('click', () => setHomeSideTab('bulletin'));
+
+$$('[data-home-time]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    $$('[data-home-time]').forEach(x => x.classList.toggle('active', x === btn));
+    homeCanvasCtrl?.setTimePhase(btn.dataset.homeTime);
+  });
+});
+
+function renderHomeView() {
+  if (!HOME_DATA) return;
+  homeCanvasCtrl?.setData(HOME_DATA);
+  const personas = HOME_DATA.personas || {};
+  const hostLive = HOME_DATA.hostLive || {};
+  const order = ['dsh', 'qoder', 'claude', 'codex', 'antigravity'];
+
+  const stateLabel = (st) => ({
+    working: '💻 工位干活',
+    lounge: '☕ 茶水间',
+    online: '🟢 客厅在线',
+    standby: '⚡ 随叫随醒',
+    resting: '💤 沙发打盹',
+  }[st] || '💤 休息中');
+
+  // 1. 底部 5 位 AI 迷你像素角色卡 Dock
+  const dock = $('#home-persona-dock');
+  const dockHtml = order.map(id => {
+    const p = personas[id];
+    const lv = hostLive[id] || {};
+    if (!p) return '';
+    return `<button type="button" class="persona-mini" data-open-persona="${esc(id)}" title="点击查看/编辑 ${esc(p.nickname)} 的角色卡">
+      <canvas width="48" height="48" data-mini-portrait="${esc(id)}"></canvas>
+      <div class="persona-mini-info">
+        <div class="persona-mini-nm">${esc(p.nickname)} <span style="font-weight:400;font-size:10.5px;color:var(--dim)">· ${esc(p.title)}</span></div>
+        <div class="persona-mini-sub">${esc(stateLabel(lv.state))} · ☕ ${Number(p.treats || 0)}</div>
+      </div>
+    </button>`;
+  }).join('');
+  dock.innerHTML = dockHtml;
+  dock.querySelectorAll('[data-mini-portrait]').forEach(c => {
+    const p = personas[c.dataset.miniPortrait];
+    if (p) drawPersonaPortrait(c, p);
+  });
+  dock.querySelectorAll('[data-open-persona]').forEach(btn => {
+    btn.addEventListener('click', () => openPersonaModal(btn.dataset.openPersona));
+  });
+
+  // 2. 茶水间点名胶囊
+  const lt = $('#lounge-targets');
+  const tOpts = [
+    { val: '*', label: '所有人' },
+    ...order.map(id => ({ val: `@${id}`, label: personas[id]?.nickname || id })),
+  ];
+  lt.innerHTML = tOpts.map(o => `<button type="button" class="t-chip ${LOUNGE_TARGET === o.val ? 'active' : ''}" data-ltarget="${esc(o.val)}">${esc(o.label)}</button>`).join('');
+  lt.querySelectorAll('[data-ltarget]').forEach(b => {
+    b.addEventListener('click', () => {
+      LOUNGE_TARGET = b.dataset.ltarget;
+      renderHomeView();
+    });
+  });
+
+  // 3. 茶水间对话流
+  const lFeed = $('#lounge-feed');
+  const lEvents = (HOME_DATA.lounge?.events || []).filter(e => e.type === 'message');
+  if (!lEvents.length) {
+    lFeed.innerHTML = `<div class="empty-state">茶水间现在很安静。点上方「🌙 下班复盘夜话」或随便发句话，把小屋伙伴喊来喝杯茶聊聊吧～</div>`;
+  } else {
+    lFeed.innerHTML = lEvents.map(ev => {
+      const isMe = ev.from === 'human';
+      const matchHost = order.find(id => String(ev.from || '').toLowerCase().startsWith(id));
+      const senderNm = isMe ? '我' : (matchHost && personas[matchHost]?.nickname ? `${personas[matchHost].nickname} (${ev.from})` : ev.from);
+      return `<div class="lounge-msg ${isMe ? 'me' : ''}">
+        <div class="lounge-msg-head"><strong>${esc(senderNm)}</strong><span class="num">${fmtClock(ev.ts)}</span></div>
+        <div>${renderRichText(ev.data?.text || '')}</div>
+      </div>`;
+    }).join('');
+    lFeed.scrollTop = lFeed.scrollHeight;
+  }
+
+  // 4. 软木留言板
+  const notes = HOME_DATA.bulletin || [];
+  $('#cnt-bulletin').textContent = notes.length;
+  const bList = $('#bulletin-list');
+  if (!notes.length) {
+    bList.innerHTML = `<div class="empty-state" style="color:#4a2f18">墙上还没有便利贴，贴第一张吧！</div>`;
+  } else {
+    bList.innerHTML = notes.map(n => `<div class="sticky-note c-${esc(n.color || 'yellow')}">
+      <div class="sticky-head">
+        <strong>${esc(n.author)}</strong>
+        <span class="num" style="margin-left:auto">${fmtAgo(n.createdAt)}</span>
+      </div>
+      <div style="white-space:pre-wrap;word-break:break-word">${esc(n.text)}</div>
+      <div class="sticky-foot">
+        <button type="button" class="btn xs ghost" style="padding:1px 6px;color:#5e3819" data-like-note="${esc(n.id)}">🌸 ${Number(n.likes || 0)}</button>
+        <button type="button" class="btn xs ghost" style="padding:1px 6px;color:#8a2c24" data-del-note="${esc(n.id)}" title="撕下这张便利贴">撕下</button>
+      </div>
+    </div>`).join('');
+    bList.querySelectorAll('[data-like-note]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiPost('/api/bulletin/like', { noteId: btn.dataset.likeNote });
+          await refreshHome();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+    bList.querySelectorAll('[data-del-note]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiPost('/api/bulletin/delete', { noteId: btn.dataset.delNote });
+          await refreshHome();
+          toast('已撕下便利贴');
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+  }
+}
+
+async function refreshHome() {
+  try {
+    HOME_DATA = await apiGet('/api/home');
+    if (APP_VIEW === 'home') renderHomeView();
+  } catch { /* ignore */ }
+}
+
+function openPersonaModal(hostId) {
+  const p = HOME_DATA?.personas?.[hostId];
+  if (!p) return;
+  const draft = { ...p, appearance: { ...(p.appearance || {}) } };
+  const hairOpts = [['bob', '齐耳短发'], ['spiky', '刺猬头'], ['parted', '文艺偏分'], ['short', '干练短发'], ['fluffy', '蓬松软发']];
+  const accOpts = [['none', '无配饰'], ['scarf', '暖围巾'], ['headphones', '头戴耳机'], ['glasses', '圆眼镜'], ['cap', '鸭舌帽'], ['beret', '贝雷帽']];
+
+  openModal(`
+    <h3>🎭 像素角色卡 · ${esc(hostName(hostId) || hostId)}</h3>
+    <div class="persona-modal-top">
+      <canvas class="persona-portrait-lg" id="pm-portrait" width="96" height="96"></canvas>
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+        <div style="font-weight:700;font-size:15px">${esc(draft.nickname)} <span class="badge terra">${esc(draft.title)}</span></div>
+        <div style="font-size:12px;color:var(--muted)">已收到 ☕ <strong id="pm-treats">${Number(draft.treats || 0)}</strong> 杯咖啡投喂 · 角色卡会真实注入每次唤醒上下文</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+          <button type="button" class="btn xs soft" id="pm-treat">☕ 投喂一杯咖啡</button>
+          <button type="button" class="btn xs" id="pm-chat-lounge">💬 去茶水间找 TA 聊</button>
+        </div>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label for="pm-nick">小屋昵称</label><input id="pm-nick" value="${esc(draft.nickname)}"></div>
+      <div class="field"><label for="pm-title">身份头衔</label><input id="pm-title" value="${esc(draft.title)}"></div>
+    </div>
+    <div class="field"><label for="pm-pers">性格与说话风格（唤醒时真实生效）</label><textarea id="pm-pers" rows="2">${esc(draft.personality)}</textarea></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label for="pm-catch">口癖参考</label><input id="pm-catch" value="${esc(draft.catchphrase || '')}"></div>
+      <div class="field"><label for="pm-spec">擅长领域</label><input id="pm-spec" value="${esc(draft.specialty || '')}"></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:8px;align-items:end">
+      <div class="field"><label for="pm-hair">像素发型</label>
+        <select id="pm-hair" style="background:var(--pad-bg);border:1px solid var(--border2);border-radius:9px;padding:7px 9px;color:var(--text)">
+          ${hairOpts.map(([k, l]) => `<option value="${k}" ${draft.appearance.hairStyle === k ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label for="pm-acc">像素配饰</label>
+        <select id="pm-acc" style="background:var(--pad-bg);border:1px solid var(--border2);border-radius:9px;padding:7px 9px;color:var(--text)">
+          ${accOpts.map(([k, l]) => `<option value="${k}" ${draft.appearance.accessory === k ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label for="pm-shirt">上衣</label><input id="pm-shirt" type="color" value="${esc(draft.appearance.shirtColor || '#4c8ed9')}" style="width:42px;height:36px;padding:2px"></div>
+      <div class="field"><label for="pm-hcol">发色</label><input id="pm-hcol" type="color" value="${esc(draft.appearance.hairColor || '#3b2b23')}" style="width:42px;height:36px;padding:2px"></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button type="button" class="btn" data-close>关闭</button>
+      <button type="button" class="btn primary" id="pm-save">保存角色卡</button>
+    </div>
+  `, box => {
+    const portraitCanvas = $('#pm-portrait', box);
+    const redraw = () => drawPersonaPortrait(portraitCanvas, draft);
+    redraw();
+
+    const syncAppearance = () => {
+      draft.appearance.hairStyle = $('#pm-hair', box).value;
+      draft.appearance.accessory = $('#pm-acc', box).value;
+      draft.appearance.shirtColor = $('#pm-shirt', box).value;
+      draft.appearance.hairColor = $('#pm-hcol', box).value;
+      redraw();
+    };
+    ['#pm-hair', '#pm-acc', '#pm-shirt', '#pm-hcol'].forEach(sel => {
+      $(sel, box).addEventListener('input', syncAppearance);
+      $(sel, box).addEventListener('change', syncAppearance);
+    });
+
+    $('#pm-treat', box).addEventListener('click', async () => {
+      try {
+        const res = await apiPost('/api/persona/treat', { hostId });
+        $('#pm-treats', box).textContent = res.persona.treats;
+        homeCanvasCtrl?.showBubble(hostId, '❤️ 谢谢咖啡投喂！');
+        await refreshHome();
+        toast(`已投喂 ${res.persona.nickname} 一杯热咖啡 ☕`, 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    $('#pm-chat-lounge', box).addEventListener('click', () => {
+      LOUNGE_TARGET = `@${hostId}`;
+      closeModal();
+      setHomeSideTab('lounge');
+      renderHomeView();
+      $('#lounge-input')?.focus();
+    });
+
+    $('#pm-save', box).addEventListener('click', async () => {
+      try {
+        await apiPost('/api/persona/update', {
+          hostId,
+          patch: {
+            nickname: $('#pm-nick', box).value.trim(),
+            title: $('#pm-title', box).value.trim(),
+            personality: $('#pm-pers', box).value.trim(),
+            catchphrase: $('#pm-catch', box).value.trim(),
+            specialty: $('#pm-spec', box).value.trim(),
+            appearance: draft.appearance,
+          },
+        });
+        closeModal();
+        await refreshHome();
+        toast('角色卡已保存并立即生效', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  });
+}
+
+async function sendLoungeMessage() {
+  const inp = $('#lounge-input');
+  const text = inp.value.trim();
+  if (!text) return inp.focus();
+  inp.value = '';
+  try {
+    await apiPost('/api/lounge/chat', { to: [LOUNGE_TARGET], text });
+    await refreshHome();
+    toast('已发往茶水间', 'ok');
+  } catch (err) {
+    inp.value = text;
+    toast(err.message, 'err');
+  }
+}
+$('#btn-lounge-send').addEventListener('click', sendLoungeMessage);
+$('#lounge-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendLoungeMessage();
+  }
+});
+$('#btn-lounge-random').addEventListener('click', () => {
+  const q = RANDOM_LOUNGE_TOPICS[Math.floor(Math.random() * RANDOM_LOUNGE_TOPICS.length)];
+  $('#lounge-input').value = q;
+  $('#lounge-input').focus();
+});
+$('#btn-lounge-debrief').addEventListener('click', () => {
+  const rw = HOME_DATA?.recentWorkRoom;
+  const topic = rw ? `刚忙完「${rw.projectName || rw.roomId}」（目标：${rw.goal || '项目协作'}）` : '忙完今天这一轮';
+  $('#lounge-input').value = `下班茶水间夜话：${topic}，大家顶着各自的角色卡来吐槽一句最坑的地方，再顺手夸一句今天最靠谱的队友吧！`;
+  $('#lounge-input').focus();
+});
+
+$$('[data-ncolor]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    NOTE_COLOR = btn.dataset.ncolor;
+    $$('[data-ncolor]').forEach(x => x.classList.toggle('active', x === btn));
+  });
+});
+async function submitBulletinNote() {
+  const inp = $('#bulletin-input');
+  const text = inp.value.trim();
+  if (!text) return inp.focus();
+  inp.value = '';
+  try {
+    await apiPost('/api/bulletin/add', { author: '我', authorHost: 'human', text, color: NOTE_COLOR });
+    await refreshHome();
+    toast('便利贴已贴上墙 📌', 'ok');
+  } catch (err) {
+    inp.value = text;
+    toast(err.message, 'err');
+  }
+}
+$('#btn-bulletin-add').addEventListener('click', submitBulletinNote);
+$('#bulletin-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) submitBulletinNote();
+});
+
 // ── SSE 实时推送连接 ──────────────────────────────────────────────────
 function connectSSE() {
   const live = $('#live');
@@ -3748,6 +4277,7 @@ function connectSSE() {
   });
   es.addEventListener('update', () => {
     refreshAll().catch(() => {});
+    if (APP_VIEW === 'home') refreshHome().catch(() => {});
   });
   es.onerror = () => {
     live.className = '';

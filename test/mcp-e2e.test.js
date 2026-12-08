@@ -90,7 +90,8 @@ test('3 real MCP processes collaborate and wake each other across Lead -> Worker
     await reviewer.init();
 
     const toolsList = await lead.rpc('tools/list');
-    assert.equal(toolsList.tools.length, 7);
+    assert.equal(toolsList.tools.length, 8);
+    assert.ok(toolsList.tools.some(t => t.name === 'shuttle_note'));
 
     const promptRes = await lead.rpc('prompts/get', { name: 'shuttle-reviewer' });
     assert.match(promptRes.messages[0].content.text, /@reviewer/);
