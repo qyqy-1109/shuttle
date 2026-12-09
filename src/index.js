@@ -18,6 +18,7 @@ export {
   DEFAULT_CLAIM_LEASE_MS,
   STALE_AGENT_MS,
   MAX_AUTONOMOUS_WAKE_HOPS,
+  MAX_NO_PROGRESS_TURNS,
   TASK_STATUSES,
   MESSAGE_KINDS,
   FLOOR_MODES,
@@ -48,9 +49,22 @@ export {
   findKickRecord,
   manageClaim,
   postMessage,
+  emitHarnessAlert,
+  recordTaskVerifyResult,
+  resumeHarness,
   eventWakesAgent,
   waitForWake,
 } from './room.js';
+
+export {
+  DEFAULT_VERIFY_TIMEOUT_MS,
+  TASK_STALL_MS,
+  DSH_NO_RESPONSE_MS,
+  WATCHDOG_INTERVAL_MS,
+  isHarnessRoom,
+  runVerifyCommand,
+  createHarnessEngine,
+} from './harness.js';
 
 export {
   SUPPORTED_MCP_VERSIONS,

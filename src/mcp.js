@@ -165,6 +165,14 @@ export const MCP_TOOLS = [
           items: { type: 'string' },
           description: 'Workspace-relative file or directory paths this task modifies (e.g. ["src/auth/", "test/auth.test.js"]). Automatically locked on claim.',
         },
+        verifyCmd: {
+          type: 'string',
+          description: 'Optional deterministic shell command run automatically in the room workspace when submit_review is called (e.g. "npm test"). Fails return to assignee with stderr.',
+        },
+        maxRetries: {
+          type: 'integer',
+          description: 'Optional max verification/review retry attempts before escalating to human (default 3).',
+        },
         tasks: {
           type: 'array',
           description: 'Optional batch task list when action="create" so a lead can create the full task graph in one call.',
@@ -179,6 +187,8 @@ export const MCP_TOOLS = [
               reviewer: { type: 'string' },
               dependsOn: { type: 'array', items: { type: 'string' } },
               paths: { type: 'array', items: { type: 'string' } },
+              verifyCmd: { type: 'string' },
+              maxRetries: { type: 'integer' },
             },
             required: ['title'],
             additionalProperties: false,
@@ -522,6 +532,8 @@ export function createMcpSession({ home, cwd = process.cwd(), env = process.env 
           reviewer: args.reviewer,
           dependsOn: args.dependsOn,
           paths: args.paths,
+          verifyCmd: args.verifyCmd,
+          maxRetries: args.maxRetries,
           tasks: args.tasks,
           result: args.result,
           reviewNote: args.reviewNote,

@@ -942,6 +942,29 @@
     transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
   }
   #toast.vis { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+  .harness-card {
+    margin: 6px 0; padding: 10px 13px; border-radius: 12px;
+    border: 1px solid rgba(196, 128, 42, 0.38);
+    background: linear-gradient(180deg, rgba(255, 246, 224, 0.85), rgba(252, 238, 208, 0.55));
+    display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text);
+  }
+  .harness-card.err {
+    border-color: rgba(180, 35, 24, 0.42);
+    background: linear-gradient(180deg, rgba(254, 236, 234, 0.85), rgba(253, 224, 220, 0.52));
+  }
+  .harness-card.ok {
+    border-color: rgba(22, 101, 52, 0.34);
+    background: linear-gradient(180deg, rgba(235, 250, 240, 0.85), rgba(222, 245, 230, 0.52));
+  }
+  .harness-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .harness-card-detail {
+    margin: 0; padding: 7px 9px; border-radius: 8px;
+    background: rgba(28, 22, 18, 0.06); font: 11.5px/1.45 var(--mono);
+    white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto;
+  }
+  #hdr-harness { display: none; align-items: center; gap: 5px; font-size: 11.5px; cursor: pointer; }
+  #hdr-harness.show { display: inline-flex; }
+
   #toast.err { border-color: rgba(180,35,24,.4); color: var(--red); }
   #toast.ok { border-color: rgba(22,101,52,.35); color: var(--green); }
 
@@ -960,7 +983,7 @@
   }
 
   #home-overlay {
-    display: none; position: fixed; inset: 0; z-index: 35;
+    display: none; position: fixed; inset: 0; z-index: 52;
     background: var(--bg); padding: 10px; gap: 10px;
   }
   #home-overlay.open { display: flex; }
@@ -978,44 +1001,59 @@
     font: 700 17px/1.2 var(--serif); color: var(--text); margin: 0;
   }
   .home-canvas-wrap {
-    flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
-    background: #3d2817; border-radius: 16px; padding: 8px;
-    border: 3px solid #6e472b;
-    box-shadow: inset 0 0 0 2px #a67346, 0 8px 24px -8px rgba(42, 26, 14, 0.35);
+    flex: 0 1 auto; width: 100%; aspect-ratio: 16 / 9;
+    max-width: calc((100vh - 186px) * 16 / 9);
+    margin: auto;
+    display: flex; align-items: center; justify-content: center;
+    background: #2f1e11; border-radius: 14px; padding: 5px;
+    border: 2.5px solid #6e472b;
+    box-shadow: inset 0 0 0 1.5px #a67346, 0 10px 26px -10px rgba(42, 26, 14, 0.38);
     overflow: hidden;
   }
   #home-canvas {
-    width: 100%; height: 100%; max-width: 100%; max-height: 100%;
-    object-fit: contain;
-    border-radius: 8px; display: block;
+    width: 100%; height: 100%;
+    border-radius: 9px; display: block;
   }
   .home-dock {
     display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+    flex: none;
   }
   .persona-mini {
     display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 12px;
     background: var(--pad-bg); border: 1px solid var(--border); box-shadow: var(--shadow-card);
     text-align: left; min-width: 0; cursor: pointer;
-    transition: transform 130ms var(--ease-out), border-color 130ms var(--ease-out);
+    transition: transform 130ms var(--ease-out), border-color 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
   }
-  .persona-mini:hover { transform: translateY(-1px); border-color: var(--terra-border); }
+  .persona-mini:hover { transform: translateY(-1px); border-color: var(--terra-border); box-shadow: 0 4px 12px -4px rgba(122, 79, 43, 0.22); }
   .persona-mini canvas {
-    width: 40px; height: 40px; border-radius: 10px; flex: none;
+    width: 38px; height: 38px; border-radius: 9px; flex: none;
     border: 1px solid var(--border);
   }
-  .persona-mini-info { flex: 1; min-width: 0; }
+  .persona-mini-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .persona-mini-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
   .persona-mini-nm { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .persona-mini-treat {
+    flex: none; font-size: 11px; font-weight: 600; color: var(--muted);
+    background: var(--panel2); border: 1px solid var(--border);
+    padding: 0 5px; border-radius: 999px; line-height: 1.5;
+  }
   .persona-mini-sub { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .home-side {
-    width: 370px; flex: none; display: flex; flex-direction: column;
+    width: 360px; flex: none; display: flex; flex-direction: column;
     background: var(--panel); border-radius: var(--r-sheet); box-shadow: var(--shadow-sheet);
     overflow: hidden;
   }
   @media (max-width: 1040px) {
     #home-overlay.open { flex-direction: column; overflow-y: auto; }
+    .home-main { flex: none; overflow: visible; }
+    .home-canvas-wrap { max-width: 100%; margin: 0; }
     .home-side { width: 100%; min-height: 360px; }
-    .home-dock { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+    .home-dock {
+      display: flex; overflow-x: auto; gap: 8px; padding-bottom: 2px;
+      scroll-snap-type: x proximity;
+    }
+    .persona-mini { flex: 0 0 156px; scroll-snap-align: start; }
   }
   .home-side-tabs {
     display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 10px 12px 8px;
@@ -1028,6 +1066,12 @@
 
   .lounge-feed {
     flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px;
+  }
+  .lounge-empty {
+    margin: auto 4px; padding: 18px 16px; border-radius: 14px;
+    background: linear-gradient(180deg, rgba(244, 232, 212, 0.45), rgba(236, 220, 194, 0.25));
+    border: 1px dashed rgba(138, 96, 58, 0.28);
+    color: var(--muted); font-size: 12.5px; line-height: 1.65; text-align: center;
   }
   .lounge-msg {
     padding: 8px 11px; border-radius: 12px; background: var(--pad-bg); border: 1px solid var(--border);
@@ -1066,8 +1110,20 @@
     padding: 10px 12px; border-radius: 14px; background: var(--pad-bg); border: 1px solid var(--border);
   }
   .persona-portrait-lg {
-    width: 86px; height: 86px; border-radius: 14px; flex: none;
+    width: 78px; height: 78px; border-radius: 14px; flex: none;
     border: 2px solid #7a4f2b;
+  }
+  .persona-modal-body {
+    display: flex; flex-direction: column; gap: 10px;
+    overflow-y: auto; max-height: calc(86vh - 140px); padding-right: 4px;
+  }
+  .persona-modal-body .field { gap: 4px; }
+  .persona-modal-body .field input,
+  .persona-modal-body .field textarea { padding: 7px 10px; font-size: 13px; line-height: 1.45; }
+  .persona-modal-body .field textarea { resize: vertical; min-height: 48px; }
+  .persona-modal-foot {
+    display: flex; justify-content: flex-end; gap: 8px;
+    padding-top: 10px; border-top: 1px solid var(--border); flex: none;
   }
 </style>
 </head>
@@ -1083,7 +1139,7 @@
       <button type="button" class="btn icon-only ghost" id="btn-theme" aria-label="切换暖纸日间或深咖夜间外观" title="切换暖纸日间 / 深咖夜间外观"></button>
     </div>
 
-    <div class="mode-switch" role="tablist" aria-label="切换工作台或 AI 像素小屋">
+    <div class="mode-switch" role="tablist" aria-label="切换工作台或 AI 小屋">
       <button type="button" class="mode-tab active" data-app-view="work">💼 工作台</button>
       <button type="button" class="mode-tab" data-app-view="home">🏡 AI 小屋</button>
     </div>
@@ -1133,6 +1189,7 @@
       <h1 class="stage-title" id="hdr-room">主协同室</h1>
       <button type="button" class="ws-chip" id="hdr-ws" title="设置当前房间的名称与关联项目路径"></button>
       <span id="live" aria-live="polite"><i></i><b>连接中…</b></span>
+      <button type="button" class="badge" id="hdr-harness" title="Harness 监督状态（点击可恢复/清零空转计数）"></button>
 
       <div class="roundtable-cluster" id="roundtable-seats" aria-label="圆桌席位"></div>
 
@@ -1275,12 +1332,12 @@
 </div>
 <div id="drawer-backdrop"></div>
 
-<!-- 🏡 AI 像素小屋视图（独自在家 × 星露谷暖木风） -->
-<div id="home-overlay" aria-label="AI 像素小屋">
+<!-- 🏡 AI 小屋视图（暖木小屋互动场景） -->
+<div id="home-overlay" aria-label="AI 小屋">
   <section class="home-main">
     <div class="home-head">
       <button type="button" class="btn xs" id="btn-back-work">← 回到工作台</button>
-      <h2 class="home-title">🏡 Shuttle 像素小屋</h2>
+      <h2 class="home-title">🏡 Shuttle AI 小屋</h2>
       <div class="seg-tabs" id="home-time-tabs" style="margin-left:auto" title="切换小屋窗外昼夜光影">
         <button type="button" class="seg-tab active" data-home-time="auto">自动</button>
         <button type="button" class="seg-tab" data-home-time="morning">晨光</button>
@@ -1290,7 +1347,7 @@
       </div>
     </div>
     <div class="home-canvas-wrap">
-      <canvas id="home-canvas" aria-label="AI 像素小屋实时场景"></canvas>
+      <canvas id="home-canvas" aria-label="AI 小屋实时场景"></canvas>
     </div>
     <div class="home-dock" id="home-persona-dock"></div>
   </section>
@@ -1463,11 +1520,13 @@ const HOST_META = {
 };
 const STATUS_TEXT = { waiting: '在岗待命', working: '正在处理', offline: '已离线' };
 const TASK_META = {
-  review: { label: '待验收', badge: 'amber', order: 1 },
-  blocked: { label: '受阻', badge: 'red', order: 2 },
-  in_progress: { label: '进行中', badge: 'blue', order: 3 },
-  todo: { label: '待认领', badge: '', order: 4 },
-  done: { label: '已结单', badge: 'green', order: 5 },
+  escalated: { label: '待拍板', badge: 'red', order: 0 },
+  verifying: { label: '自动验证中', badge: 'purple', order: 1 },
+  review: { label: '待验收', badge: 'amber', order: 2 },
+  blocked: { label: '受阻', badge: 'red', order: 3 },
+  in_progress: { label: '进行中', badge: 'blue', order: 4 },
+  todo: { label: '待认领', badge: '', order: 5 },
+  done: { label: '已结单', badge: 'green', order: 6 },
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -1777,6 +1836,32 @@ function renderHeaderAndRoundtable() {
 
   const ws = rm?.workspace;
   setHtml($('#hdr-ws'), `${ico('folder', 13)}<span>${esc(ws || '绑定项目路径…')}</span>`);
+
+  // Harness 监督状态胶囊（仅工作房展示，茶水间豁免）
+  const hEl = $('#hdr-harness');
+  if (hEl && rm && rm.roomId !== 'lounge') {
+    const hMode = rm.harnessMode || 'idle';
+    const np = Number(rm.noProgressTurns || 0);
+    const maxNp = Number(rm.maxNoProgressTurns || 3);
+    const hasVerifying = (rm.tasks || []).some(t => t.status === 'verifying');
+    const hasEscalated = (rm.tasks || []).some(t => t.status === 'escalated');
+    hEl.classList.add('show');
+    if (hMode === 'paused_for_human' || hasEscalated) {
+      hEl.className = 'badge red show';
+      hEl.textContent = `⚠️ Harness 待拍板 · 点此恢复`;
+    } else if (hMode === 'converging') {
+      hEl.className = 'badge amber show';
+      hEl.textContent = `🛑 收敛中 (${np}/${maxNp})`;
+    } else if (hasVerifying) {
+      hEl.className = 'badge purple show';
+      hEl.textContent = `🧪 自动验证中`;
+    } else {
+      hEl.className = 'badge green show';
+      hEl.textContent = `🟢 Harness · 空转 ${np}/${maxNp}`;
+    }
+  } else if (hEl) {
+    hEl.classList.remove('show');
+  }
 
   // 标志性圆桌席位簇：把已接通软件与当前在岗/随叫随醒成员映射为圆桌头像环
   const readyAgents = (rm?.agents || []).filter(isAgentReady);
@@ -2764,6 +2849,39 @@ function renderChatFeed() {
       continue;
     }
 
+    if (ev.type === 'harness.alert') {
+      const sev = d.severity === 'error' ? 'err' : (d.severity === 'info' ? 'ok' : '');
+      const canResume = d.harnessMode === 'paused_for_human' || d.harnessMode === 'converging' || Boolean(d.taskId);
+      htmlParts.push(`<div class="harness-card ${sev}">
+        <div class="harness-card-head">
+          <span class="badge ${sev === 'err' ? 'red' : 'amber'}">Harness 监督</span>
+          <strong style="flex:1">${esc(d.message || ev.summary)}</strong>
+          <span class="num" style="color:var(--dim);font-size:11px">${fmtClock(ev.ts)}</span>
+        </div>
+        ${d.detail ? `<pre class="harness-card-detail">${esc(d.detail)}</pre>` : ''}
+        ${canResume ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn xs soft" data-harness-resume="${esc(d.taskId || '')}">${d.taskId ? `🔄 重试 #${esc(d.taskId)}` : '▶ 恢复继续'}</button>
+        </div>` : ''}
+      </div>`);
+      continue;
+    }
+
+    if (ev.type === 'task.verify_pass' || ev.type === 'task.verify_fail' || ev.type === 'task.escalate') {
+      const ok = ev.type === 'task.verify_pass';
+      const isEsc = ev.type === 'task.escalate';
+      const lv = d.patch?.lastVerify;
+      htmlParts.push(`<div class="harness-card ${ok ? 'ok' : 'err'}">
+        <div class="harness-card-head">
+          <span class="badge ${ok ? 'green' : 'red'}">${ok ? '🧪 验证通过' : (isEsc ? '⚠️ 升级待拍板' : '🧪 验证打回')} #${esc(d.taskId || '')}</span>
+          <strong style="flex:1">${esc(ev.summary)}</strong>
+          <span class="num" style="color:var(--dim);font-size:11px">${fmtClock(ev.ts)}</span>
+        </div>
+        ${lv?.outputTail ? `<pre class="harness-card-detail">${esc(lv.outputTail)}</pre>` : ''}
+        ${isEsc ? `<div style="display:flex;gap:6px"><button type="button" class="btn xs soft" data-harness-resume="${esc(d.taskId || '')}">🔄 清零重试 #${esc(d.taskId || '')}</button></div>` : ''}
+      </div>`);
+      continue;
+    }
+
     if (ev.type === 'task.request_changes' || ev.type === 'task.block') {
       const t = tasksMap[d.taskId];
       const isBlock = ev.type === 'task.block';
@@ -2951,14 +3069,18 @@ function renderTasksAndRightPane() {
           <span class="badge ${meta.badge}">${meta.label}</span>
           <span class="badge purple">@${esc(roleName(t.role))}</span>
           ${t.assignee ? `<span class="badge blue" translate="no">${esc(t.assignee)}</span>` : ''}
+          ${t.lastVerify ? `<span class="badge ${t.lastVerify.ok ? 'green' : 'red'}" title="${esc(t.lastVerify.summary || '')}">${t.lastVerify.ok ? '✓' : '✗'} ${t.lastVerify.durationMs ? `${Math.round(t.lastVerify.durationMs / 100) / 10}s` : (t.lastVerify.ok ? '通过' : `exit ${t.lastVerify.exitCode}`)}</span>` : ''}
         </div>
         <div class="ttitle">${esc(t.title)}</div>
         ${t.description ? `<div class="tdesc">${esc(t.description)}</div>` : ''}
+        ${t.verifyCmd ? `<div class="claim-paths" translate="no">🧪 ${esc(t.verifyCmd)}</div>` : ''}
+        ${t.escalationReason ? `<div class="tnote" style="color:var(--red)">⚠️ ${esc(t.escalationReason)}</div>` : ''}
         ${t.dependsOn?.length ? `<div class="tdesc">等待前置：#${esc(t.dependsOn.join(', #'))}</div>` : ''}
         ${t.paths?.length ? `<div class="claim-paths" translate="no">${esc(t.paths.join(', '))}</div>` : ''}
         ${t.reviewNote ? `<div class="tnote">${esc(t.reviewNote)}</div>` : ''}
         ${t.result ? `<div class="tres">${esc(t.result)}</div>` : ''}
         <div class="tactions">
+          ${t.status === 'escalated' ? `<button type="button" class="btn xs soft" data-harness-resume="${esc(t.id)}">🔄 重试</button>` : ''}
           ${t.status === 'review' ? `<button type="button" class="btn xs ok" data-tact="approve" data-tid="${esc(t.id)}">${ico('check', 12)}<span>批准</span></button>` : ''}
           ${t.status === 'review' ? `<button type="button" class="btn xs warn" data-tact="rework" data-tid="${esc(t.id)}">${ico('undo', 12)}<span>退回</span></button>` : ''}
           ${t.status !== 'done' && t.status !== 'review' ? `<button type="button" class="btn xs ok" data-tact="done" data-tid="${esc(t.id)}">${ico('check', 12)}<span>结单</span></button>` : ''}
@@ -3675,6 +3797,23 @@ function openAdvancedTaskModal(initialTitle = '') {
   });
 }
 
+async function handleHarnessResume(taskId = '') {
+  try {
+    await apiPost('/api/harness/resume', {
+      room: CURRENT_ROOM,
+      ...(taskId ? { taskId } : {}),
+    });
+    await refreshAll();
+    toast(taskId ? `已重启任务 #${taskId}` : 'Harness 已恢复运行', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+}
+$('#hdr-harness')?.addEventListener('click', () => handleHarnessResume(''));
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest?.('[data-harness-resume]');
+  if (!btn) return;
+  handleHarnessResume(btn.dataset.harnessResume || '');
+});
+
 $('#hdr-ws').addEventListener('click', () => {
   const rm = DETAIL?.room;
   openModal(`
@@ -3870,7 +4009,7 @@ function openCommandPalette() {
     { label: '管理本机 AI 软件接入 / 断开', sub: '接入', run: openHostsModal },
     { label: '新建独立协同房间', sub: '房间', run: openNewRoomModal },
     { label: '归档清理已结单任务', sub: '整理', run: async () => { await apiPost('/api/room/archive', { room: CURRENT_ROOM, onlyDone: true }); await refreshAll(); toast('已清理已结单任务', 'ok'); } },
-    { label: '进入 / 退出 🏡 AI 像素小屋（角色卡 · 茶水间 · 留言板）', sub: '小屋', run: () => setAppView(APP_VIEW === 'home' ? 'work' : 'home') },
+    { label: '进入 / 退出 🏡 AI 小屋（角色卡 · 茶水间 · 留言板）', sub: '小屋', run: () => setAppView(APP_VIEW === 'home' ? 'work' : 'home') },
     { label: '关闭 Shuttle 后台服务', sub: '服务', run: confirmStopServer },
     ...(OVERVIEW?.rooms || []).map(r => ({
       label: `切换至房间：${r.roomId === 'main' ? '主协同室' : (r.projectName || r.roomId)}`,
@@ -3991,6 +4130,12 @@ $$('[data-home-time]').forEach(btn => {
   });
 });
 
+function safeTreatEmoji(emoji) {
+  const s = String(emoji || '').trim();
+  if (!s || s === '🫖') return '☕';
+  return s;
+}
+
 function renderHomeView() {
   if (!HOME_DATA) return;
   homeCanvasCtrl?.setData(HOME_DATA);
@@ -4003,20 +4148,24 @@ function renderHomeView() {
     lounge: '☕ 茶水间',
     online: '🟢 客厅在线',
     standby: '⚡ 随叫随醒',
-    resting: '💤 沙发打盹',
+    resting: '💤 屋里打盹',
   }[st] || '💤 休息中');
 
-  // 1. 底部 5 位 AI 迷你像素角色卡 Dock
+  // 1. 底部 5 位 AI 迷你角色卡 Dock
   const dock = $('#home-persona-dock');
   const dockHtml = order.map(id => {
     const p = personas[id];
     const lv = hostLive[id] || {};
     if (!p) return '';
-    return `<button type="button" class="persona-mini" data-open-persona="${esc(id)}" title="点击查看/编辑 ${esc(p.nickname)} 的角色卡">
+    const tEmoji = safeTreatEmoji(p.treatEmoji);
+    return `<button type="button" class="persona-mini" data-open-persona="${esc(id)}" title="${esc(p.nickname)} · ${esc(p.title)}（点击查看/编辑角色卡）">
       <canvas width="96" height="96" data-mini-portrait="${esc(id)}"></canvas>
       <div class="persona-mini-info">
-        <div class="persona-mini-nm">${esc(p.nickname)} <span style="font-weight:400;font-size:10.5px;color:var(--dim)">· ${esc(p.title)}</span></div>
-        <div class="persona-mini-sub">${esc(stateLabel(lv.state))} · ${esc(p.treatEmoji || '☕')} ${Number(p.treats || 0)}</div>
+        <div class="persona-mini-top">
+          <span class="persona-mini-nm">${esc(p.nickname)}</span>
+          <span class="persona-mini-treat" title="最爱：${esc(p.favoriteFood || '热咖啡')}">${esc(tEmoji)} ${Number(p.treats || 0)}</span>
+        </div>
+        <div class="persona-mini-sub">${esc(stateLabel(lv.state))}</div>
       </div>
     </button>`;
   }).join('');
@@ -4047,7 +4196,7 @@ function renderHomeView() {
   const lFeed = $('#lounge-feed');
   const lEvents = (HOME_DATA.lounge?.events || []).filter(e => e.type === 'message');
   if (!lEvents.length) {
-    lFeed.innerHTML = `<div class="empty-state">茶水间现在很安静。点上方「🌙 下班复盘夜话」或随便发句话，把小屋伙伴喊来喝杯茶聊聊吧～</div>`;
+    lFeed.innerHTML = `<div class="lounge-empty">☕ 茶水间现在很安静<br>点上方「🌙 下班复盘夜话」或随便发句话，<br>把小屋伙伴喊来喝杯茶聊聊吧～</div>`;
   } else {
     lFeed.innerHTML = lEvents.map(ev => {
       const isMe = ev.from === 'human';
@@ -4109,43 +4258,45 @@ async function refreshHome() {
 function openPersonaModal(hostId) {
   const p = HOME_DATA?.personas?.[hostId];
   if (!p) return;
-  const treatEmoji = p.treatEmoji || '☕';
+  const treatEmoji = safeTreatEmoji(p.treatEmoji);
   const favFood = p.favoriteFood || '热咖啡';
 
   openModal(`
     <h3>🎭 角色档案卡 · ${esc(p.nickname)}（${esc(hostName(hostId) || hostId)}）</h3>
-    <div class="persona-modal-top">
-      <canvas class="persona-portrait-lg" id="pm-portrait" width="180" height="180"></canvas>
-      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <strong style="font-size:16px">${esc(p.nickname)}</strong>
-          <span class="badge terra">${esc(p.title)}</span>
-          <span class="badge purple">叫你：${esc(p.userAlias || '你')}</span>
-        </div>
-        <div style="font-size:12px;color:var(--muted)">
-          最爱投喂：${esc(treatEmoji)} <strong style="color:var(--text)">${esc(favFood)}</strong> · 已收到 <strong id="pm-treats">${Number(p.treats || 0)}</strong> 次
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
-          <button type="button" class="btn xs soft" id="pm-treat">${esc(treatEmoji)} 投喂${esc(favFood.slice(0, 6))}</button>
-          <button type="button" class="btn xs" id="pm-chat-lounge">☕ 去茶水间找 TA 聊</button>
-          <button type="button" class="btn xs ghost" id="pm-reset" title="恢复为社区经典默认人设">恢复默认人设</button>
+    <div class="persona-modal-body">
+      <div class="persona-modal-top">
+        <canvas class="persona-portrait-lg" id="pm-portrait" width="180" height="180"></canvas>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong style="font-size:16px">${esc(p.nickname)}</strong>
+            <span class="badge terra">${esc(p.title)}</span>
+            <span class="badge purple">叫你：${esc(p.userAlias || '你')}</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted)">
+            最爱投喂：${esc(treatEmoji)} <strong style="color:var(--text)">${esc(favFood)}</strong> · 已收到 <strong id="pm-treats">${Number(p.treats || 0)}</strong> 次
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+            <button type="button" class="btn xs soft" id="pm-treat" title="投喂 ${esc(favFood)}">${esc(treatEmoji)} 投喂 TA</button>
+            <button type="button" class="btn xs" id="pm-chat-lounge">☕ 去茶水间找 TA 聊</button>
+            <button type="button" class="btn xs ghost" id="pm-reset" title="恢复为社区经典默认人设">恢复默认人设</button>
+          </div>
         </div>
       </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+        <div class="field"><label for="pm-nick">小屋昵称</label><input id="pm-nick" value="${esc(p.nickname)}"></div>
+        <div class="field"><label for="pm-title">角色头衔</label><input id="pm-title" value="${esc(p.title)}"></div>
+        <div class="field"><label for="pm-ualias">对你的称呼</label><input id="pm-ualias" value="${esc(p.userAlias || '')}" placeholder="例如：鱼片 / 搭档"></div>
+      </div>
+      <div class="field"><label for="pm-pers">核心性格与反差萌（唤醒与茶水间真实生效）</label><textarea id="pm-pers" rows="2">${esc(p.personality || '')}</textarea></div>
+      <div class="field"><label for="pm-taboos">🔴 绝对雷区（踩到会炸毛反击）</label><textarea id="pm-taboos" rows="2" placeholder="例如：严禁说她胖 / 严禁克扣算力…">${esc(p.taboos || '')}</textarea></div>
+      <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:8px">
+        <div class="field"><label for="pm-catch">口癖 / 经典台词</label><textarea id="pm-catch" rows="2">${esc(p.catchphrase || '')}</textarea></div>
+        <div class="field"><label for="pm-food">最爱投喂物</label><input id="pm-food" value="${esc(favFood)}"></div>
+      </div>
+      <div class="field"><label for="pm-rel">姐妹关系与互动梗</label><textarea id="pm-rel" rows="2" placeholder="例如：和小鱼是欢喜冤家，把龙娘当大前辈…">${esc(p.relations || '')}</textarea></div>
+      <div class="field"><label for="pm-spec">干活时的王牌专长</label><input id="pm-spec" value="${esc(p.specialty || '')}"></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-      <div class="field"><label for="pm-nick">小屋昵称</label><input id="pm-nick" value="${esc(p.nickname)}"></div>
-      <div class="field"><label for="pm-title">角色头衔</label><input id="pm-title" value="${esc(p.title)}"></div>
-      <div class="field"><label for="pm-ualias">对你的称呼</label><input id="pm-ualias" value="${esc(p.userAlias || '')}" placeholder="例如：鱼片 / 搭档"></div>
-    </div>
-    <div class="field"><label for="pm-pers">核心性格与反差萌（唤醒与茶水间真实生效）</label><textarea id="pm-pers" rows="2">${esc(p.personality || '')}</textarea></div>
-    <div class="field"><label for="pm-taboos">🔴 绝对雷区（踩到会炸毛反击）</label><input id="pm-taboos" value="${esc(p.taboos || '')}" placeholder="例如：严禁说她胖 / 严禁克扣算力…"></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <div class="field"><label for="pm-catch">口癖 / 经典台词</label><input id="pm-catch" value="${esc(p.catchphrase || '')}"></div>
-      <div class="field"><label for="pm-food">最爱投喂物</label><input id="pm-food" value="${esc(favFood)}"></div>
-    </div>
-    <div class="field"><label for="pm-rel">姐妹关系与互动梗</label><input id="pm-rel" value="${esc(p.relations || '')}" placeholder="例如：和小鱼是欢喜冤家，把龙娘当大前辈…"></div>
-    <div class="field"><label for="pm-spec">干活时的王牌专长</label><input id="pm-spec" value="${esc(p.specialty || '')}"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px">
+    <div class="persona-modal-foot">
       <button type="button" class="btn" data-close>关闭</button>
       <button type="button" class="btn primary" id="pm-save">保存角色卡</button>
     </div>

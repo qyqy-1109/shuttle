@@ -24,6 +24,7 @@ import {
   ClaimConflictError,
   RoomAccessDeniedError,
 } from '../../src/index.js';
+import { createHarnessEngine } from '../../src/harness.js';
 import {
   MAX_REQUEST_BYTES,
   verifyConsoleRequest,
@@ -251,9 +252,10 @@ function maybeAutoWakeHeadless(event, room) {
           personaHint,
           `你在 Shuttle 房间 "${room.roomId}" 收到来自 ${event.from} 的${isBroadcast && !explicitlyMentioned ? '全员' : '定向'}呼叫${filesHint}（你当前在房间里的身份是「${targetRole}」）：`,
           `请先调用 shuttle_join（room="${room.roomId}"，host="${hostId}"，agentId="${targetAgentId}"，role="${targetRole}"）和 shuttle_sync（room="${room.roomId}"）对齐最新上下文；`,
-          `若人类要求分工、拆任务、并行推进（或你担任主控 lead），务必同步调用 shuttle_task(action="create") 把子任务落到右侧任务账本并用 shuttle_context 记录分工约定（注意避免和队友重复建同一张单）；若你认领或完成了账本里的任务，同步用 shuttle_task 更新状态。`,
+          `若人类要求分工、拆任务、并行推进（或你担任主控 lead），务必同步调用 shuttle_task(action="create") 把子任务落到右侧任务账本并用 shuttle_context 记录分工约定（可附带 verifyCmd 自动验证命令，避免和队友重复建同一张单）；若你认领或完成了账本里的任务，务必用 shuttle_task(action="submit_review" 或 "done") 更新状态以触发 Harness 自动验证与接力。`,
           `处理完后务必调用 shuttle_send（room="${room.roomId}"，kind="info"，to=["${event.from === 'human' ? 'human' : event.from}"]）把完整答复发回房间，发完直接结束退出，不要调用 shuttle_wait！`,
         ].filter(Boolean).join('');
+      const startSeq = Number(room.lastSeq) || 0;
       const wakeRes = triggerHeadlessWake({
         hostId,
         agentId: targetAgentId,
@@ -264,13 +266,27 @@ function maybeAutoWakeHeadless(event, room) {
         mcpScriptPath,
         reasonPrompt: prompt,
         onUpdate: () => scheduleBroadcast(room.roomId),
-        onExit: () => {
+        onExit: (exitInfo) => {
           try {
             handleAgentHubRpc({ op: 'presence', room: room.roomId, agentId: targetAgentId, status: 'offline' }, { home: HOME });
+          } catch { /* ignore */ }
+          try {
+            harness.onWorkerExit({
+              roomId: room.roomId,
+              hostId,
+              agentId: targetAgentId,
+              code: exitInfo?.code,
+              failed: exitInfo?.failed,
+              error: exitInfo?.error,
+              retryWakeFn: () => maybeAutoWakeHeadless(event, room),
+            });
           } catch { /* ignore */ }
           scheduleBroadcast(room.roomId);
         },
       });
+      if (wakeRes.started) {
+        harness.onWorkerStart({ roomId: room.roomId, hostId, startSeq });
+      }
       if (!inRoomAgents.length && (wakeRes.started || wakeRes.alreadyRunning)) {
         try {
           handleAgentHubRpc({ op: 'join', room: room.roomId, agentId: targetAgentId, host: hostId, role: 'worker' }, { home: HOME });
@@ -302,6 +318,16 @@ function scheduleBroadcast(roomId) {
       }
     }
   }, 50);
+}
+
+const harness = createHarnessEngine({
+  home: HOME,
+  triggerWake: maybeAutoWakeHeadless,
+  isHostRunning: (roomId, hostId) => listActiveHeadlessHosts(roomId).has(hostId),
+  broadcast: scheduleBroadcast,
+});
+if (!process.env.NODE_TEST_CONTEXT) {
+  harness.startWatchdog();
 }
 
 function setupWatchers() {
@@ -521,8 +547,11 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/agent/rpc') {
         const liveWaitByRoom = snapshotLiveWaitByRoom();
         const out = handleAgentHubRpc(body, { home: HOME, liveWaitByRoom });
-        if (body?.op === 'send' && out?.event && out?.room) {
+        if ((body?.op === 'send' || body?.op === 'task') && out?.event && out?.room) {
           maybeAutoWakeHeadless(out.event, out.room);
+        }
+        if (out?.event && out?.room) {
+          harness.onRoomEvent(out.event, out.room);
         }
         scheduleBroadcast(out?.room?.roomId || body?.room || '*');
         json(res, 200, out);
@@ -592,6 +621,7 @@ const server = http.createServer(async (req, res) => {
         '/api/bulletin/like': 'bulletin-like',
         '/api/bulletin/delete': 'bulletin-delete',
         '/api/lounge/chat': 'lounge-chat',
+        '/api/harness/resume': 'harness-resume',
       };
       if (url.pathname === '/api/server/stop') {
         json(res, 200, { ok: true, stopping: true });
@@ -620,8 +650,11 @@ const server = http.createServer(async (req, res) => {
         mcpScriptPath,
         humanId: HUMAN,
       });
-      if ((action === 'message' || action === 'lounge-chat') && out?.event && out?.room) {
+      if ((action === 'message' || action === 'lounge-chat' || action === 'task' || action === 'harness-resume') && out?.event && out?.room) {
         maybeAutoWakeHeadless(out.event, out.room);
+      }
+      if (out?.event && out?.room) {
+        harness.onRoomEvent(out.event, out.room);
       }
       scheduleBroadcast(out.room?.roomId || body.room || '*');
       json(res, 200, out);

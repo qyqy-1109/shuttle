@@ -17,30 +17,31 @@ const NOTE_PALETTE = {
 
 // 精准对齐新日系暖木咖啡厅工作室（1280×720）家具坐标
 const DESK_SPOTS = [
-  { x: 238, y: 468, monX: 213, monY: 291, monW: 72, monH: 45 },
-  { x: 406, y: 468, monX: 380, monY: 291, monW: 72, monH: 45 },
-  { x: 576, y: 468, monX: 548, monY: 291, monW: 72, monH: 45 },
+  { x: 238, y: 468, monX: 213, monY: 291, monW: 72, monH: 45, lampX: 196, lampY: 298 },
+  { x: 406, y: 468, monX: 380, monY: 291, monW: 72, monH: 45, lampX: 364, lampY: 298 },
+  { x: 576, y: 468, monX: 548, monY: 291, monW: 72, monH: 45, lampX: 528, lampY: 298 },
 ];
 
 const LOUNGE_SPOTS = [
-  { x: 996, y: 632 },
-  { x: 1216, y: 632 },
-  { x: 1062, y: 506 },
-  { x: 1142, y: 506 },
-  { x: 1222, y: 506 },
+  { x: 966, y: 646 },
+  { x: 1196, y: 636 },
+  { x: 1052, y: 506 },
+  { x: 1136, y: 506 },
+  { x: 1212, y: 506 },
 ];
 
-const SOFA_SPOTS = [
-  { x: 238, y: 622 },
-  { x: 326, y: 622 },
-  { x: 416, y: 622 },
-  { x: 546, y: 604 },
-  { x: 672, y: 566 },
+// 分散在小屋各处的自然休息点（避开沙发坐垫与 3 个工位，均衡左右构图）
+const REST_SPOTS = [
+  { x: 556, y: 652 },  // 沙发旁绿地毯边
+  { x: 742, y: 492 },  // 壁炉前烤火位
+  { x: 1098, y: 510 }, // 咖啡吧台高脚凳旁
+  { x: 966, y: 646 },  // 右下茶桌旁
+  { x: 668, y: 612 },  // 客厅中央暖木地板
 ];
 
 const HOTSPOTS = {
-  bulletin: { x: 428, y: 82, w: 220, h: 142, label: '📌 墙上软木留言板 · 点击读写便利贴' },
-  lounge: { x: 904, y: 274, w: 364, h: 424, label: '☕ 茶水间吧台 · 点击进来摸鱼开聊' },
+  bulletin: { x: 432, y: 84, w: 218, h: 140, label: '📌 墙上软木留言板 · 点击读写便利贴' },
+  lounge: { x: 924, y: 280, w: 338, h: 412, label: '☕ 茶水间吧台 · 点击进来摸鱼开聊' },
 };
 
 const SPRITE_CACHE = new Map(); // hostId -> { ready, canvas, listeners: Set }
@@ -122,23 +123,39 @@ function chromaKeyGreenToCanvas(img) {
     if (y < target - 1) push(x, y + 1);
   }
 
-  // 2px 边缘柔和去绿溢色（Despill），消除发丝/白裙边缘绿色残光
-  for (let pass = 0; pass < 2; pass++) {
+  // 清除角色内部封闭绿幕空洞（如裙摆、发丝、翼/尾间残留绿斑）
+  for (let idx = 0; idx < target * target; idx++) {
+    if (removed[idx]) continue;
+    const i = idx * 4;
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const maxRB = Math.max(r, b);
+    if (g > 130 && (g - maxRB) > 50 && g > r * 1.32 && g > b * 1.32) {
+      removed[idx] = 1;
+      d[i + 3] = 0;
+    }
+  }
+
+  // 3 遍 8 邻域边缘柔和去绿溢色（Despill），消除白裙与深发边缘绿光/亮边
+  for (let pass = 0; pass < 3; pass++) {
     for (let y = 1; y < target - 1; y++) {
       for (let x = 1; x < target - 1; x++) {
         const idx = y * target + x;
         if (removed[idx]) continue;
-        const nearRemoved = removed[idx - 1] || removed[idx + 1] || removed[idx - target] || removed[idx + target];
+        const nearRemoved =
+          removed[idx - 1] || removed[idx + 1] ||
+          removed[idx - target] || removed[idx + target] ||
+          removed[idx - target - 1] || removed[idx - target + 1] ||
+          removed[idx + target - 1] || removed[idx + target + 1];
         if (!nearRemoved && pass === 0) continue;
         const i = idx * 4;
         const r = d[i], g = d[i + 1], b = d[i + 2];
         const maxRB = Math.max(r, b);
         const spill = g - maxRB;
-        if (spill > 24 && nearRemoved) {
-          d[i + 3] = Math.max(0, Math.round(255 * (1 - spill / 64)));
+        if (spill > 20 && nearRemoved) {
+          d[i + 3] = Math.max(0, Math.round(d[i + 3] * Math.max(0, 1 - spill / 56)));
           d[i + 1] = maxRB;
-        } else if (spill > 10 && nearRemoved) {
-          d[i + 1] = Math.round((g + maxRB) / 2);
+        } else if (spill > 8 && nearRemoved) {
+          d[i + 1] = Math.round((g + maxRB * 2) / 3);
         }
       }
     }
@@ -280,7 +297,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
       if (!persona) continue;
 
       let actor = actors.get(hostId);
-      const defSpot = SOFA_SPOTS[sofaIdx % SOFA_SPOTS.length];
+      const defSpot = REST_SPOTS[sofaIdx % REST_SPOTS.length];
       if (!actor) {
         actor = {
           hostId,
@@ -314,7 +331,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
         actor.mode = 'lounge';
         actor.bubble = live.activity || '茶水间聊天中…';
       } else {
-        const spot = SOFA_SPOTS[sofaIdx % SOFA_SPOTS.length];
+        const spot = REST_SPOTS[sofaIdx % REST_SPOTS.length];
         sofaIdx++;
         if (actor.mode === 'work' || actor.mode === 'lounge') {
           actor.tx = spot.x;
@@ -326,15 +343,34 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     }
   }
 
+  function pickWanderTarget(self) {
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const cx = 210 + Math.floor(Math.random() * 720);
+      const cy = 472 + Math.floor(Math.random() * 176);
+      // 避开沙发坐垫区域（x < 525 且 y > 515）
+      if (cx < 525 && cy > 515) continue;
+      let tooClose = false;
+      for (const other of actors.values()) {
+        if (other === self) continue;
+        if (Math.hypot(cx - other.x, cy - other.y) < 118 || Math.hypot(cx - other.tx, cy - other.ty) < 118) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) return { x: cx, y: cy };
+    }
+    return { x: 640, y: 560 };
+  }
+
   function updatePhysics() {
     for (const actor of actors.values()) {
       if (actor.mode === 'idle') {
         actor.wanderTimer--;
         if (actor.wanderTimer <= 0) {
-          actor.wanderTimer = 150 + Math.floor(Math.random() * 220);
-          // 在客厅木地板与茶水间过道慢悠悠溜达
-          actor.tx = 190 + Math.floor(Math.random() * 680);
-          actor.ty = 470 + Math.floor(Math.random() * 175);
+          actor.wanderTimer = 170 + Math.floor(Math.random() * 220);
+          const pt = pickWanderTarget(actor);
+          actor.tx = pt.x;
+          actor.ty = pt.y;
         }
       }
       const dx = actor.tx - actor.x;
@@ -356,15 +392,121 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     }
   }
 
+  function drawZoneHighlight(b, r = 10) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 226, 148, 0.11)';
+    drawRoundedRect(ctx, b.x, b.y, b.w, b.h, r);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 232, 160, 0.82)';
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = 'rgba(255, 198, 92, 0.55)';
+    ctx.shadowBlur = 14;
+    drawRoundedRect(ctx, b.x, b.y, b.w, b.h, r);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLiveClock() {
+    const cx = 808;
+    const cy = 178;
+    const r = 21;
+    const now = new Date();
+    const hr = (now.getHours() % 12) + now.getMinutes() / 60;
+    const min = now.getMinutes() + now.getSeconds() / 60;
+    ctx.save();
+    // 盖住底图静态 10:08 指针，画柔和表盘
+    ctx.fillStyle = '#f6ebd6';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    // 12/3/6/9 刻度
+    ctx.strokeStyle = '#7a5234';
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      const inner = i % 3 === 0 ? r - 5 : r - 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+      ctx.lineTo(cx + Math.cos(a) * (r - 1), cy + Math.sin(a) * (r - 1));
+      ctx.stroke();
+    }
+    // 时针
+    const hAng = (hr / 12) * Math.PI * 2 - Math.PI / 2;
+    ctx.strokeStyle = '#3b2414';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(hAng) * 10, cy + Math.sin(hAng) * 10);
+    ctx.stroke();
+    // 分针
+    const mAng = (min / 60) * Math.PI * 2 - Math.PI / 2;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(mAng) * 14.5, cy + Math.sin(mAng) * 14.5);
+    ctx.stroke();
+    // 表芯
+    ctx.fillStyle = '#6e4226';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWindowAtmosphere(phase) {
+    if (phase !== 'night' && phase !== 'sunset' && phase !== 'morning') return;
+    const panes = [
+      { x: 202, y: 94, w: 132, h: 134 },
+      { x: 1008, y: 94, w: 128, h: 134 },
+    ];
+    ctx.save();
+    for (const p of panes) {
+      if (phase === 'night') {
+        const g = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+        g.addColorStop(0, 'rgba(13, 21, 52, 0.88)');
+        g.addColorStop(1, 'rgba(28, 42, 86, 0.78)');
+        ctx.fillStyle = g;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        // 窗格木框重新勾勒，避免被夜色糊掉
+        ctx.strokeStyle = 'rgba(116, 78, 44, 0.85)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(p.x + p.w / 2, p.y);
+        ctx.lineTo(p.x + p.w / 2, p.y + p.h);
+        ctx.moveTo(p.x, p.y + p.h * 0.46);
+        ctx.lineTo(p.x + p.w, p.y + p.h * 0.46);
+        ctx.stroke();
+        // 窗外微闪星点
+        const stars = [[0.22, 0.22], [0.76, 0.18], [0.34, 0.68], [0.72, 0.62]];
+        stars.forEach(([sx, sy], idx) => {
+          const tw = 0.45 + 0.5 * Math.sin(tick * 0.05 + idx * 1.9);
+          ctx.fillStyle = `rgba(255, 246, 204, ${tw})`;
+          ctx.beginPath();
+          ctx.arc(p.x + p.w * sx, p.y + p.h * sy, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      } else if (phase === 'sunset') {
+        const g = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+        g.addColorStop(0, 'rgba(235, 118, 52, 0.32)');
+        g.addColorStop(1, 'rgba(255, 178, 92, 0.16)');
+        ctx.fillStyle = g;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+      } else if (phase === 'morning') {
+        const g = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+        g.addColorStop(0, 'rgba(195, 234, 255, 0.24)');
+        g.addColorStop(1, 'rgba(255, 250, 226, 0.08)');
+        ctx.fillStyle = g;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+      }
+    }
+    ctx.restore();
+  }
+
   function drawLiveCorkboardNotes(notes, hovered) {
     const b = HOTSPOTS.bulletin;
     if (hovered) {
-      ctx.save();
-      ctx.strokeStyle = '#ffe066';
-      ctx.lineWidth = 4;
-      drawRoundedRect(ctx, b.x - 2, b.y - 2, b.w + 4, b.h + 4, 8);
-      ctx.stroke();
-      ctx.restore();
+      drawZoneHighlight(b, 8);
     }
     const show = (notes || []).slice(0, 8);
     show.forEach((n, idx) => {
@@ -455,6 +597,10 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
       ctx.fillRect(0, 0, W, H);
     }
 
+    // 1.5 实时挂钟 + 窗外天色（深夜压住日光、换星空窗景）
+    drawLiveClock();
+    drawWindowAtmosphere(phase);
+
     // 2. 动态环境细节：工作电脑屏幕亮绿光、壁炉火光呼吸、茶水间咖啡机蒸汽
     const workingCount = [...actors.values()].filter(a => a.mode === 'work').length;
     DESK_SPOTS.forEach((d, idx) => {
@@ -478,16 +624,9 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     }
     ctx.restore();
 
-    // 茶水间悬停高亮
+    // 茶水间悬停柔光高亮
     if (hoveredEntity?.type === 'zone' && hoveredEntity.id === 'lounge') {
-      const b = HOTSPOTS.lounge;
-      ctx.save();
-      ctx.strokeStyle = '#ffe066';
-      ctx.lineWidth = 3.5;
-      ctx.setLineDash([8, 6]);
-      drawRoundedRect(ctx, b.x, b.y, b.w, b.h, 12);
-      ctx.stroke();
-      ctx.restore();
+      drawZoneHighlight(HOTSPOTS.lounge, 14);
     }
 
     // 3. 墙上软木留言板实时便利贴
@@ -503,22 +642,35 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
         : (actor.renderState === 'work' ? Math.sin(tick * 0.3) * -2.5 : Math.sin(tick * 0.06 + actor.x) * -2);
       const tilt = actor.renderState === 'walk' ? Math.sin(tick * 0.22) * 0.06 : 0;
 
-      // 脚底柔和椭圆影
+      // 双层羽化接地接触影（随弹跳微缩，消除“飘在空中”的贴纸感）
       ctx.save();
-      ctx.fillStyle = 'rgba(34, 20, 10, 0.28)';
+      const shadowScale = Math.max(0.78, 1 + bob * 0.025);
+      const sx = 32 * shadowScale;
+      const sy = 11 * shadowScale;
+      ctx.translate(actor.x, actor.y + 3);
+      ctx.scale(1, sy / sx);
+      const gSh = ctx.createRadialGradient(0, 0, 2, 0, 0, sx);
+      gSh.addColorStop(0, 'rgba(34, 18, 6, 0.46)');
+      gSh.addColorStop(0.55, 'rgba(34, 18, 6, 0.22)');
+      gSh.addColorStop(1, 'rgba(34, 18, 6, 0)');
+      ctx.fillStyle = gSh;
       ctx.beginPath();
-      ctx.ellipse(actor.x, actor.y + 4, 28, 10, 0, 0, Math.PI * 2);
+      ctx.arc(0, 0, sx, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
       // 悬停柔光圈
       if (isHov) {
-        ctx.strokeStyle = '#ffdf6b';
-        ctx.lineWidth = 3;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 228, 130, 0.9)';
+        ctx.lineWidth = 2.6;
+        ctx.shadowColor = 'rgba(255, 200, 90, 0.6)';
+        ctx.shadowBlur = 10;
         ctx.beginPath();
-        ctx.ellipse(actor.x, actor.y + 4, 34, 13, 0, 0, Math.PI * 2);
+        ctx.ellipse(actor.x, actor.y + 3, 35, 13, 0, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.restore();
       }
-      ctx.restore();
 
       // 绘制高清平滑日系 Q 版立绘小人（蔚蓝档案/明日方舟宿舍风）
       if (entry.ready && entry.canvas) {
@@ -579,38 +731,62 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
       }
     }
 
-    // 6. 昼夜光影氛围叠层 + 壁炉/台灯暖光
-    const fireFlicker = 0.22 + 0.08 * Math.sin(tick * 0.2);
+    // 6. 昼夜光影氛围叠层 + 精准对位的壁炉/台灯/吧台暖光
+    const fireFlicker = 0.24 + 0.08 * Math.sin(tick * 0.18);
     if (phase === 'morning') {
-      ctx.fillStyle = 'rgba(210, 238, 255, 0.07)';
+      ctx.fillStyle = 'rgba(210, 238, 255, 0.06)';
       ctx.fillRect(0, 0, W, H);
     } else if (phase === 'sunset') {
-      ctx.fillStyle = 'rgba(205, 92, 34, 0.14)';
+      ctx.fillStyle = 'rgba(212, 96, 36, 0.13)';
       ctx.fillRect(0, 0, W, H);
-    } else if (phase === 'night') {
-      ctx.fillStyle = 'rgba(14, 22, 52, 0.42)';
-      ctx.fillRect(0, 0, W, H);
-      // 深夜壁炉暖橙光晕 + 3 盏书桌暖台灯
-      const gFire = ctx.createRadialGradient(820, 275, 16, 820, 275, 210);
-      gFire.addColorStop(0, `rgba(255, 165, 68, ${fireFlicker + 0.16})`);
-      gFire.addColorStop(1, 'rgba(255, 165, 68, 0)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const gFire = ctx.createRadialGradient(806, 316, 12, 806, 316, 175);
+      gFire.addColorStop(0, `rgba(255, 165, 72, ${fireFlicker * 0.7})`);
+      gFire.addColorStop(1, 'rgba(255, 165, 72, 0)');
       ctx.fillStyle = gFire;
-      ctx.fillRect(600, 60, 440, 430);
+      ctx.fillRect(620, 140, 380, 360);
+      ctx.restore();
+    } else if (phase === 'night') {
+      ctx.fillStyle = 'rgba(12, 20, 48, 0.48)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      // 深夜壁炉暖橙火光（精准对位壁炉膛 806, 316）
+      const gFire = ctx.createRadialGradient(806, 316, 14, 806, 316, 250);
+      gFire.addColorStop(0, `rgba(255, 168, 72, ${fireFlicker + 0.28})`);
+      gFire.addColorStop(0.5, `rgba(255, 132, 48, ${fireFlicker * 0.6})`);
+      gFire.addColorStop(1, 'rgba(255, 120, 40, 0)');
+      ctx.fillStyle = gFire;
+      ctx.fillRect(550, 60, 520, 510);
 
+      // 3 盏书桌暖台灯（精准对位桌面左侧灯罩）
       for (const d of DESK_SPOTS) {
-        const gLamp = ctx.createRadialGradient(d.x + 56, d.y - 125, 8, d.x + 56, d.y - 125, 110);
-        gLamp.addColorStop(0, 'rgba(255, 218, 128, 0.28)');
-        gLamp.addColorStop(1, 'rgba(255, 218, 128, 0)');
+        const gLamp = ctx.createRadialGradient(d.lampX, d.lampY, 6, d.lampX, d.lampY, 125);
+        gLamp.addColorStop(0, 'rgba(255, 224, 132, 0.42)');
+        gLamp.addColorStop(0.55, 'rgba(255, 196, 98, 0.16)');
+        gLamp.addColorStop(1, 'rgba(255, 196, 98, 0)');
         ctx.fillStyle = gLamp;
-        ctx.fillRect(d.x - 60, d.y - 240, 230, 230);
+        ctx.fillRect(d.lampX - 130, d.lampY - 130, 260, 260);
       }
+
+      // 吧台暖黄氛围光
+      const gBar = ctx.createRadialGradient(1120, 395, 10, 1120, 395, 190);
+      gBar.addColorStop(0, 'rgba(255, 206, 120, 0.26)');
+      gBar.addColorStop(1, 'rgba(255, 206, 120, 0)');
+      ctx.fillStyle = gBar;
+      ctx.fillRect(920, 200, 360, 390);
+      ctx.restore();
     } else {
       // 午后壁炉微光
-      const gFire = ctx.createRadialGradient(820, 275, 10, 820, 275, 130);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const gFire = ctx.createRadialGradient(806, 316, 10, 806, 316, 145);
       gFire.addColorStop(0, `rgba(255, 170, 75, ${fireFlicker * 0.55})`);
       gFire.addColorStop(1, 'rgba(255, 170, 75, 0)');
       ctx.fillStyle = gFire;
-      ctx.fillRect(680, 140, 280, 270);
+      ctx.fillRect(660, 170, 300, 290);
+      ctx.restore();
     }
 
     // 7. 左下角高清悬停提示条

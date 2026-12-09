@@ -11,7 +11,8 @@ export const DEFAULT_CLAIM_LEASE_MS = 30 * 60 * 1000; // 30 分钟默认路径�
 export const STALE_AGENT_MS = 10 * 60 * 1000;         // 轮询型 MCP 客户端 10 分钟无心跳视为离线
 export const HOOK_IDLE_AGENT_MS = 2 * 60 * 60 * 1000; // DSH / Qoder 零轮询后台钩子端 2 小时静默保活期
 export const MAX_AUTONOMOUS_WAKE_HOPS = 4;            // 无人类介入时连续 AI 互唤熔断阈值（防雪崩刷屏）
-export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'blocked', 'done'];
+export const MAX_NO_PROGRESS_TURNS = 3;               // 工作房无真实进展（无测试通过/无结单/无人类介入）的纯讨论上限
+export const TASK_STATUSES = ['todo', 'in_progress', 'verifying', 'review', 'blocked', 'escalated', 'done'];
 export const MESSAGE_KINDS = ['handoff', 'question', 'review', 'blocker', 'info'];
 export const FLOOR_MODES = ['moderated', 'strict', 'open'];
 
@@ -134,6 +135,8 @@ export function emptyRoomState(roomId, { projectName = roomId, workspace = null,
     quietActive: false,
     quietAfterSeq: 0,
     autonomousWakeHops: 0,
+    noProgressTurns: 0,
+    harnessMode: 'idle',
   };
 }
 
@@ -179,13 +182,32 @@ export function applyEventToState(state, ev) {
   }
 
   const isHumanEvent = ev.from === 'human' || String(ev.from || '').includes('human');
+  const isSystemEvent = ev.from === 'system';
   if (isHumanEvent && ev.type !== 'room.quiet' && ev.type !== 'floor.set' && ev.type !== 'agent.remove' && ev.type !== 'agent.role') {
     state.quietActive = false;
+    if (state.harnessMode === 'converging' || state.harnessMode === 'paused_for_human') {
+      state.harnessMode = 'running';
+    }
   }
-  if (isHumanEvent || ev.type.startsWith('task.') || ev.type === 'room.quiet' || ev.type === 'room.archive') {
+  if (isHumanEvent || ev.type.startsWith('task.') || ev.type === 'room.quiet' || ev.type === 'room.archive' || ev.type === 'harness.resume') {
     state.autonomousWakeHops = 0;
-  } else if (ev.type === 'message' && Array.isArray(ev.wakeTargets) && ev.wakeTargets.length > 0) {
+  } else if (ev.type === 'message' && !isSystemEvent && Array.isArray(ev.wakeTargets) && ev.wakeTargets.length > 0) {
     state.autonomousWakeHops = (state.autonomousWakeHops || 0) + 1;
+  }
+
+  // 纯讨论空转计数：仅人类发话、任务结单/验过、收声/归档/恢复时清零；单纯修改任务描述不清零！
+  if (
+    isHumanEvent ||
+    ev.type === 'task.done' ||
+    ev.type === 'task.approve' ||
+    ev.type === 'task.verify_pass' ||
+    ev.type === 'room.quiet' ||
+    ev.type === 'room.archive' ||
+    ev.type === 'harness.resume'
+  ) {
+    state.noProgressTurns = 0;
+  } else if (ev.type === 'message' && !isSystemEvent && state.roomId !== 'lounge') {
+    state.noProgressTurns = (state.noProgressTurns || 0) + 1;
   }
 
   switch (ev.type) {
@@ -334,11 +356,29 @@ export function applyEventToState(state, ev) {
       }
       break;
     }
+    case 'harness.alert': {
+      if (d.harnessMode && ['idle', 'running', 'converging', 'paused_for_human'].includes(d.harnessMode)) {
+        state.harnessMode = d.harnessMode;
+      }
+      break;
+    }
+    case 'harness.resume': {
+      state.noProgressTurns = 0;
+      state.autonomousWakeHops = 0;
+      state.harnessMode = 'running';
+      if (d.taskId && state.tasks[d.taskId]) {
+        Object.assign(state.tasks[d.taskId], d.patch || {}, { updatedAt: ev.ts, updatedSeq: ev.seq });
+      }
+      break;
+    }
     case 'task.claim':
     case 'task.reopen':
     case 'task.update':
     case 'task.block':
     case 'task.submit_review':
+    case 'task.verify_pass':
+    case 'task.verify_fail':
+    case 'task.escalate':
     case 'task.request_changes':
     case 'task.approve':
     case 'task.done': {
@@ -532,7 +572,8 @@ export function formatRoomView(state, { agentId, now = Date.now(), liveWaitAgent
     const h = String(ag.host || '').toLowerCase();
     const isHookCapable = h === 'dsh';
     const isLiveSocket = hasLiveRegistry && liveWaitAgentIds.has(ag.id);
-    const recentlyWorking = ag.status === 'working' && (now - (ag.lastSeenAt || 0) < 25_000);
+    const workGraceMs = isHookCapable ? 180_000 : 90_000;
+    const recentlyWorking = ag.status === 'working' && (now - (ag.lastSeenAt || 0) < workGraceMs);
 
     let effectiveStatus = ag.status;
     let presenceMode = 'resting';
@@ -600,6 +641,9 @@ export function formatRoomView(state, { agentId, now = Date.now(), liveWaitAgent
     floorMode: state.floorMode || 'moderated',
     quietActive: Boolean(state.quietActive),
     quietAfterSeq: state.quietAfterSeq || 0,
+    noProgressTurns: state.noProgressTurns || 0,
+    maxNoProgressTurns: MAX_NO_PROGRESS_TURNS,
+    harnessMode: state.harnessMode || 'idle',
     context: state.context,
     agents,
     kicked,
@@ -786,8 +830,12 @@ export function syncRoom(options = {}) {
     const cursorBefore = ag ? (ag.lastReadSeq ?? 0) : (typeof options.fromSeq === 'number' ? options.fromSeq - 1 : 0);
     const events = readRoomEvents(resolved, { fromSeq: cursorBefore + 1, limit });
     if (ag) {
+      const hadUnread = state.lastSeq > (ag.lastReadSeq || 0);
       ag.lastReadSeq = state.lastSeq;
       ag.lastSeenAt = Date.now();
+      if (hadUnread && ag.status !== 'offline') {
+        ag.status = 'working';
+      }
       if (state.quietActive) ag.syncedAfterQuiet = true;
       writeJsonAtomic(stateFile, state);
     }
@@ -878,6 +926,9 @@ export function mutateTask(options = {}) {
             dependsOn: options.dependsOn,
             paths: options.paths,
             reviewer: options.reviewer,
+            verifyCmd: options.verifyCmd,
+            verifyTimeoutMs: options.verifyTimeoutMs,
+            maxRetries: options.maxRetries,
           }];
 
       let nextNum = state.nextTaskNum || 1;
@@ -907,6 +958,12 @@ export function mutateTask(options = {}) {
           paths: Array.isArray(item.paths) ? item.paths.map(normClaimPath).filter(p => p !== undefined) : [],
           result: '',
           reviewNote: '',
+          verifyCmd: typeof item.verifyCmd === 'string' ? item.verifyCmd.trim().slice(0, 300) : '',
+          verifyTimeoutMs: Math.min(300_000, Math.max(5_000, Number(item.verifyTimeoutMs) || 60_000)),
+          maxRetries: Math.min(10, Math.max(1, Number(item.maxRetries) || 3)),
+          retryCount: 0,
+          lastVerify: null,
+          escalationReason: '',
           createdAt: now,
         });
       }
@@ -988,6 +1045,9 @@ export function mutateTask(options = {}) {
       if (typeof options.role === 'string' && options.role.trim()) patch.role = normalizeRole(options.role);
       if (options.assignee !== undefined) patch.assignee = options.assignee || null;
       if (options.reviewer !== undefined) patch.reviewer = options.reviewer || null;
+      if (typeof options.verifyCmd === 'string') patch.verifyCmd = options.verifyCmd.trim().slice(0, 300);
+      if (options.verifyTimeoutMs !== undefined) patch.verifyTimeoutMs = Math.min(300_000, Math.max(5_000, Number(options.verifyTimeoutMs) || 60_000));
+      if (options.maxRetries !== undefined) patch.maxRetries = Math.min(10, Math.max(1, Number(options.maxRetries) || 3));
       if (typeof options.status === 'string' && TASK_STATUSES.includes(options.status)) patch.status = options.status;
 
       const wake = normalizeTargets(options.notify, []);
@@ -1020,40 +1080,57 @@ export function mutateTask(options = {}) {
     if (action === 'submit_review') {
       const result = typeof options.result === 'string' ? options.result : cur.result;
       const reviewerTarget = options.reviewer || cur.reviewer;
+      const effectiveVerifyCmd = typeof options.verifyCmd === 'string'
+        ? options.verifyCmd.trim().slice(0, 300)
+        : (cur.verifyCmd || '');
+      const needsVerify = Boolean(effectiveVerifyCmd && resolved.roomId !== 'lounge');
       const hasDedicatedReviewer = Object.values(state.agents || {}).some(
         ag => normalizeRole(ag.role) === 'reviewer' && ag.effectiveStatus !== 'offline' && ag.status !== 'offline',
       );
-      const wake = reviewerTarget
+      const reviewWake = reviewerTarget
         ? [reviewerTarget]
         : (hasDedicatedReviewer ? ['@reviewer'] : ['@reviewer', '@lead']);
+      const wake = needsVerify ? [] : reviewWake;
       const patch = {
-        status: 'review',
+        status: needsVerify ? 'verifying' : 'review',
         result,
         ...(options.reviewer ? { reviewer: options.reviewer } : {}),
+        ...(typeof options.verifyCmd === 'string' ? { verifyCmd: effectiveVerifyCmd } : {}),
       };
       const ev = commitEvent(resolved, state, {
         type: 'task.submit_review',
         from,
         to: normalizeTargets(wake),
         wakeTargets: normalizeTargets(wake),
-        summary: `${from} submitted ${taskId} for review`,
-        data: { taskId, patch, releaseTaskClaims: true },
+        summary: needsVerify
+          ? `${from} submitted ${taskId} — running verifyCmd`
+          : `${from} submitted ${taskId} for review`,
+        data: { taskId, patch, releaseTaskClaims: true, needsVerify },
       });
       return { event: ev, task: state.tasks[taskId], room: formatRoomView(state, { agentId: from }) };
     }
 
     if (action === 'request_changes') {
       const reviewNote = String(options.reviewNote || options.result || 'Changes requested').trim();
-      const wake = cur.assignee ? [cur.assignee] : ['@' + normalizeRole(cur.role)];
+      const nextRetry = (Number(cur.retryCount) || 0) + 1;
+      const maxRetries = Math.max(1, Number(cur.maxRetries) || 3);
+      const hitLimit = nextRetry >= maxRetries;
+      const wake = hitLimit
+        ? []
+        : (cur.assignee ? [cur.assignee] : ['@' + normalizeRole(cur.role)]);
       const ev = commitEvent(resolved, state, {
-        type: 'task.request_changes',
+        type: hitLimit ? 'task.escalate' : 'task.request_changes',
         from,
         to: normalizeTargets(wake),
         wakeTargets: normalizeTargets(wake),
-        summary: `${from} requested changes on ${taskId}: ${reviewNote.slice(0, 80)}`,
+        summary: hitLimit
+          ? `${taskId} 达到最大返工上限（${nextRetry}/${maxRetries}），已升级待人类拍板`
+          : `${from} requested changes on ${taskId}: ${reviewNote.slice(0, 80)}`,
         data: {
           taskId,
-          patch: { status: 'in_progress', reviewNote, reviewer: from },
+          patch: hitLimit
+            ? { status: 'escalated', retryCount: nextRetry, reviewNote, reviewer: from, escalationReason: `返工次数达到上限（${nextRetry}/${maxRetries}）：${reviewNote.slice(0, 120)}` }
+            : { status: 'in_progress', retryCount: nextRetry, reviewNote, reviewer: from },
         },
       });
       return { event: ev, task: state.tasks[taskId], room: formatRoomView(state, { agentId: from }) };
@@ -1376,6 +1453,8 @@ export function postMessage(options = {}) {
     if (!isHuman) {
       if (kind === 'info' && !options.wake) {
         wakeTargets = [];
+      } else if (resolved.roomId !== 'lounge' && (state.harnessMode === 'paused_for_human' || state.harnessMode === 'converging')) {
+        wakeTargets = [];
       } else if (floorMode === 'strict' && !options.taskId) {
         wakeTargets = [];
       } else if (floorMode === 'moderated' && targets.includes('*') && !options.taskId) {
@@ -1655,5 +1734,182 @@ export async function waitForWake(options = {}) {
         finish({ woke: false, reason: 'aborted' });
       }, { once: true });
     }
+  });
+}
+
+
+/**
+ * 写入一条 Harness 系统告警/收敛卡片（默认不自激唤醒 AI，除非显式指定 wakeTargets，如唤醒主控单轮拍板）。
+ */
+export function emitHarnessAlert(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const code = String(options.code || 'harness_notice').trim();
+    const severity = ['info', 'warn', 'error'].includes(options.severity) ? options.severity : 'warn';
+    const message = String(options.message || '').trim() || 'Harness 状态提醒';
+    const wake = normalizeTargets(options.wakeTargets, []);
+    const harnessMode = ['idle', 'running', 'converging', 'paused_for_human'].includes(options.harnessMode)
+      ? options.harnessMode
+      : null;
+
+    const ev = commitEvent(resolved, state, {
+      type: 'harness.alert',
+      from: 'system',
+      to: wake,
+      wakeTargets: wake,
+      summary: message.slice(0, 120),
+      data: {
+        code,
+        severity,
+        message,
+        taskId: options.taskId || null,
+        hostId: options.hostId || null,
+        ...(harnessMode ? { harnessMode } : {}),
+        ...(options.detail ? { detail: String(options.detail).slice(0, 2000) } : {}),
+      },
+    });
+    return { event: ev, room: formatRoomView(state, { agentId: 'human' }) };
+  });
+}
+
+/**
+ * 记录 Harness 硬验证器（verifyCmd）实跑结果，并按状态机规则自动流转：
+ * - 通过：verifying → review，自动唤醒 reviewer / lead；
+ * - 失败且未达 maxRetries：retryCount++，退回 in_progress，自动带报错尾行打回原 assignee；
+ * - 失败且达到 maxRetries：升级 escalated + 暂停待人类拍板。
+ */
+export function recordTaskVerifyResult(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const taskId = String(options.taskId || '').trim();
+  if (!taskId) throw new ValidationError('taskId is required');
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const cur = state.tasks[taskId];
+    if (!cur) throw new ValidationError(`task "${taskId}" not found`);
+
+    const vr = options.verifyResult && typeof options.verifyResult === 'object' ? options.verifyResult : {};
+    const ok = Boolean(options.ok ?? vr.ok);
+    const lastVerify = {
+      ok,
+      exitCode: Number.isFinite(Number(vr.exitCode)) ? Number(vr.exitCode) : (ok ? 0 : 1),
+      timedOut: Boolean(vr.timedOut),
+      durationMs: Math.max(0, Number(vr.durationMs) || 0),
+      summary: String(vr.summary || (ok ? '验证通过' : '验证失败')).slice(0, 240),
+      outputTail: String(vr.outputTail || '').slice(0, 2000),
+      ranAt: Number(vr.ranAt) || Date.now(),
+    };
+
+    if (ok) {
+      const hasDedicatedReviewer = Object.values(state.agents || {}).some(
+        ag => normalizeRole(ag.role) === 'reviewer' && ag.status !== 'offline',
+      );
+      const wake = cur.reviewer
+        ? [cur.reviewer]
+        : (hasDedicatedReviewer ? ['@reviewer'] : ['@reviewer', '@lead']);
+      const ev = commitEvent(resolved, state, {
+        type: 'task.verify_pass',
+        from: 'system',
+        to: normalizeTargets(wake),
+        wakeTargets: normalizeTargets(wake),
+        summary: `🧪 ${taskId} 自动验证通过（${lastVerify.durationMs}ms），已自动转交审查`,
+        data: {
+          taskId,
+          patch: { status: 'review', lastVerify, escalationReason: '' },
+        },
+      });
+      return { event: ev, task: state.tasks[taskId], escalated: false, room: formatRoomView(state, { agentId: 'human' }) };
+    }
+
+    const nextRetry = (Number(cur.retryCount) || 0) + 1;
+    const maxRetries = Math.max(1, Number(cur.maxRetries) || 3);
+    const hitLimit = nextRetry >= maxRetries;
+    const failHint = `自动验证失败（exit ${lastVerify.exitCode}${lastVerify.timedOut ? ' 超时' : ''}，第 ${nextRetry}/${maxRetries} 次）：\n${lastVerify.outputTail || lastVerify.summary}`;
+
+    if (hitLimit) {
+      const ev = commitEvent(resolved, state, {
+        type: 'task.escalate',
+        from: 'system',
+        to: [],
+        wakeTargets: [],
+        summary: `⚠️ ${taskId} 连续验证失败 ${nextRetry}/${maxRetries} 次，已升级待人类拍板`,
+        data: {
+          taskId,
+          patch: {
+            status: 'escalated',
+            retryCount: nextRetry,
+            lastVerify,
+            reviewNote: failHint,
+            escalationReason: failHint.slice(0, 240),
+          },
+        },
+      });
+      return { event: ev, task: state.tasks[taskId], escalated: true, room: formatRoomView(state, { agentId: 'human' }) };
+    }
+
+    const wake = cur.assignee ? [cur.assignee] : ['@' + normalizeRole(cur.role)];
+    const ev = commitEvent(resolved, state, {
+      type: 'task.verify_fail',
+      from: 'system',
+      to: normalizeTargets(wake),
+      wakeTargets: normalizeTargets(wake),
+      summary: `🧪 ${taskId} 自动验证未通过（第 ${nextRetry}/${maxRetries} 次），已附报错打回 ${wake.join(',')}`,
+      data: {
+        taskId,
+        patch: {
+          status: 'in_progress',
+          retryCount: nextRetry,
+          lastVerify,
+          reviewNote: failHint,
+        },
+      },
+    });
+    return { event: ev, task: state.tasks[taskId], escalated: false, room: formatRoomView(state, { agentId: 'human' }) };
+  });
+}
+
+/**
+ * 人类一键恢复 Harness（清零空转/熔断计数，可选重置指定 escalated 任务并重新唤醒负责人）。
+ */
+export function resumeHarness(options = {}) {
+  const resolved = resolveRoomTarget(options);
+  const from = validateAgentId(options.from || 'human');
+  const { lock } = roomFiles(resolved.roomDir);
+  fs.mkdirSync(resolved.roomDir, { recursive: true });
+
+  return withLock(lock, () => {
+    const state = loadOrInitState(resolved);
+    const taskId = options.taskId ? String(options.taskId).trim() : null;
+    let patch = null;
+    let wake = normalizeTargets(options.wakeTargets, []);
+
+    if (taskId && state.tasks[taskId]) {
+      const cur = state.tasks[taskId];
+      patch = { status: 'in_progress', retryCount: 0, escalationReason: '' };
+      if (!wake.length) {
+        wake = cur.assignee ? [cur.assignee] : ['@' + normalizeRole(cur.role)];
+      }
+    }
+
+    const ev = commitEvent(resolved, state, {
+      type: 'harness.resume',
+      from,
+      to: wake,
+      wakeTargets: wake,
+      summary: taskId
+        ? `${from} 恢复了 Harness 并重启任务 ${taskId}`
+        : `${from} 恢复了 Harness 运行（空转与熔断计数已清零）`,
+      data: {
+        taskId,
+        ...(patch ? { patch } : {}),
+      },
+    });
+    return { event: ev, room: formatRoomView(state, { agentId: from }) };
   });
 }

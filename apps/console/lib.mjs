@@ -28,6 +28,7 @@ import {
   setRoomAgentRole,
   manageClaim,
   postMessage,
+  resumeHarness,
   generateSetupGuide,
   detectHeadlessRunners,
   readWorkerSessions,
@@ -538,13 +539,26 @@ export function getConsoleOverview({
 } = {}) {
   ensureMainRoomExists(home);
   const active = getActiveRoom(home);
-  const rooms = listRoomSummaries(home, { liveWaitByRoom });
   const setup = generateSetupGuide({ mcpScriptPath, shuttleHome: home });
   const headless = detectHeadlessRunners({ userHome });
+  const activeHeadlessInfo = listActiveHeadlessInfo(null);
   const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }).map(h => ({
     ...h,
     headlessAvailable: Boolean(headless[h.id]?.available),
   }));
+  const rooms = listRoomSummaries(home, { liveWaitByRoom }).map(r => {
+    const liveSet = liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(r.roomId) || new Set()) : null;
+    const snap = readRoomSnapshot({ home, room: r.roomId, liveWaitAgentIds: liveSet });
+    if (!snap) return r;
+    const readyCount = (snap.agents || []).filter(a => {
+      const hKey = String(a.host || '').toLowerCase();
+      if (a.effectiveStatus !== 'offline') return true;
+      if (activeHeadlessInfo.some(x => x.roomId === r.roomId && String(x.hostId || '').toLowerCase() === hKey)) return true;
+      if (hKey && headless[hKey]?.available) return true;
+      return false;
+    }).length;
+    return { ...r, onlineCount: readyCount };
+  });
   return {
     home: path.resolve(home).replace(/\\/g, '/'),
     activeRoomId: active.roomId,
@@ -615,9 +629,14 @@ export function getHomeSnapshot({
 } = {}) {
   const personas = readPersonas(home);
   const bulletin = readBulletin(home);
-  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath });
+  const headless = detectHeadlessRunners({ userHome });
+  const hosts = detectLocalHosts({ userHome, shuttleHome: home, mcpScriptPath }).map(h => ({
+    ...h,
+    headlessAvailable: Boolean(headless[h.id]?.available),
+  }));
   const rooms = listRoomSummaries(home, { liveWaitByRoom });
   const activeHeadlessInfo = listActiveHeadlessInfo(null);
+  const nowMs = Date.now();
 
   // 确保内置茶水间（lounge）可读
   let loungeDetail = null;
@@ -635,16 +654,29 @@ export function getHomeSnapshot({
 
   // 聚合每位 AI 在各房间里的实时状态（工作房优先于茶水间）
   const hostLive = {};
+  const roomCache = new Map();
+  for (const r of rooms) {
+    const snap = readRoomSnapshot({
+      home,
+      room: r.roomId,
+      liveWaitAgentIds: liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(r.roomId) || null) : null,
+    });
+    if (!snap) continue;
+    const recentEvents = r.roomId === 'lounge'
+      ? []
+      : readRoomEvents({ home, room: r.roomId }, { limit: 25 });
+    roomCache.set(r.roomId, { room: r, snap, recentEvents });
+  }
+
   for (const h of hosts) {
     const running = activeHeadlessInfo.find(x => String(x.hostId || '').toLowerCase() === h.id) || null;
     let liveRoom = null;
     let liveAgent = null;
-    for (const r of rooms) {
-      const snap = readRoomSnapshot({
-        home,
-        room: r.roomId,
-        liveWaitAgentIds: liveWaitByRoom instanceof Map ? (liveWaitByRoom.get(r.roomId) || null) : null,
-      });
+    let hasActiveTask = false;
+    let hasPendingHumanWork = false;
+    let activeTaskTitle = '';
+
+    for (const { room: r, snap, recentEvents } of roomCache.values()) {
       const ag = (snap?.agents || []).find(a => String(a.host || '').toLowerCase() === h.id);
       if (ag) {
         if (!liveAgent || ag.effectiveStatus === 'working' || (liveAgent.effectiveStatus === 'offline' && ag.effectiveStatus !== 'offline')) {
@@ -652,9 +684,60 @@ export function getHomeSnapshot({
           liveRoom = { roomId: r.roomId, projectName: r.projectName || r.roomId };
         }
       }
+      if (r.roomId === 'lounge') continue;
+
+      // 1) 名下有正在推进的任务（in_progress / verifying）
+      const ownTask = (snap?.tasks || []).find(t => {
+        if (t.status !== 'in_progress' && t.status !== 'verifying') return false;
+        const owner = String(t.assignee || t.owner || '').toLowerCase();
+        if (!owner) return false;
+        return owner === h.id || (ag && owner === String(ag.id || '').toLowerCase()) || owner.startsWith(`${h.id}-`);
+      });
+      if (ownTask) {
+        hasActiveTask = true;
+        activeTaskTitle = ownTask.title || '';
+      }
+
+      // 2) 最近 3 分钟内人类在工作房派活给 TA（@TA 或群发）且 TA 尚未回复该消息
+      if (recentEvents.length) {
+        let lastHumanAssignTs = 0;
+        let lastHostReplyTs = 0;
+        const agIdLow = ag ? String(ag.id || '').toLowerCase() : '';
+        for (const ev of recentEvents) {
+          if (ev.type !== 'message') continue;
+          const fromLow = String(ev.from || '').toLowerCase();
+          const isHostReply = fromLow === h.id || (agIdLow && fromLow === agIdLow) || fromLow.startsWith(`${h.id}-`);
+          if (isHostReply) {
+            if (ev.ts > lastHostReplyTs) lastHostReplyTs = ev.ts;
+            continue;
+          }
+          if (fromLow === 'human' || fromLow.includes('human')) {
+            const targets = Array.isArray(ev.to) ? ev.to.map(x => String(x || '').toLowerCase()) : [];
+            const hit = targets.some(t =>
+              t === '*' ||
+              t === h.id ||
+              t === `@${h.id}` ||
+              (agIdLow && (t === agIdLow || t === `@${agIdLow}`)) ||
+              t.startsWith(`${h.id}-`) ||
+              t.startsWith(`@${h.id}-`)
+            );
+            if (hit && (nowMs - ev.ts) < 180_000 && ev.ts > lastHumanAssignTs) {
+              lastHumanAssignTs = ev.ts;
+            }
+          }
+        }
+        if (lastHumanAssignTs > 0 && lastHumanAssignTs > lastHostReplyTs && (ag || h.connected)) {
+          hasPendingHumanWork = true;
+        }
+      }
     }
     const isLoungeBusy = Boolean(running && running.roomId === 'lounge');
-    const isWorking = Boolean((running && running.roomId !== 'lounge') || (liveAgent && liveAgent.effectiveStatus === 'working' && liveRoom?.roomId !== 'lounge'));
+    const isWorking = Boolean(
+      (running && running.roomId !== 'lounge') ||
+      (liveAgent && liveAgent.effectiveStatus === 'working' && liveRoom?.roomId !== 'lounge') ||
+      hasActiveTask ||
+      hasPendingHumanWork
+    );
     const state = isLoungeBusy
       ? 'lounge'
       : (isWorking ? 'working' : (liveAgent && liveAgent.effectiveStatus !== 'offline' ? 'online' : (h.headlessAvailable ? 'standby' : 'resting')));
@@ -666,7 +749,7 @@ export function getHomeSnapshot({
       installed: h.installed,
       headlessAvailable: h.headlessAvailable,
       state,
-      activity: running?.activity || (state === 'working' ? '正在工位处理任务' : (state === 'lounge' ? '正在茶水间聊天' : '')),
+      activity: running?.activity || (activeTaskTitle ? `正在处理：${activeTaskTitle}` : (state === 'working' ? '正在工位处理任务' : (state === 'lounge' ? '正在茶水间聊天' : ''))),
       roomId: running?.roomId || liveRoom?.roomId || null,
       roomName: liveRoom?.projectName || null,
       agentId: running?.agentId || liveAgent?.id || null,
@@ -986,6 +1069,16 @@ export function handleConsoleAction(action, body = {}, {
   if (action === 'bulletin-delete') {
     const res = deleteBulletinNote(home, body.noteId);
     return { ok: true, ...res };
+  }
+
+  if (action === 'harness-resume') {
+    const out = resumeHarness({
+      ...target,
+      from: humanId,
+      taskId: body.taskId || null,
+      wakeTargets: body.wakeTargets,
+    });
+    return { ok: true, ...out };
   }
 
   if (action === 'lounge-chat') {

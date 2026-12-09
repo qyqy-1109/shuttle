@@ -12,7 +12,7 @@ const DEFAULT_NOTES = [
     id: 'welcome-note-1',
     author: '哈基米',
     authorHost: 'antigravity',
-    text: '欢迎来到 Shuttle 像素小屋！点任意小伙伴可以改角色卡或投喂咖啡，点吧台就能进茶水间开聊～',
+    text: '欢迎来到 Shuttle AI 小屋！点任意小伙伴可以改角色卡或投喂最爱零食，点吧台就能进茶水间开聊～',
     color: 'yellow',
     likes: 1,
     pinned: true,
