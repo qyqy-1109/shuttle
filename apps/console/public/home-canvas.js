@@ -20,24 +20,37 @@ const DESK_SPOTS = [
   { x: 238, y: 468, monX: 213, monY: 291, monW: 72, monH: 45, lampX: 196, lampY: 298 },
   { x: 406, y: 468, monX: 380, monY: 291, monW: 72, monH: 45, lampX: 364, lampY: 298 },
   { x: 576, y: 468, monX: 548, monY: 291, monW: 72, monH: 45, lampX: 528, lampY: 298 },
+  // 第 4 / 5 位同时干活时自动分流到客厅移动办公位与吧台位，不再叠坐
+  { x: 562, y: 618, monX: 0, monY: 0, monW: 0, monH: 0, lampX: 0, lampY: 0 },
+  { x: 1018, y: 542, monX: 0, monY: 0, monW: 0, monH: 0, lampX: 0, lampY: 0 },
 ];
 
+// 茶水间围坐点位（避开高脚凳顶部与右边界，确保名牌与气泡完整可见）
 const LOUNGE_SPOTS = [
-  { x: 966, y: 646 },
-  { x: 1196, y: 636 },
-  { x: 1052, y: 506 },
-  { x: 1136, y: 506 },
-  { x: 1212, y: 506 },
+  { x: 928, y: 618 },
+  { x: 1142, y: 618 },
+  { x: 960, y: 528 },
+  { x: 1068, y: 528 },
+  { x: 842, y: 578 },
 ];
 
-// 分散在小屋各处的自然休息点（避开沙发坐垫与 3 个工位，均衡左右构图）
+// 分散在小屋各处的自然休息点（y <= 630 保证底部名牌绝不被裁切，避开沙发坐垫与 3 个工位）
 const REST_SPOTS = [
-  { x: 556, y: 652 },  // 沙发旁绿地毯边
+  { x: 556, y: 626 },  // 沙发旁绿地毯边
   { x: 742, y: 492 },  // 壁炉前烤火位
-  { x: 1098, y: 510 }, // 咖啡吧台高脚凳旁
-  { x: 966, y: 646 },  // 右下茶桌旁
-  { x: 668, y: 612 },  // 客厅中央暖木地板
+  { x: 1072, y: 530 }, // 咖啡吧台前空地
+  { x: 936, y: 622 },  // 右下茶桌旁
+  { x: 668, y: 598 },  // 客厅中央暖木地板
 ];
+
+function humanizeLoungeActivity(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '在茶水间喝茶闲聊…';
+  if (/恢复会话|上下文|context|session/i.test(s)) return '端着杯子凑过来了…';
+  if (/入席|报到|join|sync/i.test(s)) return '刚进茶水间坐下…';
+  if (/命令|工具|tool|exec|read/i.test(s)) return '正在翻记忆找梗…';
+  return s;
+}
 
 const HOTSPOTS = {
   bulletin: { x: 432, y: 84, w: 218, h: 140, label: '📌 墙上软木留言板 · 点击读写便利贴' },
@@ -329,7 +342,9 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
         actor.tx = spot.x;
         actor.ty = spot.y;
         actor.mode = 'lounge';
-        actor.bubble = live.activity || '茶水间聊天中…';
+        if (actor.bubbleUntil < Date.now()) {
+          actor.bubble = humanizeLoungeActivity(live.activity);
+        }
       } else {
         const spot = REST_SPOTS[sofaIdx % REST_SPOTS.length];
         sofaIdx++;
@@ -345,8 +360,8 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
 
   function pickWanderTarget(self) {
     for (let attempt = 0; attempt < 14; attempt++) {
-      const cx = 210 + Math.floor(Math.random() * 720);
-      const cy = 472 + Math.floor(Math.random() * 176);
+      const cx = 210 + Math.floor(Math.random() * 690);
+      const cy = 472 + Math.floor(Math.random() * 150);
       // 避开沙发坐垫区域（x < 525 且 y > 515）
       if (cx < 525 && cy > 515) continue;
       let tooClose = false;
@@ -505,6 +520,19 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
 
   function drawLiveCorkboardNotes(notes, hovered) {
     const b = HOTSPOTS.bulletin;
+    // 先铺一层干净的暖软木内底，盖掉底图里画死的假便利贴，只呈现真实便利贴
+    ctx.save();
+    const corkGrad = ctx.createLinearGradient(b.x + 8, b.y + 8, b.x + 8, b.y + b.h - 8);
+    corkGrad.addColorStop(0, '#c89762');
+    corkGrad.addColorStop(1, '#b8834d');
+    ctx.fillStyle = corkGrad;
+    drawRoundedRect(ctx, b.x + 8, b.y + 8, b.w - 16, b.h - 16, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(72, 42, 18, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
     if (hovered) {
       drawZoneHighlight(b, 8);
     }
@@ -604,7 +632,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
     // 2. 动态环境细节：工作电脑屏幕亮绿光、壁炉火光呼吸、茶水间咖啡机蒸汽
     const workingCount = [...actors.values()].filter(a => a.mode === 'work').length;
     DESK_SPOTS.forEach((d, idx) => {
-      if (idx < workingCount) {
+      if (idx < workingCount && d.monW > 0) {
         const pulse = 0.55 + 0.25 * Math.sin(tick * 0.12 + idx);
         ctx.fillStyle = `rgba(110, 238, 165, ${pulse})`;
         ctx.fillRect(d.monX, d.monY, d.monW, d.monH);
@@ -762,6 +790,7 @@ export function createPixelHomeController(canvas, { onSelectPersona, onSelectZon
 
       // 3 盏书桌暖台灯（精准对位桌面左侧灯罩）
       for (const d of DESK_SPOTS) {
+        if (!d.lampX) continue;
         const gLamp = ctx.createRadialGradient(d.lampX, d.lampY, 6, d.lampX, d.lampY, 125);
         gLamp.addColorStop(0, 'rgba(255, 224, 132, 0.42)');
         gLamp.addColorStop(0.55, 'rgba(255, 196, 98, 0.16)');

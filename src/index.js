@@ -15,20 +15,13 @@ export {
 } from './workspace.js';
 
 export {
-  DEFAULT_CLAIM_LEASE_MS,
   STALE_AGENT_MS,
-  MAX_AUTONOMOUS_WAKE_HOPS,
-  MAX_NO_PROGRESS_TURNS,
-  TASK_STATUSES,
+  HOOK_IDLE_AGENT_MS,
   MESSAGE_KINDS,
-  FLOOR_MODES,
-  QODER_DOORBELL_FILENAME,
-  ensureDoorbellFile,
   normalizeRole,
   validateAgentId,
   normalizeTargets,
   emptyRoomState,
-  areDependenciesMet,
   applyEventToState,
   readRoomEvents,
   rebuildRoomState,
@@ -39,57 +32,62 @@ export {
   setAgentPresence,
   syncRoom,
   updateContext,
-  mutateTask,
   archiveRoomRound,
-  quietRoom,
-  setFloorMode,
-  removeRoomAgent,
-  inviteRoomAgent,
-  setRoomAgentRole,
-  findKickRecord,
-  manageClaim,
   postMessage,
-  emitHarnessAlert,
-  recordTaskVerifyResult,
-  resumeHarness,
   eventWakesAgent,
   waitForWake,
 } from './room.js';
 
 export {
   DEFAULT_VERIFY_TIMEOUT_MS,
-  TASK_STALL_MS,
-  DSH_NO_RESPONSE_MS,
-  WATCHDOG_INTERVAL_MS,
-  isHarnessRoom,
+  runGitSafe,
+  getWorkspaceGitDiff,
+  createIsolatedWorktree,
+  removeIsolatedWorktree,
+  syncWorktreeChangesToMain,
   runVerifyCommand,
-  createHarnessEngine,
-} from './harness.js';
+} from './git-sandbox.js';
+
+export {
+  SUPPORTED_PEER_HOSTS,
+  HOST_LABELS,
+  detectHeadlessRunners,
+  parseWorkerStreamLine,
+  extractTextFromStreamJsonLine,
+  runDirectPeerCli,
+} from './cli-runner.js';
+
+export {
+  SHUTTLE_SKILL_MD,
+  generateSetupGuide,
+  detectLocalHosts,
+  connectLocalHost,
+  disconnectLocalHost,
+} from './host-installer.js';
+
+export {
+  readRoomWorkflows,
+  clearRoomWorkflows,
+  runPeerConsult,
+  runRoundtableDebate,
+  runWorktreeArena,
+  applyArenaCandidate,
+  cleanupArenaRun,
+  runLoungeChatReplies,
+} from './workflows.js';
 
 export {
   SUPPORTED_MCP_VERSIONS,
+  SHUTTLE_MCP_INSTRUCTIONS,
   MCP_TOOLS,
-  MCP_PROMPTS,
   createMcpSession,
   startMcpStdioServer,
-  generateSetupGuide,
 } from './mcp.js';
 
 export { canonical, hashLine, GENESIS_HASH } from './canonical.js';
 export { withLock, LockTimeoutError } from './lock.js';
-export { ValidationError, ClaimConflictError, RoomAccessDeniedError } from './errors.js';
-export { normClaimPath, pathsOverlap, pruneExpiredClaims, findRoomClaimConflict } from './claims.js';
-export { hubInfoPath, readHubInfo, ensureHubConnection, callHubRpc, callHubWait } from './hub-client.js';
-export {
-  detectHeadlessRunners,
-  readWorkerSessions,
-  clearWorkerSession,
-  parseWorkerStreamLine,
-  listActiveHeadlessHosts,
-  listActiveHeadlessInfo,
-  killHeadlessForHost,
-  triggerHeadlessWake,
-} from './headless-runner.js';
+export { ValidationError } from './errors.js';
+export { hubInfoPath, readHubInfo, ensureHubConnection, callHubRpc } from './hub-client.js';
 export {
   PERSONA_HOST_IDS,
   DEFAULT_PERSONAS,

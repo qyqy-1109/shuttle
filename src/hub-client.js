@@ -1,14 +1,8 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import {
-  defaultShuttleHome,
-  ClaimConflictError,
-  RoomAccessDeniedError,
-  ValidationError,
-} from './index.js';
+import { defaultShuttleHome } from './workspace.js';
+import { ValidationError } from './errors.js';
 
 export function hubInfoPath(home = defaultShuttleHome()) {
   return path.join(path.resolve(home), 'hub.json');
@@ -91,7 +85,7 @@ async function isHubAlive(info) {
       pathname: '/api/hub/ping',
       method: 'GET',
       token: info.token,
-      timeoutMs: 400,
+      timeoutMs: 350,
     });
     return res.status === 200 && res.data?.ok === true;
   } catch {
@@ -99,53 +93,16 @@ async function isHubAlive(info) {
   }
 }
 
-export async function ensureHubConnection({ home = defaultShuttleHome(), env = process.env } = {}) {
-  const resolvedHome = path.resolve(home);
-  let info = readHubInfo(resolvedHome);
+export async function ensureHubConnection({ home = defaultShuttleHome() } = {}) {
+  const info = readHubInfo(path.resolve(home));
   if (info && await isHubAlive(info)) {
     return info;
   }
-
-  // 在隔离单元测试（未显式拉起 server.mjs）中不自动派生后台守护进程，避免残留测试孤儿进程
-  if (env.NODE_TEST_CONTEXT || env.SHUTTLE_NO_AUTO_CONSOLE === '1') {
-    return null;
-  }
-
-  try {
-    const serverScript = fileURLToPath(new URL('../apps/console/server.mjs', import.meta.url));
-    const port = Number(env.SHUTTLE_CONSOLE_PORT || 7317);
-    const child = spawn(process.execPath, [serverScript, '--home', resolvedHome, '--port', String(port)], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
-
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 80));
-      info = readHubInfo(resolvedHome);
-      if (info && await isHubAlive(info)) return info;
-    }
-  } catch { /* ignore */ }
   return null;
 }
 
-function rehydrateHubError(status, data) {
-  if (status === 409 && data?.conflict) {
-    throw new ClaimConflictError(data.conflict);
-  }
-  if (status === 403 && data?.kickRecord !== undefined) {
-    throw new RoomAccessDeniedError(data.kickRecord);
-  }
-  if (status === 400) {
-    throw new ValidationError(data?.error || 'Bad request');
-  }
-  throw new Error(data?.error || `Hub RPC failed with HTTP ${status}`);
-}
-
-export async function callHubRpc(op, params = {}, { home = defaultShuttleHome(), env = process.env, fallback } = {}) {
-  const hub = await ensureHubConnection({ home, env });
+export async function callHubRpc(op, params = {}, { home = defaultShuttleHome(), fallback } = {}) {
+  const hub = await ensureHubConnection({ home });
   if (!hub) {
     if (typeof fallback === 'function') return fallback();
     throw new Error('Shuttle Hub daemon is unavailable');
@@ -167,40 +124,8 @@ export async function callHubRpc(op, params = {}, { home = defaultShuttleHome(),
   }
 
   if (res.status >= 400) {
-    rehydrateHubError(res.status, res.data);
-  }
-  return res.data;
-}
-
-export async function callHubWait(params = {}, { home = defaultShuttleHome(), env = process.env, signal, fallback } = {}) {
-  const hub = await ensureHubConnection({ home, env });
-  if (!hub) {
-    if (typeof fallback === 'function') return fallback();
-    throw new Error('Shuttle Hub daemon is unavailable');
-  }
-
-  const waitMs = Number(params.timeoutMs || 55_000);
-  let res;
-  try {
-    res = await httpJsonRequest({
-      port: hub.port,
-      pathname: '/api/agent/wait',
-      method: 'POST',
-      token: hub.token,
-      body: params,
-      timeoutMs: waitMs + 10_000,
-      signal,
-    });
-  } catch (err) {
-    if (err.code === 'ABORT_ERR') {
-      return { woke: false, reason: 'aborted' };
-    }
-    if (typeof fallback === 'function') return fallback();
-    throw err;
-  }
-
-  if (res.status >= 400) {
-    rehydrateHubError(res.status, res.data);
+    if (res.status === 400) throw new ValidationError(res.data?.error || 'Bad request');
+    throw new Error(res.data?.error || `Hub RPC failed with HTTP ${res.status}`);
   }
   return res.data;
 }

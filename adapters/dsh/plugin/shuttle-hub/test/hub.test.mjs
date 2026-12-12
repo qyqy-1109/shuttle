@@ -119,7 +119,10 @@ test('DSH shuttle-hub + Qoder MCP collaborate: workspace auto-bind, in-turn wait
   const qoder = createQoderMcpProcess({ home, workspace: ws });
 
   try {
-    assert.equal(dsh.registeredTools.size, 8);
+    assert.equal(dsh.registeredTools.size, 3);
+    assert.ok(dsh.registeredTools.has('shuttle_consult'));
+    assert.ok(dsh.registeredTools.has('shuttle_room'));
+    assert.ok(dsh.registeredTools.has('shuttle_note'));
 
     // 验证 Qoder 协议版本协商与 resources/list 零报错探测
     const initRes = await qoder.rpc('initialize', {
@@ -131,15 +134,19 @@ test('DSH shuttle-hub + Qoder MCP collaborate: workspace auto-bind, in-turn wait
     const resList = await qoder.rpc('resources/list');
     assert.deepEqual(resList.resources, []);
 
-    // DSH 不传 workspace 参数也能通过 sessionId 自动定位到同一项目房间！
-    const dshJoin = await dsh.callTool('shuttle_join', { role: 'backend' });
-    const qoderJoin = await qoder.callTool('shuttle_join', { workspace: ws, role: 'frontend' });
-    assert.equal(dshJoin.room.roomId, qoderJoin.room.roomId);
+    // DSH 不传 workspace 参数也能通过 sessionId 在调用 shuttle_room 时自动定位并挂载冷唤醒监听！
+    const dshStatus = await dsh.callTool('shuttle_room', { action: 'status' });
+    const qoderStatus = await qoder.callTool('shuttle_room', { action: 'status', workspace: ws });
+    assert.equal(dshStatus.room.roomId, qoderStatus.room.roomId);
 
-    // 1. DSH 处于空闲态（未调用 shuttle_wait）：Qoder 发送 @backend 交接 -> 自动触发 DSH Agent.followup 冷唤醒！
-    await qoder.callTool('shuttle_send', {
-      to: ['@backend'],
-      kind: 'handoff',
+    // 1. DSH 处于空闲态：人类/队友发送 @dsh 消息 -> 自动触发 DSH Agent.followup 冷唤醒并指引使用 shuttle_room！
+    const { postMessage } = await import('../../../../../src/index.js');
+    postMessage({
+      home,
+      room: dshStatus.room.roomId,
+      from: 'human',
+      to: ['@dsh'],
+      kind: 'question',
       text: 'Login form ready, please expose POST /api/login',
     });
 
@@ -150,20 +157,15 @@ test('DSH shuttle-hub + Qoder MCP collaborate: workspace auto-bind, in-turn wait
     assert.equal(dsh.followups.length, 1);
     assert.equal(dsh.followups[0].role, 'user', 'followup must include role="user" for DSH session persistence');
     assert.equal(dsh.followups[0].source.kind, 'shuttle-wake');
-    assert.match(dsh.followups[0].content[0].text, /shuttle_sync/);
+    assert.match(dsh.followups[0].content[0].text, /shuttle_room/);
 
-    // 2. Qoder 进入 shuttle_wait 在岗待命，DSH 完成接口后回传 @frontend -> Qoder 毫秒级唤醒！
-    const qoderWait = qoder.callTool('shuttle_wait', { timeoutSec: 5 });
-    await new Promise(r => setTimeout(r, 60));
-    await dsh.callTool('shuttle_send', {
-      to: ['@frontend'],
-      kind: 'handoff',
+    // 2. DSH 通过极简 shuttle_room(action="reply") 回传消息，Qoder 通过 shuttle_room(action="status") 即可读取
+    await dsh.callTool('shuttle_room', {
+      action: 'reply',
       text: 'POST /api/login is live and tested',
     });
-
-    const qoderWoke = await qoderWait;
-    assert.equal(qoderWoke.woke, true);
-    assert.equal(qoderWoke.events[0].data.text, 'POST /api/login is live and tested');
+    const qoderAfter = await qoder.callTool('shuttle_room', { action: 'status', workspace: ws });
+    assert.ok(qoderAfter.events.some(e => e.data?.text === 'POST /api/login is live and tested'));
   } finally {
     dsh.dispose();
     await qoder.close();

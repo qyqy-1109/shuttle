@@ -5,12 +5,11 @@ import { fileURLToPath } from 'node:url';
 import {
   defaultShuttleHome,
   listRoomSummaries,
-  readRoomSnapshot,
   readHubInfo,
-  syncRoom,
-  postMessage,
+  readRoomWorkflows,
+  startMcpStdioServer,
+  generateSetupGuide,
 } from '../src/index.js';
-import { startMcpStdioServer, generateSetupGuide } from '../src/mcp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -21,16 +20,14 @@ function opt(name, fallback) {
 }
 
 function printHelp() {
-  console.log(`Shuttle — 多 AI 编程工具协同中枢（无需 API Key，连接你本机已装好的 AI 一起干活）
+  console.log(`Shuttle — 极简跨模型审查、会诊与隔离写码工作台
 
 常用命令:
-  shuttle console [--port 7317]    启动网页协同总控台（http://127.0.0.1:7317）
-  shuttle stop                     优雅关闭正在后台运行的协同总控台服务
-  shuttle setup                    打印 5 大 AI 宿主的配置文件路径与一键接入片段
-  shuttle rooms [--home <dir>]     列出当前所有协同房间
-  shuttle status [--room <id>]     查看指定房间状态（目标、在席成员、任务、文件锁）
-  shuttle post <内容> [--to @角色] 从命令行往房间发消息并唤醒目标
-  shuttle mcp                      以 stdio MCP 服务模式运行（由宿主自动调用）`);
+  shuttle console [--port 7317]    启动网页工作台与 AI 小屋（http://127.0.0.1:7317）
+  shuttle stop                     关闭后台运行的 Shuttle 服务
+  shuttle setup                    打印本机 AI 软件的 MCP 接入配置片段
+  shuttle status [--room <id>]     查看当前项目房间与最近会诊/比武记录
+  shuttle mcp                      以 stdio MCP 服务模式运行（仅暴露 3 个极简工具）`);
 }
 
 if (!argv.length || argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') {
@@ -72,15 +69,10 @@ try {
       mcpScriptPath: path.join(here, 'shuttle-mcp.mjs'),
       shuttleHome: home,
     });
-    console.log('推荐直接打开网页总控台（shuttle console）在左侧「本机软件连接」里一键接入。\n手动配置路径参考：');
-    console.log('\n=== 1. Claude Code（终端运行一次，写入 ~/.claude.json）===\n' + guide.claudeCmd);
-    console.log('\n=== 2. Codex（写入 ~/.codex/config.toml）===\n' + guide.codexToml);
-    console.log('\n=== 3. Antigravity（~/.gemini/config/mcp_config.json） / Qoder（~/.qoder-cn/plugins/.../.mcp.json）===\n' + guide.jsonSnippet);
-    console.log('\n=== 4. DSH（通过网页一键接入，自动写入 ~/.dsh/profiles/desktop/cordis.patch.yml）===');
-    console.log('\n=== 5. 常用开局口令 ===');
-    console.log('• [主控]: ' + guide.quickPrompts.lead);
-    console.log('• [开发]: ' + guide.quickPrompts.worker);
-    console.log('• [审查]: ' + guide.quickPrompts.reviewer);
+    console.log('推荐打开网页工作台（shuttle console）在左侧「本机 AI 软件」里一键接入。\n手动配置参考：');
+    console.log('\n=== 1. Claude Code ===\n' + guide.claudeCmd);
+    console.log('\n=== 2. Codex (~/.codex/config.toml) ===\n' + guide.codexToml);
+    console.log('\n=== 3. Antigravity / Qoder (.mcp.json) ===\n' + guide.jsonSnippet);
   } else if (cmd === 'console') {
     const port = Number(opt('port', 7317));
     const noOpen = argv.includes('--no-open');
@@ -115,85 +107,52 @@ try {
     };
 
     if (await isServerUp()) {
-      console.log(`\n✔ Shuttle 协同总控台已在运行：${url}`);
-      console.log('  已为您打开浏览器页面（后台持续运行中）…\n');
+      console.log(`\n✔ Shuttle 工作台已在运行：${url}`);
       await openBrowser();
-      if (!noOpen) await new Promise(r => setTimeout(r, 1200));
       process.exit(0);
     }
 
     const serverScript = path.resolve(here, '..', 'apps', 'console', 'server.mjs');
-    const childArgs = [serverScript, ...argv.slice(1).filter(a => a !== '--no-open' && a !== '--foreground')];
-
     if (foreground) {
-      const child = spawn(process.execPath, childArgs, { stdio: 'inherit' });
-      (async () => {
-        for (let i = 0; i < 40; i++) {
-          if (await isServerUp()) {
-            await openBrowser();
-            return;
-          }
-          await new Promise(r => setTimeout(r, 100));
-        }
-      })();
-      child.on('exit', code => process.exit(code ?? 0));
+      const child = spawn(process.execPath, [serverScript, '--home', home, '--workspace', workspace, '--port', String(port)], {
+        stdio: 'inherit',
+      });
+      setTimeout(() => { openBrowser(); }, 600);
+      child.on('exit', (code) => process.exit(code ?? 0));
     } else {
-      console.log(`\n正在后台启动 Shuttle 多 Agent 协同总控台 (${url})…`);
-      const child = spawn(process.execPath, childArgs, {
+      const child = spawn(process.execPath, [serverScript, '--home', home, '--workspace', workspace, '--port', String(port)], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
       });
       child.unref();
 
+      const deadline = Date.now() + 5000;
       let ready = false;
-      for (let i = 0; i < 50; i++) {
-        if (await isServerUp()) {
-          ready = true;
-          break;
-        }
-        await new Promise(r => setTimeout(r, 100));
+      while (Date.now() < deadline) {
+        if (await isServerUp()) { ready = true; break; }
+        await new Promise(r => setTimeout(r, 120));
       }
-
       if (!ready) {
-        console.error(`✘ 总控台未能在预期时间内监听 ${url}，请检查端口占用或防火墙设置。`);
+        console.error(`✘ 启动超时，请检查端口 ${port} 是否被占用。`);
         process.exit(1);
       }
-
-      console.log(`✔ Shuttle 协同总控台已在后台就绪：${url}`);
-      console.log('  正在打开浏览器（服务已在后台常驻，本窗口将自动收起）…\n');
+      console.log(`\n✔ Shuttle 工作台已启动：${url}\n`);
       await openBrowser();
-      if (!noOpen) await new Promise(r => setTimeout(r, 1200));
       process.exit(0);
     }
-  } else if (cmd === 'rooms') {
-    console.log(JSON.stringify(listRoomSummaries(home), null, 2));
-  } else if (cmd === 'status') {
-    const snap = readRoomSnapshot({ home, room, workspace });
-    if (!snap) {
-      console.log(JSON.stringify({ exists: false, message: 'No collaboration room initialized yet.' }, null, 2));
-    } else {
-      const synced = syncRoom({ home, room: snap.roomId, markRead: false, limit: 10 });
-      console.log(JSON.stringify({ exists: true, ...synced.room, recentEvents: synced.events }, null, 2));
+  } else if (cmd === 'status' || cmd === 'rooms') {
+    const rooms = listRoomSummaries(home);
+    console.log(`Rooms (${rooms.length}):`);
+    for (const r of rooms) {
+      const wfs = readRoomWorkflows(home, r.roomId);
+      console.log(`  • ${r.roomId} (${r.projectName}) ws=${r.workspace || '-'} runs=${wfs.length}`);
     }
-  } else if (cmd === 'post') {
-    const text = argv[1];
-    if (!text || text.startsWith('--')) {
-      console.error('Usage: shuttle post "<message>" [--to @role] [--from human] [--kind handoff]');
-      process.exit(1);
-    }
-    const toRaw = opt('to', '*');
-    const to = toRaw.split(',').map(s => s.trim()).filter(Boolean);
-    const from = opt('from', 'cli-human');
-    const kind = opt('kind', 'handoff');
-    const out = postMessage({ home, room, workspace, from, to, kind, text });
-    console.log(JSON.stringify(out.event, null, 2));
   } else {
-    console.error(JSON.stringify({ error: 'UnknownCommand', message: `Unknown command: ${cmd}` }));
     printHelp();
     process.exit(1);
   }
-} catch (e) {
-  console.error(JSON.stringify({ error: e.name || 'Error', message: e.message }));
+} catch (err) {
+  console.error(`Error: ${err.message || err}`);
   process.exit(1);
 }
