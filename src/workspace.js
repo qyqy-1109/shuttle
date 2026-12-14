@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ValidationError } from './errors.js';
+import { writeJsonAtomic } from './runtime-utils.js';
 
 export const ROOM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const DEFAULT_MAIN_ROOM = 'main';
@@ -150,9 +151,7 @@ export function setActiveRoom(home = defaultShuttleHome(), { roomId, projectName
     workspace: workspace ? String(workspace).replace(/\\/g, '/') : null,
     updatedAt: Date.now(),
   };
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, file);
+  writeJsonAtomic(file, next);
   return next;
 }
 

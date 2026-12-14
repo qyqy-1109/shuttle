@@ -12,9 +12,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   MCP_TOOLS,
+  compactWorkflowForMcp,
   defaultShuttleHome,
   getActiveRoom,
   resolveRoomTarget,
+  readRoomSnapshot,
   joinRoom,
   setAgentPresence,
   formatPersonaPrompt,
@@ -22,17 +24,21 @@ import {
   readBulletin,
   addBulletinNote,
   readRoomWorkflows,
+  cancelWorkflowRun,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
+  startSupervisedRun,
+  executeSupervisedRunbook,
+  applySupervisedRun,
   syncRoom,
   postMessage,
   callHubRpc,
   readRoomEvents,
   eventWakesAgent,
 } from '../../../../src/index.js';
-import { workspaceOfSession } from '../../wake-target.mjs';
+import { workspaceOfSession, decideBinding } from '../../wake-target.mjs';
 
 export const name = 'shuttle-hub';
 export const inject = ['tools', 'agents'];
@@ -169,35 +175,73 @@ export function apply(ctx, config = {}) {
           excludeHost: 'dsh',
           peers: args.peers,
         };
+        if (mode === 'status') {
+          const rid = baseOpts.room || getActiveRoom(shuttleHome).roomId || 'main';
+          const all = readRoomWorkflows(shuttleHome, rid);
+          const hit = args.runId ? all.find(r => r.id === args.runId) : all[0];
+          if (!hit) throw new Error(args.runId ? `未找到任务 "${args.runId}"` : '当前房间暂无任务记录');
+          return compactWorkflowForMcp(hit);
+        }
+        if (mode === 'cancel') {
+          const rid = baseOpts.room || getActiveRoom(shuttleHome).roomId || 'main';
+          if (!args.runId) throw new Error('cancel 模式必须传入 runId');
+          return cancelWorkflowRun({ home: shuttleHome, room: rid, runId: args.runId });
+        }
         if (mode === 'apply' || mode === 'apply_arena') {
+          if (String(args.runId || '').startsWith('S-')) {
+            return applySupervisedRun({
+              home: shuttleHome,
+              room: baseOpts.room,
+              runId: args.runId,
+              force: Boolean(args.force),
+            });
+          }
           return applyArenaCandidate({
             home: shuttleHome,
             room: baseOpts.room,
             runId: args.runId,
             hostId: args.hostId,
+            force: Boolean(args.force),
           });
         }
+        if (mode === 'supervised') {
+          return compactWorkflowForMcp(await startSupervisedRun({
+            ...baseOpts,
+            prompt: args.prompt,
+            verifyCmd: args.verifyCmd || '',
+            pauseAfterPlan: args.pauseAfterPlan,
+            supervisor: args.supervisor || undefined,
+          }));
+        }
+        if (mode === 'resume_supervised') {
+          return compactWorkflowForMcp(await executeSupervisedRunbook({
+            home: shuttleHome,
+            room: baseOpts.room,
+            runId: args.runId,
+            reworkInstruction: args.reworkNote || args.prompt || '',
+          }));
+        }
         if (mode === 'debate') {
-          return runRoundtableDebate({
+          return compactWorkflowForMcp(await runRoundtableDebate({
             ...baseOpts,
             topic: args.prompt,
             rounds: args.rounds ?? 2,
             includeGitDiff: Boolean(args.includeGitDiff),
-          });
+          }));
         }
         if (mode === 'code' || mode === 'arena') {
-          return runWorktreeArena({
+          return compactWorkflowForMcp(await runWorktreeArena({
             ...baseOpts,
             prompt: args.prompt,
             verifyCmd: args.verifyCmd || '',
-          });
+          }));
         }
-        return runPeerConsult({
+        return compactWorkflowForMcp(await runPeerConsult({
           ...baseOpts,
           mode: mode === 'ask' ? 'ask' : 'review',
           prompt: args.prompt || '',
           includeGitDiff: args.includeGitDiff !== undefined ? Boolean(args.includeGitDiff) : (mode !== 'ask'),
-        });
+        }));
       }
 
       case 'shuttle_room': {
@@ -281,7 +325,7 @@ export function apply(ctx, config = {}) {
       name: tool.name,
       description: tool.description,
       parameters: tool.inputSchema,
-      timeoutMs: tool.name === 'shuttle_consult' ? 310_000 : 30_000,
+      timeoutMs: tool.name === 'shuttle_consult' ? 600_000 : 30_000,
       output: {
         schema: { type: 'string' },
         render: (_args, value) => [{ type: 'text', text: value }],
@@ -322,13 +366,10 @@ export function apply(ctx, config = {}) {
       return false;
     };
 
-    const checkColdHumanCall = () => {
-      coldTimer = null;
-      if (effectDisposed) return;
-      const activeRoomId = getActiveRoom(shuttleHome).roomId;
-      if (hasSessionInRoom(activeRoomId)) return;
-      const since = getColdBaseline(activeRoomId);
-      const resolved = resolveRoomTarget({ home: shuttleHome, room: activeRoomId });
+    const checkColdHumanCallForRoom = (targetRoomId) => {
+      if (hasSessionInRoom(targetRoomId)) return;
+      const since = getColdBaseline(targetRoomId);
+      const resolved = resolveRoomTarget({ home: shuttleHome, room: targetRoomId });
       const fresh = readRoomEvents(resolved, { fromSeq: since + 1 });
       if (!fresh.length) return;
       const maxSeq = fresh[fresh.length - 1].seq;
@@ -338,18 +379,36 @@ export function apply(ctx, config = {}) {
         ev => (ev.from === 'human' || String(ev.from || '').includes('human')) && eventWakesAgent(ev, probeProfile),
       );
       if (!humanCalls.length) {
-        coldCursors.set(activeRoomId, maxSeq);
+        coldCursors.set(targetRoomId, maxSeq);
         return;
       }
 
       let list = [];
       try { list = ctx.agents?.list?.() || []; } catch { list = []; }
-      const liveAgent = [...list].reverse().find(a => a && typeof a.followup === 'function');
-      if (!liveAgent) return;
+      const candidates = [...list].reverse().filter(a => a && typeof a.followup === 'function');
+      if (!candidates.length) return;
+
+      // 跨工作区防误改守卫：若工作房间已绑定代码目录，只唤醒同树或归属未知的 DSH 会话，绝不误叫别的项目会话
+      const roomSnap = readRoomSnapshot(resolved);
+      const roomWs = targetRoomId === 'lounge' ? null : (roomSnap?.workspace || null);
+      const allowForeign = process.env.SHUTTLE_WAKE_TARGET_ALLOW_FOREIGN === '1';
+      let liveAgent = null;
+      if (roomWs) {
+        liveAgent = candidates.find((ag) => {
+          const agSid = ag?.session?.id || ag?.sessionId || ag?.id;
+          return decideBinding({ sessionId: agSid, repoRoot: roomWs, home: dshHomeDir, allowForeign }).bind;
+        }) || null;
+        if (!liveAgent) {
+          coldCursors.set(targetRoomId, maxSeq);
+          return;
+        }
+      } else {
+        liveAgent = candidates[0];
+      }
 
       const sid = liveAgent?.session?.id || liveAgent?.sessionId || liveAgent?.id || 'default';
       const prevEntry = sessions.get(sid);
-      if (prevEntry && prevEntry.roomId !== activeRoomId) {
+      if (prevEntry && prevEntry.roomId !== targetRoomId) {
         if (prevEntry.timer) clearTimeout(prevEntry.timer);
         if (prevEntry.watcher) { try { prevEntry.watcher.close(); } catch { /* ignore */ } }
         prevEntry.disposed = true;
@@ -357,12 +416,12 @@ export function apply(ctx, config = {}) {
 
       const joined = joinRoom({
         home: shuttleHome,
-        room: activeRoomId,
+        room: targetRoomId,
         agentId: 'dsh-worker',
         host: 'dsh',
         role: 'worker',
       });
-      setAgentPresence({ home: shuttleHome, room: activeRoomId, agentId: joined.agentId, status: 'waiting' });
+      setAgentPresence({ home: shuttleHome, room: targetRoomId, agentId: joined.agentId, status: 'waiting' });
 
       const entry = {
         sessionId: sid,
@@ -380,13 +439,14 @@ export function apply(ctx, config = {}) {
       sessions.set(sid, entry);
       fallbackSession = entry;
       ensureIdleWatcher(entry);
-      coldCursors.set(activeRoomId, maxSeq);
+      coldCursors.set(targetRoomId, maxSeq);
 
       const summaries = humanCalls.map(ev => {
         const txt = ev.type === 'message' ? `${ev.from} 说: "${ev.data?.text || ''}"` : ev.summary;
         return `• [#${ev.seq}] ${txt}`;
       }).join('\n');
 
+      const personaHint = formatPersonaPrompt(shuttleHome, 'dsh', { mode: targetRoomId === 'lounge' ? 'lounge' : 'work' });
       try {
         liveAgent.followup({
           id: 'shuttle-wake-' + randomUUID(),
@@ -394,14 +454,25 @@ export function apply(ctx, config = {}) {
           content: [{
             type: 'text',
             text: [
-              `[Shuttle 工作台直接呼叫 @DSH] 房间 "${activeRoomId}" 收到来自人类的消息：`,
+              personaHint,
+              `[Shuttle 工作台直接呼叫 @DSH] 房间 "${targetRoomId}" 收到来自人类的消息：`,
               summaries,
-              '⚠️ 请调用 `shuttle_room(action="status")` 查看上下文，处理后**务必调用 `shuttle_room(action="reply", text="...")`** 把你的回答发回工作台！',
-            ].join('\n'),
+              `⚠️ 处理后**务必调用 \`shuttle_room(action="reply", room="${targetRoomId}", text="...")\`** 把你的回答发回房间！`,
+            ].filter(Boolean).join('\n'),
           }],
           source: { kind: 'shuttle-wake' },
         });
       } catch { /* ignore */ }
+    };
+
+    const checkColdHumanCall = () => {
+      coldTimer = null;
+      if (effectDisposed) return;
+      const activeRoomId = getActiveRoom(shuttleHome).roomId;
+      checkColdHumanCallForRoom(activeRoomId);
+      if (activeRoomId !== 'lounge') {
+        checkColdHumanCallForRoom('lounge');
+      }
     };
 
     try {

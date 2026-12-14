@@ -46,9 +46,12 @@ export {
   removeIsolatedWorktree,
   syncWorktreeChangesToMain,
   runVerifyCommand,
+  readWorktreeBaseline,
+  snapshotWorktreeCheckpoint,
 } from './git-sandbox.js';
 
 export {
+  CLI_PEER_HOSTS,
   SUPPORTED_PEER_HOSTS,
   HOST_LABELS,
   detectHeadlessRunners,
@@ -56,6 +59,8 @@ export {
   extractTextFromStreamJsonLine,
   runDirectPeerCli,
 } from './cli-runner.js';
+
+export { invokePeerModel } from './peer-bridge.js';
 
 export {
   SHUTTLE_SKILL_MD,
@@ -68,6 +73,8 @@ export {
 export {
   readRoomWorkflows,
   clearRoomWorkflows,
+  cancelWorkflowRun,
+  reconcileStaleWorkflowRuns,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
@@ -77,12 +84,33 @@ export {
 } from './workflows.js';
 
 export {
+  PROFILE_HOST_IDS,
+  SPEED_TIERS,
+  DEFAULT_PROFILES,
+  readProfiles,
+  updateProfiles,
+  selectRolesByProfile,
+  formatProfilesPromptTable,
+} from './profiles.js';
+
+export {
+  extractJsonObject,
+  startSupervisedRun,
+  executeSupervisedRunbook,
+  applySupervisedRun,
+  cleanupSupervisedRun,
+} from './conductor.js';
+
+export {
   SUPPORTED_MCP_VERSIONS,
   SHUTTLE_MCP_INSTRUCTIONS,
   MCP_TOOLS,
+  compactWorkflowForMcp,
   createMcpSession,
   startMcpStdioServer,
 } from './mcp.js';
+
+export { sleepSync, writeJsonAtomic, readJsonSafe, killProcessTree } from './runtime-utils.js';
 
 export { canonical, hashLine, GENESIS_HASH } from './canonical.js';
 export { withLock, LockTimeoutError } from './lock.js';

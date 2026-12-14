@@ -198,3 +198,31 @@ test('DSH cold call: clicking @dsh in Console when 0 agents joined auto-enrolls 
     fs.rmSync(dshHome, { recursive: true, force: true });
   }
 });
+
+test('DSH cold call cross-workspace guard: refuses to wake foreign-workspace session for a room bound to another repo', async () => {
+  const { postMessage, updateContext } = await import('../../../../../src/index.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-guard-home-'));
+  const dshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-guard-dsh-'));
+  const wsA = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-guard-wsA-'));
+  const wsB = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-guard-wsB-'));
+  const sid = 'session-foreign-A';
+  fs.mkdirSync(path.join(dshHome, 'storages'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dshHome, 'storages', 'workspace.json'),
+    JSON.stringify({ tables: { workspaces: { wA: { path: wsA, sessionIds: [sid] } } } }),
+    'utf8',
+  );
+  updateContext({ home, room: 'main', from: 'human', targetWorkspace: wsB });
+  const dsh = createFakeDshHost({ home, dshHome, sessionId: sid });
+  try {
+    postMessage({ home, room: 'main', from: 'human', to: ['@dsh'], text: '请修改 wsB 代码' });
+    await new Promise(r => setTimeout(r, 260));
+    assert.equal(dsh.followups.length, 0, 'foreign-workspace DSH session must not be woken for wsB');
+  } finally {
+    dsh.dispose();
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(dshHome, { recursive: true, force: true });
+    fs.rmSync(wsA, { recursive: true, force: true });
+    fs.rmSync(wsB, { recursive: true, force: true });
+  }
+});

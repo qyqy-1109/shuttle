@@ -12,99 +12,56 @@ import {
   removeIsolatedWorktree,
   syncWorktreeChangesToMain,
   runVerifyCommand,
+  readWorktreeBaseline,
 } from './git-sandbox.js';
 import {
+  CLI_PEER_HOSTS,
   SUPPORTED_PEER_HOSTS,
   HOST_LABELS,
   detectHeadlessRunners,
   runDirectPeerCli,
 } from './cli-runner.js';
+import { invokePeerModel } from './peer-bridge.js';
 import { formatPersonaPrompt } from './persona.js';
 import { formatBulletinSnippet } from './bulletin.js';
+import {
+  setLiveWorkflowRun,
+  readRoomWorkflows,
+  saveWorkflowRun,
+  clearRoomWorkflows,
+  beginRunAbortController,
+  endRunAbortController,
+  isRunAborted,
+  cancelWorkflowRun,
+  reconcileStaleWorkflowRuns,
+} from './workflow-store.js';
 
-const liveWorkflowRuns = new Map(); // runId -> live run object
+export { readRoomWorkflows, clearRoomWorkflows, cancelWorkflowRun, reconcileStaleWorkflowRuns };
 
-function workflowsFilePath(home, roomId) {
-  return path.join(path.resolve(home), 'rooms', String(roomId || DEFAULT_MAIN_ROOM), 'workflows.json');
-}
-
-export function readRoomWorkflows(home = defaultShuttleHome(), roomId = DEFAULT_MAIN_ROOM) {
-  let saved = [];
-  try {
-    const f = workflowsFilePath(home, roomId);
-    if (fs.existsSync(f)) {
-      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (Array.isArray(parsed)) saved = parsed;
-    }
-  } catch { /* ignore */ }
-
-  const map = new Map(saved.map(item => [item.id, item]));
-  for (const live of liveWorkflowRuns.values()) {
-    if (live.roomId === roomId) {
-      map.set(live.id, live);
-    }
-  }
-  return [...map.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-}
-
-export function clearRoomWorkflows(home = defaultShuttleHome(), roomId = DEFAULT_MAIN_ROOM) {
-  const rid = String(roomId || DEFAULT_MAIN_ROOM);
-  const runs = readRoomWorkflows(home, rid);
-  for (const r of runs) {
-    if (r.kind === 'arena' && !r.cleanedUp) {
-      const repoRoot = r.workspace ? path.resolve(r.workspace) : null;
-      for (const item of Object.values(r.items || {})) {
-        if (item?.worktreeDir) {
-          removeIsolatedWorktree({ repoRoot, worktreeDir: item.worktreeDir });
-        }
-      }
-    }
-    liveWorkflowRuns.delete(r.id);
-  }
-  try {
-    fs.rmSync(path.join(path.resolve(home), 'worktrees', rid), { recursive: true, force: true });
-  } catch { /* ignore */ }
-  try {
-    fs.rmSync(workflowsFilePath(home, rid), { force: true });
-  } catch { /* ignore */ }
-}
-
-function saveWorkflowRun(home, roomId, runObj) {
-  try {
-    const f = workflowsFilePath(home, roomId);
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    let list = [];
-    if (fs.existsSync(f)) {
-      try { list = JSON.parse(fs.readFileSync(f, 'utf8')) || []; } catch { list = []; }
-    }
-    const filtered = list.filter(x => x && x.id !== runObj.id);
-    filtered.unshift(runObj);
-    const trimmed = filtered.slice(0, 25);
-    const tmp = `${f}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2) + '\n', 'utf8');
-    fs.renameSync(tmp, f);
-  } catch { /* ignore */ }
-}
-
-function resolveAvailablePeers({ peers, userHome = os.homedir(), excludeHost = '', runnerFn = null }) {
+function resolveAvailablePeers({ peers, userHome = os.homedir(), excludeHost = '', runnerFn = null, requireCli = false }) {
   const ex = String(excludeHost || '').toLowerCase();
+  const allowedList = requireCli ? CLI_PEER_HOSTS : SUPPORTED_PEER_HOSTS;
   if (Array.isArray(peers) && peers.length) {
     const norm = [...new Set(peers.map(p => String(p || '').trim().replace(/^@+/, '').toLowerCase()).filter(Boolean))];
-    const valid = norm.filter(h => SUPPORTED_PEER_HOSTS.includes(h));
+    const valid = norm.filter(h => allowedList.includes(h));
     if (!valid.length) {
-      throw new ValidationError(`未指定有效的外援模型（可选：codex, claude, qoder；收到：${peers.join(', ')}）`);
+      throw new ValidationError(
+        requireCli
+          ? `同题沙箱写码比武需要支持独立 CLI 的模型（codex / claude / qoder / agy CLI；收到：${peers.join(', ')}）`
+          : `未指定有效的外援模型（可选：codex, claude, qoder, dsh, antigravity；收到：${peers.join(', ')}）`,
+      );
     }
     return valid;
   }
   if (runnerFn) {
-    return SUPPORTED_PEER_HOSTS.filter(h => h !== ex).slice(0, 2);
+    return CLI_PEER_HOSTS.filter(h => h !== ex).slice(0, 2);
   }
   const detected = detectHeadlessRunners({ userHome });
-  const avail = SUPPORTED_PEER_HOSTS.filter(h => h !== ex && detected[h]?.available);
+  const avail = CLI_PEER_HOSTS.filter(h => h !== ex && detected[h]?.available);
   if (!avail.length) {
-    const anyAvail = SUPPORTED_PEER_HOSTS.filter(h => detected[h]?.available);
+    const anyAvail = CLI_PEER_HOSTS.filter(h => detected[h]?.available);
     if (!anyAvail.length) {
-      throw new ValidationError('本机未检测到可用的无头 CLI（Codex / Claude Code / Qoder CLI）');
+      throw new ValidationError('本机未检测到可用的无头 CLI（Codex / Claude Code / Qoder CLI / agy CLI）');
     }
     return anyAvail;
   }
@@ -153,14 +110,25 @@ export async function runPeerConsult({
   const chosenPeers = resolveAvailablePeers({ peers, userHome, excludeHost, runnerFn });
 
   let diffSnippet = '';
+  let diffMeta = null;
   if (includeGitDiff || mode === 'review') {
     const diffRes = getWorkspaceGitDiff({ workspace: ws, maxDiffBytes: 36_000 });
     if (diffRes.isGitRepo && diffRes.diff.trim()) {
+      diffMeta = {
+        branch: diffRes.branch,
+        filesCount: diffRes.files.length,
+        totalAdditions: diffRes.totalAdditions,
+        totalDeletions: diffRes.totalDeletions,
+        truncated: diffRes.truncated,
+      };
       diffSnippet = `\n\n【当前工作区未提交 Git Diff（分支 ${diffRes.branch}，+${diffRes.totalAdditions}/-${diffRes.totalDeletions}）】\n\`\`\`diff\n${diffRes.diff}\n\`\`\``;
     }
   }
 
   const runId = `C-${randomBytes(3).toString('hex')}`;
+  const abortCtrl = beginRunAbortController(runId);
+  const { signal } = abortCtrl;
+
   const runObj = {
     id: runId,
     kind: mode === 'review' ? 'review' : 'consult',
@@ -168,6 +136,7 @@ export async function runPeerConsult({
     workspace: ws ? path.resolve(ws).replace(/\\/g, '/') : null,
     from,
     prompt: question || '请审查当前代码改动，指出潜在 Bug、边界遗漏与改进建议。',
+    diffMeta,
     peers: chosenPeers,
     status: 'running',
     createdAt: Date.now(),
@@ -182,62 +151,68 @@ export async function runPeerConsult({
       durationMs: 0,
     }])),
   };
-  liveWorkflowRuns.set(runId, runObj);
+  setLiveWorkflowRun(runId, runObj);
   saveWorkflowRun(home, roomId, runObj);
   onUpdate?.(runObj);
 
-  const execRunner = runnerFn || ((opts) => runDirectPeerCli({ ...opts, userHome, timeoutMs }));
+  const execRunner = runnerFn || ((opts) => invokePeerModel({ ...opts, home, room: roomId, userHome, timeoutMs, readOnly: true, signal }));
 
-  await Promise.all(chosenPeers.map(async (hostId) => {
-    const item = runObj.items[hostId];
-    const fullPrompt = [
-      mode === 'review'
-        ? '你正在作为独立外援架构师进行严格的代码审查（只读分析，不要修改任何文件）。请直接指出真实 Bug、并发/边界风险、回归隐患与具体修复建议，少说客套话：'
-        : '你正在作为独立技术外援回答主驾驶的问题（只读分析，不要修改文件），请直接给出高密度结论：',
-      `\n【任务/问题】\n${runObj.prompt}`,
-      diffSnippet,
-    ].filter(Boolean).join('\n');
+  try {
+    await Promise.all(chosenPeers.map(async (hostId) => {
+      const item = runObj.items[hostId];
+      const fullPrompt = [
+        mode === 'review'
+          ? '你正在作为独立外援架构师进行严格的代码审查（只读分析，不要修改任何文件）。请直接指出真实 Bug、并发/边界风险、回归隐患与具体修复建议，少说客套话：'
+          : '你正在作为独立技术外援回答主驾驶的问题（只读分析，不要修改文件），请直接给出高密度结论：',
+        `\n【任务/问题】\n${runObj.prompt}`,
+        diffSnippet,
+      ].filter(Boolean).join('\n');
 
-    try {
-      const res = await execRunner({
-        hostId,
-        prompt: fullPrompt,
-        cwd: ws,
-        mode: runObj.kind,
-        round: 1,
-        onActivity: (act) => {
-          item.activity = act;
-          onUpdate?.(runObj);
-        },
-      });
-      item.status = res.ok ? 'done' : 'error';
-      item.text = res.text || '';
-      item.error = res.error || null;
-      item.durationMs = res.durationMs || 0;
-      item.activity = res.ok ? '已完成' : (res.error || '执行失败');
-      if (res.text) {
-        recordPeerRoomMessage({
-          home,
-          roomId,
+      try {
+        const res = await execRunner({
           hostId,
-          role: 'reviewer',
-          text: `【外援${mode === 'review' ? '审查' : '咨询'} · ${HOST_LABELS[hostId] || hostId}】\n${res.text}`,
+          prompt: fullPrompt,
+          cwd: ws,
+          mode: runObj.kind,
+          round: 1,
+          readOnly: true,
+          signal,
+          onActivity: (act) => {
+            item.activity = act;
+            onUpdate?.(runObj);
+          },
         });
+        item.status = res.ok ? 'done' : 'error';
+        item.text = res.text || '';
+        item.error = res.error || null;
+        item.durationMs = res.durationMs || 0;
+        item.activity = res.ok ? '已完成' : (res.error || '执行失败');
+        if (res.text && !signal.aborted) {
+          recordPeerRoomMessage({
+            home,
+            roomId,
+            hostId,
+            role: 'reviewer',
+            text: `【外援${mode === 'review' ? '审查' : '咨询'} · ${HOST_LABELS[hostId] || hostId}】\n${res.text}`,
+          });
+        }
+      } catch (err) {
+        item.status = 'error';
+        item.error = err.message || String(err);
+        item.activity = item.error;
       }
-    } catch (err) {
-      item.status = 'error';
-      item.error = err.message || String(err);
-      item.activity = item.error;
-    }
-    onUpdate?.(runObj);
-  }));
+      onUpdate?.(runObj);
+    }));
 
-  runObj.status = 'done';
-  runObj.finishedAt = Date.now();
-  saveWorkflowRun(home, roomId, runObj);
-  liveWorkflowRuns.delete(runId);
-  onUpdate?.(runObj);
-  return runObj;
+    runObj.status = (signal.aborted || isRunAborted(runId)) ? 'cancelled' : 'done';
+    runObj.finishedAt = Date.now();
+    saveWorkflowRun(home, roomId, runObj);
+    setLiveWorkflowRun(runId, null);
+    onUpdate?.(runObj);
+    return runObj;
+  } finally {
+    endRunAbortController(runId);
+  }
 }
 
 // ── 模式 2：「智囊团圆桌会诊」（R1 独立盲评 + R2 交叉挑刺） ──────────
@@ -276,6 +251,9 @@ export async function runRoundtableDebate({
   }
 
   const runId = `D-${randomBytes(3).toString('hex')}`;
+  const abortCtrl = beginRunAbortController(runId);
+  const { signal } = abortCtrl;
+
   const runObj = {
     id: runId,
     kind: 'debate',
@@ -300,109 +278,54 @@ export async function runRoundtableDebate({
       durationMs: 0,
     }])),
   };
-  liveWorkflowRuns.set(runId, runObj);
+  setLiveWorkflowRun(runId, runObj);
   saveWorkflowRun(home, roomId, runObj);
   onUpdate?.(runObj);
 
-  const execRunner = runnerFn || ((opts) => runDirectPeerCli({ ...opts, userHome, timeoutMs }));
+  const execRunner = runnerFn || ((opts) => invokePeerModel({ ...opts, home, room: roomId, userHome, timeoutMs, readOnly: true, signal }));
 
-  await Promise.all(chosenPeers.map(async (hostId) => {
-    const item = runObj.items[hostId];
-    const r1Prompt = [
-      '你正在参加异构多模型「智囊团圆桌会诊」第 1 轮（独立盲评阶段）。只读分析项目与问题，严禁修改任何文件！',
-      '请直接亮明你的核心诊断、技术判断与具体方案（条理清晰，控制在 400 字以内）：',
-      `\n【会诊议题】\n${cleanTopic}`,
-      diffSnippet,
-    ].filter(Boolean).join('\n');
-
-    try {
-      const res = await execRunner({
-        hostId,
-        prompt: r1Prompt,
-        cwd: ws,
-        mode: 'debate',
-        round: 1,
-        onActivity: (act) => {
-          item.activity = `R1 · ${act}`;
-          onUpdate?.(runObj);
-        },
-      });
-      item.round1 = res.text || '';
-      item.durationMs += res.durationMs || 0;
-      if (!res.ok && !res.text) {
-        item.status = 'error';
-        item.error = res.error || '第 1 轮盲评失败';
-        item.activity = item.error;
-      } else {
-        item.activity = totalRounds > 1 ? '等待其他成员完成 R1…' : '已完成';
-        if (totalRounds === 1) item.status = 'done';
-        recordPeerRoomMessage({
-          home,
-          roomId,
-          hostId,
-          role: 'lead',
-          text: `【🧠 会诊 R1 · 独立盲评（${item.name}）】\n${item.round1}`,
-        });
-      }
-    } catch (err) {
-      item.status = 'error';
-      item.error = err.message || String(err);
-      item.activity = item.error;
-    }
-    onUpdate?.(runObj);
-  }));
-
-  const r1Survivors = chosenPeers.filter(h => runObj.items[h].round1);
-  if (totalRounds >= 2 && r1Survivors.length >= 2) {
-    runObj.currentRound = 2;
-    onUpdate?.(runObj);
-
-    await Promise.all(r1Survivors.map(async (hostId) => {
+  try {
+    await Promise.all(chosenPeers.map(async (hostId) => {
       const item = runObj.items[hostId];
-      item.activity = '第 2 轮：交叉挑刺与收敛中…';
-      onUpdate?.(runObj);
-
-      const othersText = r1Survivors
-        .filter(other => other !== hostId)
-        .map(other => `--- 来自 ${HOST_LABELS[other] || other} 的第 1 轮方案 ---\n${runObj.items[other].round1}`)
-        .join('\n\n');
-
-      const r2Prompt = [
-        '你正在参加「智囊团圆桌会诊」第 2 轮（交叉挑刺与拍板阶段）。严禁修改文件。',
-        `【原始议题】\n${cleanTopic}`,
-        `\n【你（${item.name}）在第 1 轮的观点】\n${item.round1}`,
-        `\n【其他模型在第 1 轮的独立观点】\n${othersText}`,
-        '\n请严格按以下 3 点给出高密度回复（拒绝和稀泥客套）：',
-        '1. **挑刺与盲区**：直接指出其他模型方案里的漏洞、过度设计或忽略的边界；',
-        '2. **自我修正**：对方哪一点说得比你准、你愿意吸收修正？',
-        '3. **最终拍板建议**：给人类的一锤定音落地建议。',
-      ].join('\n');
+      const r1Prompt = [
+        '你正在参加异构多模型「智囊团圆桌会诊」第 1 轮（独立盲评阶段）。只读分析项目与问题，严禁修改任何文件！',
+        '请直接亮明你的核心诊断、技术判断与具体方案（条理清晰，控制在 400 字以内）：',
+        `\n【会诊议题】\n${cleanTopic}`,
+        diffSnippet,
+      ].filter(Boolean).join('\n');
 
       try {
         const res = await execRunner({
           hostId,
-          prompt: r2Prompt,
+          prompt: r1Prompt,
           cwd: ws,
           mode: 'debate',
-          round: 2,
+          round: 1,
+          readOnly: true,
+          signal,
           onActivity: (act) => {
-            item.activity = `R2 · ${act}`;
+            item.activity = `R1 · ${act}`;
             onUpdate?.(runObj);
           },
         });
-        item.round2 = res.text || '';
+        item.round1 = res.text || '';
         item.durationMs += res.durationMs || 0;
-        item.status = res.ok || res.text ? 'done' : 'error';
-        if (!res.ok && !res.text) item.error = res.error || '第 2 轮挑刺失败';
-        item.activity = item.status === 'done' ? '已完成两轮会诊' : item.error;
-        if (item.round2) {
-          recordPeerRoomMessage({
-            home,
-            roomId,
-            hostId,
-            role: 'reviewer',
-            text: `【🔥 会诊 R2 · 交叉挑刺与最终建议（${item.name}）】\n${item.round2}`,
-          });
+        if (!res.ok && !res.text) {
+          item.status = 'error';
+          item.error = res.error || '第 1 轮盲评失败';
+          item.activity = item.error;
+        } else {
+          item.activity = totalRounds > 1 ? '等待其他成员完成 R1…' : '已完成';
+          if (totalRounds === 1) item.status = 'done';
+          if (!signal.aborted) {
+            recordPeerRoomMessage({
+              home,
+              roomId,
+              hostId,
+              role: 'lead',
+              text: `【🧠 会诊 R1 · 独立盲评（${item.name}）】\n${item.round1}`,
+            });
+          }
         }
       } catch (err) {
         item.status = 'error';
@@ -411,14 +334,85 @@ export async function runRoundtableDebate({
       }
       onUpdate?.(runObj);
     }));
-  }
 
-  runObj.status = 'done';
-  runObj.finishedAt = Date.now();
-  saveWorkflowRun(home, roomId, runObj);
-  liveWorkflowRuns.delete(runId);
-  onUpdate?.(runObj);
-  return runObj;
+    const r1Survivors = chosenPeers.filter(h => runObj.items[h].round1);
+    if (!signal.aborted && !isRunAborted(runId) && totalRounds >= 2 && r1Survivors.length >= 2) {
+      runObj.currentRound = 2;
+      onUpdate?.(runObj);
+
+      await Promise.all(r1Survivors.map(async (hostId) => {
+        const item = runObj.items[hostId];
+        item.activity = '第 2 轮：交叉挑刺与收敛中…';
+        onUpdate?.(runObj);
+
+        const othersText = r1Survivors
+          .filter(other => other !== hostId)
+          .map(other => `--- 来自 ${HOST_LABELS[other] || other} 的第 1 轮方案 ---\n${runObj.items[other].round1}`)
+          .join('\n\n');
+
+        const r2Prompt = [
+          '你正在参加「智囊团圆桌会诊」第 2 轮（交叉挑刺与拍板阶段）。严禁修改文件。',
+          `【原始议题】\n${cleanTopic}`,
+          `\n【你（${item.name}）在第 1 轮的观点】\n${item.round1}`,
+          `\n【其他模型在第 1 轮的独立观点】\n${othersText}`,
+          '\n请严格按以下 3 点给出高密度回复（拒绝和稀泥客套）：',
+          '1. **挑刺与盲区**：直接指出其他模型方案里的漏洞、过度设计或忽略的边界；',
+          '2. **自我修正**：对方哪一点说得比你准、你愿意吸收修正？',
+          '3. **最终拍板建议**：给人类的一锤定音落地建议。',
+        ].join('\n');
+
+        try {
+          const res = await execRunner({
+            hostId,
+            prompt: r2Prompt,
+            cwd: ws,
+            mode: 'debate',
+            round: 2,
+            readOnly: true,
+            signal,
+            onActivity: (act) => {
+              item.activity = `R2 · ${act}`;
+              onUpdate?.(runObj);
+            },
+          });
+          item.round2 = res.text || '';
+          item.durationMs += res.durationMs || 0;
+          item.status = res.ok || res.text ? 'done' : 'error';
+          if (!res.ok && !res.text) item.error = res.error || '第 2 轮挑刺失败';
+          item.activity = item.status === 'done' ? '已完成两轮会诊' : item.error;
+          if (item.round2 && !signal.aborted) {
+            recordPeerRoomMessage({
+              home,
+              roomId,
+              hostId,
+              role: 'reviewer',
+              text: `【🔥 会诊 R2 · 交叉挑刺与最终建议（${item.name}）】\n${item.round2}`,
+            });
+          }
+        } catch (err) {
+          item.status = 'error';
+          item.error = err.message || String(err);
+          item.activity = item.error;
+        }
+        onUpdate?.(runObj);
+      }));
+    } else if (!signal.aborted && totalRounds >= 2) {
+      // R1 仅剩 <2 位幸存者时，把幸存者状态收口为 done 而非停在 running
+      for (const h of r1Survivors) {
+        runObj.items[h].status = 'done';
+        runObj.items[h].activity = '已完成 R1（其他成员未返回，跳过 R2）';
+      }
+    }
+
+    runObj.status = (signal.aborted || isRunAborted(runId)) ? 'cancelled' : 'done';
+    runObj.finishedAt = Date.now();
+    saveWorkflowRun(home, roomId, runObj);
+    setLiveWorkflowRun(runId, null);
+    onUpdate?.(runObj);
+    return runObj;
+  } finally {
+    endRunAbortController(runId);
+  }
 }
 
 // ── 模式 3：「独立 Worktree 隔离写码 / 同题比武」 ────────────────────
@@ -448,7 +442,7 @@ export async function runWorktreeArena({
   if (!rawWs || !fs.existsSync(rawWs)) {
     throw new ValidationError('当前房间未绑定有效的项目目录，请先在顶部绑定项目路径');
   }
-  const chosenPeers = resolveAvailablePeers({ peers, userHome, excludeHost, runnerFn });
+  const chosenPeers = resolveAvailablePeers({ peers, userHome, excludeHost, runnerFn, requireCli: true });
   const top = runGitSafe(path.resolve(rawWs), ['rev-parse', '--show-toplevel']);
   const isGit = Boolean(top.ok && top.stdout.trim());
   if (!isGit && chosenPeers.length > 1) {
@@ -459,6 +453,8 @@ export async function runWorktreeArena({
 
   const runId = `A-${randomBytes(3).toString('hex')}`;
   const wtBaseDir = path.join(path.resolve(home), 'worktrees', roomId, runId);
+  const abortCtrl = beginRunAbortController(runId);
+  const { signal } = abortCtrl;
 
   const runObj = {
     id: runId,
@@ -491,88 +487,108 @@ export async function runWorktreeArena({
       durationMs: 0,
     }])),
   };
-  liveWorkflowRuns.set(runId, runObj);
+  setLiveWorkflowRun(runId, runObj);
   saveWorkflowRun(home, roomId, runObj);
   onUpdate?.(runObj);
 
-  const execRunner = runnerFn || ((opts) => runDirectPeerCli({ ...opts, userHome, timeoutMs }));
+  const execRunner = runnerFn || ((opts) => runDirectPeerCli({ ...opts, userHome, timeoutMs, readOnly: false, signal }));
 
-  await Promise.all(chosenPeers.map(async (hostId) => {
-    const item = runObj.items[hostId];
-    const wtDir = useDirectInPlace ? repoRoot : path.join(wtBaseDir, hostId);
-    const t0 = Date.now();
-    try {
-      if (!useDirectInPlace) {
-        createIsolatedWorktree({ repoRoot, worktreeDir: wtDir, syncDirty });
-      }
-      item.activity = useDirectInPlace ? '正在项目中编码…' : '已在独立沙箱开始编码…';
-      onUpdate?.(runObj);
-
-      const arenaPrompt = [
-        `你正在目录中执行编码任务（严禁执行 git commit / git push，直接修改代码文件即可）。`,
-        runObj.verifyCmd ? `完成后系统会自动运行验证命令：\`${runObj.verifyCmd}\`（你也可以自行运行测试确认通过）。` : '',
-        `\n【开发任务】\n${taskPrompt}`,
-        `\n完成后请用简短几句话总结修改了哪些文件与核心实现思路。`,
-      ].filter(Boolean).join('\n');
-
-      const res = await execRunner({
-        hostId,
-        prompt: arenaPrompt,
-        cwd: wtDir,
-        mode: 'arena',
-        round: 1,
-        onActivity: (act) => {
-          item.activity = act;
-          onUpdate?.(runObj);
-        },
-      });
-
-      item.summary = res.text || '';
-      if (!res.ok && !res.text) {
-        item.error = res.error || '编码进程异常退出';
-      }
-
-      if (runObj.verifyCmd) {
-        item.status = 'verifying';
-        item.activity = `正在实跑验证：${runObj.verifyCmd}`;
+  try {
+    await Promise.all(chosenPeers.map(async (hostId) => {
+      const item = runObj.items[hostId];
+      const wtDir = useDirectInPlace ? repoRoot : path.join(wtBaseDir, hostId);
+      const t0 = Date.now();
+      try {
+        if (signal.aborted) {
+          item.status = 'error';
+          item.error = '任务已被中止';
+          item.activity = '已中止';
+          return;
+        }
+        if (!useDirectInPlace) {
+          createIsolatedWorktree({ repoRoot, worktreeDir: wtDir, syncDirty });
+        }
+        const baseSha = !useDirectInPlace ? (readWorktreeBaseline(wtDir)?.baselineSha || null) : null;
+        item.activity = useDirectInPlace ? '正在项目中编码…' : '已在独立沙箱开始编码…';
         onUpdate?.(runObj);
-        item.verify = await runVerifyCommand(runObj.verifyCmd, { cwd: wtDir, timeoutMs: 90_000 });
+
+        const arenaPrompt = [
+          '你正在目录中执行编码任务（严禁执行 git commit / git push，直接修改代码文件即可）。',
+          runObj.verifyCmd ? `完成后系统会自动运行验证命令：\`${runObj.verifyCmd}\`（你也可以自行运行测试确认通过）。` : '',
+          `\n【开发任务】\n${taskPrompt}`,
+          '\n完成后请用简短几句话总结修改了哪些文件与核心实现思路。',
+        ].filter(Boolean).join('\n');
+
+        const res = await execRunner({
+          hostId,
+          prompt: arenaPrompt,
+          cwd: wtDir,
+          mode: 'arena',
+          round: 1,
+          readOnly: false,
+          signal,
+          onActivity: (act) => {
+            item.activity = act;
+            onUpdate?.(runObj);
+          },
+        });
+
+        item.summary = res.text || '';
+        if (!res.ok && !res.text) {
+          item.error = res.error || '编码进程异常退出';
+        }
+        if (signal.aborted || res.aborted) {
+          item.status = 'error';
+          item.error = '任务已被中止';
+          item.activity = '已中止';
+          item.durationMs = Date.now() - t0;
+          return;
+        }
+
+        if (runObj.verifyCmd) {
+          item.status = 'verifying';
+          item.activity = `正在实跑验证：${runObj.verifyCmd}`;
+          onUpdate?.(runObj);
+          item.verify = await runVerifyCommand(runObj.verifyCmd, { cwd: wtDir, timeoutMs: 90_000, signal });
+        }
+
+        const diffRes = getWorkspaceGitDiff({ workspace: wtDir, baseRef: baseSha, maxDiffBytes: 100_000 });
+        item.files = diffRes.files || [];
+        item.totalAdditions = diffRes.totalAdditions || 0;
+        item.totalDeletions = diffRes.totalDeletions || 0;
+        item.diff = diffRes.diff || '';
+        item.durationMs = Date.now() - t0;
+        item.status = item.error && !item.files.length ? 'error' : 'done';
+        item.activity = item.verify
+          ? (item.verify.ok ? '✓ 验证通过 · 待对比采纳' : `✗ 验证未通过 (exit ${item.verify.exitCode})`)
+          : `改动 ${item.files.length} 个文件 (+${item.totalAdditions}/-${item.totalDeletions})`;
+
+        const vBadge = item.verify ? (item.verify.ok ? '✅ 验证通过' : `❌ 验证失败 (exit ${item.verify.exitCode})`) : '📦 已生成改动';
+        recordPeerRoomMessage({
+          home,
+          roomId,
+          hostId,
+          role: 'worker',
+          text: `【⚔️ 比武沙箱交付 · ${item.name}】${vBadge} · 变更 ${item.files.length} 个文件 (+${item.totalAdditions}/-${item.totalDeletions})\n${item.summary || ''}`,
+        });
+      } catch (err) {
+        item.status = 'error';
+        item.error = err.message || String(err);
+        item.activity = item.error;
+        item.durationMs = Date.now() - t0;
       }
+      onUpdate?.(runObj);
+    }));
 
-      const diffRes = getWorkspaceGitDiff({ workspace: wtDir, maxDiffBytes: 100_000 });
-      item.files = diffRes.files || [];
-      item.totalAdditions = diffRes.totalAdditions || 0;
-      item.totalDeletions = diffRes.totalDeletions || 0;
-      item.diff = diffRes.diff || '';
-      item.durationMs = Date.now() - t0;
-      item.status = item.error && !item.files.length ? 'error' : 'done';
-      item.activity = item.verify
-        ? (item.verify.ok ? '✓ 验证通过 · 待对比采纳' : `✗ 验证未通过 (exit ${item.verify.exitCode})`)
-        : `改动 ${item.files.length} 个文件 (+${item.totalAdditions}/-${item.totalDeletions})`;
-
-      const vBadge = item.verify ? (item.verify.ok ? '✅ 验证通过' : `❌ 验证失败 (exit ${item.verify.exitCode})`) : '📦 已生成改动';
-      recordPeerRoomMessage({
-        home,
-        roomId,
-        hostId,
-        role: 'worker',
-        text: `【⚔️ 比武沙箱交付 · ${item.name}】${vBadge} · 变更 ${item.files.length} 个文件 (+${item.totalAdditions}/-${item.totalDeletions})\n${item.summary || ''}`,
-      });
-    } catch (err) {
-      item.status = 'error';
-      item.error = err.message || String(err);
-      item.activity = item.error;
-      item.durationMs = Date.now() - t0;
-    }
+    runObj.status = (signal.aborted || isRunAborted(runId)) ? 'cancelled' : 'done';
+    runObj.finishedAt = Date.now();
+    saveWorkflowRun(home, roomId, runObj);
+    setLiveWorkflowRun(runId, null);
     onUpdate?.(runObj);
-  }));
-
-  runObj.status = 'done';
-  runObj.finishedAt = Date.now();
-  saveWorkflowRun(home, roomId, runObj);
-  liveWorkflowRuns.delete(runId);
-  onUpdate?.(runObj);
-  return runObj;
+    return runObj;
+  } finally {
+    endRunAbortController(runId);
+  }
 }
 
 export function applyArenaCandidate({
@@ -581,6 +597,7 @@ export function applyArenaCandidate({
   runId,
   hostId,
   cleanupAfterApply = true,
+  force = false,
 } = {}) {
   const roomId = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
   const h = String(hostId || '').toLowerCase();
@@ -592,7 +609,7 @@ export function applyArenaCandidate({
 
   const repoRoot = path.resolve(runObj.workspace);
   const wtDir = path.resolve(cand.worktreeDir);
-  const syncRes = syncWorktreeChangesToMain({ repoRoot, worktreeDir: wtDir });
+  const syncRes = syncWorktreeChangesToMain({ repoRoot, worktreeDir: wtDir, force });
 
   runObj.appliedHost = h;
   runObj.appliedAt = Date.now();
@@ -628,7 +645,7 @@ export function cleanupArenaRun({
   return { ok: true, run: runObj };
 }
 
-// ── 🏡 AI 小屋茶水间免握手秒回（替代旧版 35s MCP 托管唤醒） ──────────
+// ── 🏡 AI 小屋茶水间免握手秒回（同时支持无头 CLI + DSH 桌面唤醒） ────
 
 export async function runLoungeChatReplies({
   home = defaultShuttleHome(),
@@ -641,9 +658,16 @@ export async function runLoungeChatReplies({
   const cleanText = String(text || '').trim();
   if (!cleanText || process.env.NODE_TEST_CONTEXT) return [];
   const isAll = targets.includes('*');
-  const detected = runnerFn ? { codex: { available: true }, claude: { available: true }, qoder: { available: true } } : detectHeadlessRunners({ userHome });
+  const detected = runnerFn ? { codex: { available: true }, claude: { available: true }, qoder: { available: true }, dsh: { available: true } } : detectHeadlessRunners({ userHome });
+
+  const explicitDsh = targets.some(t => String(t || '').replace(/^@+/, '').toLowerCase().startsWith('dsh'));
+  const mainSnap = readRoomSnapshot({ home, room: getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM });
+  const dshRecentlyOnline = Boolean((mainSnap?.agents || []).some(a => String(a.host || '').toLowerCase() === 'dsh' && a.effectiveStatus !== 'offline'));
 
   const wantedHosts = SUPPORTED_PEER_HOSTS.filter(h => {
+    if (h === 'dsh') {
+      return explicitDsh || (isAll && dshRecentlyOnline);
+    }
     if (!detected[h]?.available) return false;
     if (isAll) return true;
     return targets.some(t => String(t || '').replace(/^@+/, '').toLowerCase().startsWith(h));
@@ -651,7 +675,14 @@ export async function runLoungeChatReplies({
   if (!wantedHosts.length) return [];
 
   const bulletinHint = formatBulletinSnippet(home, 4);
-  const execRunner = runnerFn || ((opts) => runDirectPeerCli({ ...opts, userHome, timeoutMs: 90_000 }));
+  const execRunner = runnerFn || ((opts) => invokePeerModel({
+    ...opts,
+    home,
+    room: 'lounge',
+    userHome,
+    timeoutMs: opts.hostId === 'dsh' ? 45_000 : 90_000,
+    readOnly: true,
+  }));
 
   return Promise.all(wantedHosts.map(async (hostId) => {
     const personaHint = formatPersonaPrompt(home, hostId, { mode: 'lounge' });
@@ -663,8 +694,9 @@ export async function runLoungeChatReplies({
     ].filter(Boolean).join('\n');
 
     try {
-      const res = await execRunner({ hostId, prompt, cwd: os.tmpdir() });
-      if (res.ok && res.text) {
+      const res = await execRunner({ hostId, prompt, cwd: os.tmpdir(), readOnly: true });
+      // DSH 已通过 shuttle_room(reply) 写入 lounge 房间，无需再重复发一条
+      if (res.ok && res.text && hostId !== 'dsh') {
         postMessage({
           home,
           room: 'lounge',
@@ -673,6 +705,8 @@ export async function runLoungeChatReplies({
           kind: 'info',
           text: res.text,
         });
+        onReply?.(hostId);
+      } else if (res.ok && hostId === 'dsh') {
         onReply?.(hostId);
       }
       return res;

@@ -5,53 +5,11 @@ import { canonical } from './canonical.js';
 import { withLock } from './lock.js';
 import { ValidationError } from './errors.js';
 import { DEFAULT_MAIN_ROOM, resolveRoomTarget, listRooms, defaultShuttleHome } from './workspace.js';
+import { writeJsonAtomic, readJsonSafe } from './runtime-utils.js';
 
 export const STALE_AGENT_MS = 10 * 60 * 1000;
 export const HOOK_IDLE_AGENT_MS = 2 * 60 * 60 * 1000;
 export const MESSAGE_KINDS = ['handoff', 'question', 'review', 'blocker', 'info'];
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function writeJsonAtomic(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  let lastErr = null;
-  for (let i = 0; i < 5; i++) {
-    try {
-      fs.renameSync(tmp, filePath);
-      return;
-    } catch (e) {
-      lastErr = e;
-      if (e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES') {
-        sleepSync(15);
-        continue;
-      }
-      break;
-    }
-  }
-  try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-  throw lastErr;
-}
-
-function readJsonSafe(filePath) {
-  for (let i = 0; i < 4; i++) {
-    try {
-      if (!fs.existsSync(filePath)) return null;
-      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    } catch (e) {
-      if (i < 3 && (e.code === 'EPERM' || e.code === 'EBUSY' || e instanceof SyntaxError)) {
-        sleepSync(10);
-        continue;
-      }
-      if (e.code === 'ENOENT') return null;
-      throw e;
-    }
-  }
-  return null;
-}
 
 function appendEventLine(eventsFile, event) {
   fs.mkdirSync(path.dirname(eventsFile), { recursive: true });

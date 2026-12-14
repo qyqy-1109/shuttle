@@ -1,17 +1,26 @@
 import { fileURLToPath } from 'node:url';
 import { ValidationError } from './errors.js';
-import { defaultShuttleHome } from './workspace.js';
+import { defaultShuttleHome, getActiveRoom, isScratchOrAppDirectory, DEFAULT_MAIN_ROOM } from './workspace.js';
 import { syncRoom, postMessage } from './room.js';
 import { callHubRpc } from './hub-client.js';
 import { getPersona } from './persona.js';
 import { readBulletin, addBulletinNote } from './bulletin.js';
 import {
   readRoomWorkflows,
+  saveWorkflowRun,
+  cancelWorkflowRun,
+} from './workflow-store.js';
+import {
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
 } from './workflows.js';
+import {
+  startSupervisedRun,
+  executeSupervisedRunbook,
+  applySupervisedRun,
+} from './conductor.js';
 
 export const SUPPORTED_MCP_VERSIONS = [
   '2026-07-28',
@@ -22,20 +31,20 @@ export const SUPPORTED_MCP_VERSIONS = [
 ];
 
 export const SHUTTLE_MCP_INSTRUCTIONS =
-  'Shuttle 极简跨模型外援与工作台中枢（仅 3 个工具，免进群仪式）：1) 喊其他 AI 帮忙（审查代码 Diff、快速二诊、两轮会诊辩论、独立 Worktree 隔离写码或采纳方案）直接调用 `shuttle_consult`；2) 查看或往工作台发消息用 `shuttle_room`；3) AI 小屋便利贴用 `shuttle_note`。';
+  'Shuttle 极简跨模型外援与工作台中枢（仅 3 个工具，免进群仪式）：1) 喊其他 AI 帮忙（审查代码 Diff、快速二诊、两轮会诊辩论、督办分工、独立 Worktree 写码、查进度、中止或采纳）直接调用 `shuttle_consult`；2) 查看或往工作台发消息用 `shuttle_room`；3) AI 小屋便利贴用 `shuttle_note`。';
 
 export const MCP_TOOLS = [
   {
     name: 'shuttle_consult',
     description:
-      'Invoke local AI peers (Codex, Claude Code, Qoder) directly from your current window with zero room-joining ceremony. Modes: "review" (cross-model code review with uncommitted Git Diff), "ask" (fast second opinion), "debate" (2-round blind answer + adversarial cross-critique), "code" (isolated Git Worktree coding + verifyCmd + Diff), or "apply" (adopt a winning worktree candidate into the main workspace).',
+      'Invoke local AI peers (Codex, Claude Code, Qoder, DSH) directly from your current window with zero room-joining ceremony. Modes: "review" (cross-model code review with uncommitted Git Diff), "ask" (fast second opinion), "debate" (2-round blind answer + adversarial cross-critique), "supervised" (discuss division of labor by model traits -> Supervisor creates Runbook 《事件进行谱》 -> step-by-step supervised coding -> Decision Brief 《结案决策单》), "resume_supervised" (approve paused runbook or request rework), "code" (parallel worktree arena), "apply" (adopt worktree changes into main workspace), "status" (poll progress of an async runId), or "cancel" (abort a running workflow). Set async=true for long supervised/code/debate runs to avoid client tool timeout.',
     inputSchema: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['review', 'ask', 'debate', 'code', 'arena', 'apply', 'apply_arena'],
-          description: 'Action mode: "review" | "ask" | "debate" | "code" (alias "arena") | "apply" (alias "apply_arena").',
+          enum: ['review', 'ask', 'debate', 'supervised', 'resume_supervised', 'code', 'arena', 'apply', 'apply_arena', 'status', 'cancel'],
+          description: 'Action mode: "review" | "ask" | "debate" | "supervised" | "resume_supervised" | "code" (alias "arena") | "apply" (alias "apply_arena") | "status" | "cancel".',
         },
         prompt: {
           type: 'string',
@@ -44,7 +53,7 @@ export const MCP_TOOLS = [
         peers: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Peer hosts to invoke, e.g. ["codex", "claude", "qoder"]. Defaults to available local CLIs excluding yourself.',
+          description: 'Peer hosts to invoke, e.g. ["codex", "claude", "qoder", "dsh"]. Defaults to available local CLIs excluding yourself.',
         },
         workspace: {
           type: 'string',
@@ -56,7 +65,19 @@ export const MCP_TOOLS = [
         },
         verifyCmd: {
           type: 'string',
-          description: 'For "code"/"arena" mode: shell command (e.g. "npm test") run automatically to verify changes.',
+          description: 'For "supervised"/"code"/"arena" mode: shell command (e.g. "npm test") run automatically to verify changes.',
+        },
+        pauseAfterPlan: {
+          type: 'boolean',
+          description: 'For "supervised" mode: pause right after generating 《事件进行谱》 so human/driver can inspect steps before coding.',
+        },
+        supervisor: {
+          type: 'string',
+          description: 'For "supervised" mode: optional explicit supervisor hostId ("codex" | "claude" | "qoder" | "dsh" | "auto").',
+        },
+        reworkNote: {
+          type: 'string',
+          description: 'For "resume_supervised" mode: optional follow-up rework feedback on an existing S-... runId.',
         },
         rounds: {
           type: 'integer',
@@ -64,11 +85,19 @@ export const MCP_TOOLS = [
         },
         runId: {
           type: 'string',
-          description: 'For "apply" mode: runId returned by code/arena (e.g. "A-1a2b3c").',
+          description: 'For "apply", "resume_supervised", "status", or "cancel": runId returned earlier (e.g. "S-1a2b3c" or "A-1a2b3c").',
         },
         hostId: {
           type: 'string',
-          description: 'For "apply" mode: winning peer hostId (e.g. "codex" or "claude").',
+          description: 'For "apply" mode on arena runs: winning peer hostId (e.g. "codex" or "claude").',
+        },
+        force: {
+          type: 'boolean',
+          description: 'For "apply" mode: force overwrite even if a file was also modified in the main workspace while sandbox ran.',
+        },
+        async: {
+          type: 'boolean',
+          description: 'When true, start the workflow in background and return immediately with runId so long runs never hit MCP tool timeout; poll with mode="status".',
         },
         room: {
           type: 'string',
@@ -136,6 +165,42 @@ export const MCP_TOOLS = [
   },
 ];
 
+const MCP_DIFF_PREVIEW_LIMIT = 8000;
+
+/**
+ * 裁剪返回给主驾驶 LLM 的工作流结果中的巨型 Diff 文本，避免撑爆主窗口上下文，
+ * 同时保留完整 files 变更清单、verify 结果、进行谱、结案单与 runId。
+ */
+export function compactWorkflowForMcp(run) {
+  if (!run || typeof run !== 'object') return run;
+  const clone = { ...run };
+  if (typeof clone.diff === 'string' && clone.diff.length > MCP_DIFF_PREVIEW_LIMIT) {
+    clone.fullDiffChars = clone.diff.length;
+    clone.diffTruncatedForMcp = true;
+    clone.diff = clone.diff.slice(0, MCP_DIFF_PREVIEW_LIMIT)
+      + `\n... (为避免撑爆主对话上下文，MCP 返回已裁剪，完整 ${clone.fullDiffChars} 字符 Diff 可在 Shuttle 网页工作台查看)`;
+  }
+  if (clone.items && typeof clone.items === 'object') {
+    const nextItems = {};
+    for (const [k, it] of Object.entries(clone.items)) {
+      if (!it || typeof it !== 'object') {
+        nextItems[k] = it;
+        continue;
+      }
+      const c = { ...it };
+      if (typeof c.diff === 'string' && c.diff.length > MCP_DIFF_PREVIEW_LIMIT) {
+        c.fullDiffChars = c.diff.length;
+        c.diffTruncatedForMcp = true;
+        c.diff = c.diff.slice(0, MCP_DIFF_PREVIEW_LIMIT)
+          + `\n... (MCP 返回已裁剪，完整 ${c.fullDiffChars} 字符 Diff 可在 Shuttle 工作台查看)`;
+      }
+      nextItems[k] = c;
+    }
+    clone.items = nextItems;
+  }
+  return clone;
+}
+
 function sanitizeClientHost(name) {
   const s = String(name || '').toLowerCase();
   if (s.includes('claude')) return 'claude';
@@ -157,11 +222,70 @@ export function createMcpSession(options = {}) {
     agentId: env.SHUTTLE_AGENT_ID || null,
   };
 
+  function resolveEffectiveWorkspace(args = {}) {
+    if (args.workspace) return args.workspace;
+    if (session.workspace && !isScratchOrAppDirectory(session.workspace)) return session.workspace;
+    if (session.cwd && !isScratchOrAppDirectory(session.cwd)) return session.cwd;
+    const active = getActiveRoom(session.home);
+    if (active?.workspace) return active.workspace;
+    return session.workspace || session.cwd;
+  }
+
   function targetOpts(args = {}) {
     return {
       home: session.home,
       room: args.room || session.roomId || undefined,
-      workspace: args.workspace || session.workspace || session.cwd,
+      workspace: resolveEffectiveWorkspace(args),
+    };
+  }
+
+  function makeThrottledUpdater(roomId) {
+    let lastSaveAt = 0;
+    return (runObj) => {
+      const now = Date.now();
+      if (now - lastSaveAt < 1800 && runObj?.status === 'running') return;
+      lastSaveAt = now;
+      saveWorkflowRun(session.home, roomId || runObj?.roomId || DEFAULT_MAIN_ROOM, runObj);
+    };
+  }
+
+  async function launchMaybeAsync(isAsync, roomId, fn) {
+    if (!isAsync) {
+      const res = await fn();
+      return compactWorkflowForMcp(res);
+    }
+    let initialRun = null;
+    const p = Promise.resolve().then(fn);
+    p.catch(() => { /* error persisted inside workflow run */ });
+    await new Promise((resolve, reject) => {
+      let done = false;
+      const t = setTimeout(() => {
+        if (done) return;
+        done = true;
+        initialRun = readRoomWorkflows(session.home, roomId)[0] || null;
+        resolve();
+      }, 150);
+      p.then((res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        initialRun = res;
+        resolve();
+      }).catch((err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        reject(err);
+      });
+    });
+    return {
+      ok: true,
+      async: true,
+      roomId,
+      runId: initialRun?.id || null,
+      status: initialRun?.status || 'running',
+      run: compactWorkflowForMcp(initialRun),
+      hint: '后台任务已启动，可调用 shuttle_consult({ mode: "status", runId }) 或 shuttle_room({ action: "status" }) 查询进度，或 mode: "cancel" 中止。',
     };
   }
 
@@ -169,44 +293,85 @@ export function createMcpSession(options = {}) {
     switch (name) {
       case 'shuttle_consult': {
         const mode = String(args.mode || 'review').trim().toLowerCase();
-        const ws = args.workspace || session.workspace || session.cwd;
+        const roomId = args.room || session.roomId || getActiveRoom(session.home).roomId || DEFAULT_MAIN_ROOM;
+        const ws = resolveEffectiveWorkspace(args);
+        const onUpdate = makeThrottledUpdater(roomId);
         const baseOpts = {
           home: session.home,
-          room: args.room || session.roomId || undefined,
+          room: roomId,
           workspace: ws,
           from: session.agentId || session.host || 'driver',
           excludeHost: session.host || '',
           peers: args.peers,
+          onUpdate,
         };
+
+        if (mode === 'status') {
+          const all = readRoomWorkflows(session.home, roomId);
+          const hit = args.runId ? all.find(r => r.id === args.runId) : all[0];
+          if (!hit) throw new ValidationError(args.runId ? `未找到任务 "${args.runId}"` : '当前房间暂无任务记录');
+          return compactWorkflowForMcp(hit);
+        }
+        if (mode === 'cancel') {
+          if (!args.runId) throw new ValidationError('cancel 模式必须传入 runId');
+          return cancelWorkflowRun({ home: session.home, room: roomId, runId: args.runId });
+        }
         if (mode === 'apply' || mode === 'apply_arena') {
+          if (String(args.runId || '').startsWith('S-')) {
+            return applySupervisedRun({
+              home: session.home,
+              room: roomId,
+              runId: args.runId,
+              force: Boolean(args.force),
+            });
+          }
           return applyArenaCandidate({
             home: session.home,
-            room: args.room || session.roomId || undefined,
+            room: roomId,
             runId: args.runId,
             hostId: args.hostId,
+            force: Boolean(args.force),
           });
         }
+        if (mode === 'supervised') {
+          return launchMaybeAsync(Boolean(args.async), roomId, () => startSupervisedRun({
+            ...baseOpts,
+            prompt: args.prompt,
+            verifyCmd: args.verifyCmd || '',
+            pauseAfterPlan: args.pauseAfterPlan,
+            supervisor: args.supervisor || undefined,
+          }));
+        }
+        if (mode === 'resume_supervised') {
+          return launchMaybeAsync(Boolean(args.async), roomId, () => executeSupervisedRunbook({
+            home: session.home,
+            room: roomId,
+            runId: args.runId,
+            reworkInstruction: args.reworkNote || args.prompt || '',
+            onUpdate,
+          }));
+        }
         if (mode === 'debate') {
-          return runRoundtableDebate({
+          return launchMaybeAsync(Boolean(args.async), roomId, () => runRoundtableDebate({
             ...baseOpts,
             topic: args.prompt,
             rounds: args.rounds ?? 2,
             includeGitDiff: Boolean(args.includeGitDiff),
-          });
+          }));
         }
         if (mode === 'code' || mode === 'arena') {
-          return runWorktreeArena({
+          return launchMaybeAsync(Boolean(args.async), roomId, () => runWorktreeArena({
             ...baseOpts,
             prompt: args.prompt,
             verifyCmd: args.verifyCmd || '',
-          });
+          }));
         }
-        return runPeerConsult({
+        return launchMaybeAsync(Boolean(args.async), roomId, () => runPeerConsult({
           ...baseOpts,
           mode: mode === 'ask' ? 'ask' : 'review',
           prompt: args.prompt || '',
           includeGitDiff: args.includeGitDiff !== undefined ? Boolean(args.includeGitDiff) : (mode !== 'ask'),
-        });
+        }));
       }
       case 'shuttle_room': {
         const act = String(args.action || 'status').trim().toLowerCase();
@@ -232,7 +397,7 @@ export function createMcpSession(options = {}) {
         const rid = synced?.room?.roomId || args.room || session.roomId || 'main';
         return {
           ...synced,
-          workflows: readRoomWorkflows(session.home, rid).slice(0, 5),
+          workflows: readRoomWorkflows(session.home, rid).slice(0, 5).map(compactWorkflowForMcp),
         };
       }
       case 'shuttle_note': {

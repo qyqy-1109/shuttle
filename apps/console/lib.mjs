@@ -33,18 +33,25 @@ import {
   getWorkspaceGitDiff,
   readRoomWorkflows,
   clearRoomWorkflows,
+  cancelWorkflowRun,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
   cleanupArenaRun,
   runLoungeChatReplies,
+  readProfiles,
+  updateProfiles,
+  startSupervisedRun,
+  executeSupervisedRunbook,
+  applySupervisedRun,
+  cleanupSupervisedRun,
   ValidationError,
 } from '../../src/index.js';
 
 export { getWorkspaceGitDiff, detectLocalHosts, connectLocalHost, disconnectLocalHost };
 
-export const MAX_REQUEST_BYTES = 64 * 1024;
+export const MAX_REQUEST_BYTES = 512 * 1024;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(here, '..', '..');
@@ -102,6 +109,7 @@ export function getConsoleOverview({
     headlessAvailable: Boolean(headless[h.id]?.available),
   }));
   const rooms = listRoomSummaries(home);
+  const profiles = readProfiles(home);
   return {
     home: path.resolve(home).replace(/\\/g, '/'),
     activeRoomId: active.roomId,
@@ -109,6 +117,7 @@ export function getConsoleOverview({
     rooms,
     hosts,
     setup,
+    profiles,
   };
 }
 
@@ -148,6 +157,7 @@ export async function startConsoleWorkflow(body = {}, {
   userHome = os.homedir(),
   defaultWorkspace = null,
   humanId = 'human',
+  runnerFn = null,
   onUpdate = null,
 } = {}) {
   const mode = String(body.mode || 'debate').trim().toLowerCase();
@@ -158,27 +168,32 @@ export async function startConsoleWorkflow(body = {}, {
   const rawPeers = Array.isArray(body.peers)
     ? body.peers.map(p => String(p || '').trim().replace(/^@+/, '').toLowerCase()).filter(Boolean)
     : [];
-  const wantsDsh = rawPeers.includes('dsh');
-  const cliPeers = rawPeers.filter(p => p !== 'dsh');
-  const peers = cliPeers.length ? cliPeers : undefined;
-
-  if (wantsDsh && (body.prompt || body.topic)) {
-    try {
-      postMessage({
-        home,
-        room,
-        from: humanId,
-        to: ['@dsh'],
-        kind: 'question',
-        text: String(body.prompt || body.topic).trim(),
-      });
-    } catch { /* ignore */ }
-    if (!cliPeers.length) {
-      return { ok: true, started: true, dshOnly: true, roomId: room, mode };
-    }
-  }
+  const filteredPeers = (mode === 'arena' || mode === 'code')
+    ? rawPeers.filter(p => p !== 'dsh')
+    : rawPeers;
+  const peers = filteredPeers.length ? filteredPeers : undefined;
 
   const launch = () => {
+    if (mode === 'supervised') {
+      return startSupervisedRun({
+        home,
+        userHome,
+        room,
+        workspace,
+        from: humanId,
+        peers,
+        prompt: body.prompt,
+        verifyCmd: body.verifyCmd || '',
+        supervisor: body.supervisor || undefined,
+        reviewer: body.reviewer || undefined,
+        discussBeforePlan: body.discussBeforePlan,
+        pauseAfterPlan: body.pauseAfterPlan,
+        maxStepRetries: body.maxStepRetries,
+        syncDirty: body.syncDirty !== false,
+        runnerFn,
+        onUpdate,
+      });
+    }
     if (mode === 'debate') {
       return runRoundtableDebate({
         home,
@@ -190,6 +205,7 @@ export async function startConsoleWorkflow(body = {}, {
         topic: body.prompt || body.topic,
         rounds: body.rounds ?? 2,
         includeGitDiff: Boolean(body.includeGitDiff),
+        runnerFn,
         onUpdate,
       });
     }
@@ -204,6 +220,7 @@ export async function startConsoleWorkflow(body = {}, {
         prompt: body.prompt,
         verifyCmd: body.verifyCmd || '',
         syncDirty: body.syncDirty !== false,
+        runnerFn,
         onUpdate,
       });
     }
@@ -217,6 +234,7 @@ export async function startConsoleWorkflow(body = {}, {
       mode: mode === 'ask' ? 'ask' : 'review',
       prompt: body.prompt || '',
       includeGitDiff: body.includeGitDiff !== undefined ? Boolean(body.includeGitDiff) : (mode !== 'ask'),
+      runnerFn,
       onUpdate,
     });
   };
@@ -227,30 +245,116 @@ export async function startConsoleWorkflow(body = {}, {
   }
 
   let initialRun = null;
+  let earlySettled = false;
   const promise = Promise.resolve().then(() => launch());
+  promise.catch((err) => {
+    if (!earlySettled) return;
+    // 后台延迟抛错绝不允许变成未处理拒绝打崩整个服务；若已有对应卡片则回写错误状态
+    const latest = readRoomWorkflows(home, room)[0];
+    if (latest && latest.status === 'running') {
+      latest.status = 'error';
+      if (latest.kind === 'supervised') latest.phase = 'error';
+      latest.error = err?.message || String(err);
+      latest.activity = latest.error;
+      latest.finishedAt = Date.now();
+    }
+    onUpdate?.(latest || null);
+  });
   await new Promise((resolve, reject) => {
     let done = false;
     const t = setTimeout(() => {
       if (done) return;
       done = true;
+      earlySettled = true;
       initialRun = readRoomWorkflows(home, room)[0] || null;
       resolve();
-    }, 35);
+    }, 250);
     promise.then((res) => {
       if (done) return;
       done = true;
+      earlySettled = true;
       clearTimeout(t);
       initialRun = res;
       resolve();
     }).catch((err) => {
       if (done) return;
       done = true;
+      earlySettled = true;
       clearTimeout(t);
       reject(err);
     });
   });
 
   return { ok: true, started: true, roomId: room, mode, run: initialRun };
+}
+
+export async function resumeConsoleSupervisedRun(body = {}, {
+  home = defaultShuttleHome(),
+  userHome = os.homedir(),
+  runnerFn = null,
+  onUpdate = null,
+} = {}) {
+  const room = body.room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const runId = String(body.runId || '').trim();
+  if (!runId) throw new ValidationError('缺少督办任务 runId');
+
+  const launch = () => executeSupervisedRunbook({
+    home,
+    userHome,
+    room,
+    runId,
+    stepOverrides: Array.isArray(body.stepOverrides) ? body.stepOverrides : null,
+    reworkInstruction: String(body.reworkInstruction || '').trim(),
+    runnerFn,
+    onUpdate,
+  });
+
+  if (body.async === false) {
+    const run = await launch();
+    return { ok: true, resumed: true, completed: true, roomId: room, run };
+  }
+
+  let initialRun = null;
+  let earlySettled = false;
+  const promise = Promise.resolve().then(() => launch());
+  promise.catch((err) => {
+    if (!earlySettled) return;
+    const target = readRoomWorkflows(home, room).find(r => r.id === runId);
+    if (target && target.status === 'running') {
+      target.status = 'error';
+      target.phase = 'error';
+      target.error = err?.message || String(err);
+      target.activity = target.error;
+      target.finishedAt = Date.now();
+    }
+    onUpdate?.(target || null);
+  });
+  await new Promise((resolve, reject) => {
+    let done = false;
+    const t = setTimeout(() => {
+      if (done) return;
+      done = true;
+      earlySettled = true;
+      initialRun = readRoomWorkflows(home, room).find(r => r.id === runId) || null;
+      resolve();
+    }, 250);
+    promise.then((res) => {
+      if (done) return;
+      done = true;
+      earlySettled = true;
+      clearTimeout(t);
+      initialRun = res;
+      resolve();
+    }).catch((err) => {
+      if (done) return;
+      done = true;
+      earlySettled = true;
+      clearTimeout(t);
+      reject(err);
+    });
+  });
+
+  return { ok: true, resumed: true, roomId: room, run: initialRun };
 }
 
 export function handleAgentHubRpc(body = {}, { home = defaultShuttleHome() } = {}) {
@@ -298,7 +402,16 @@ export function getHomeSnapshot({
   const hostLive = {};
   for (const h of hosts) {
     const wfItem = runningWf?.items?.[h.id] || null;
-    const isWorking = Boolean(wfItem && wfItem.status === 'running');
+    const isSupWorking = runningWf?.kind === 'supervised' && (
+      (runningWf.phase === 'discussing' && (runningWf.peers || []).includes(h.id)) ||
+      ((runningWf.phase === 'planning' || runningWf.phase === 'summarizing') && runningWf.supervisor === h.id) ||
+      (runningWf.phase === 'reviewing' && runningWf.reviewer === h.id) ||
+      (runningWf.phase === 'executing' && (
+        runningWf.runbook?.steps?.some(s => (s.status === 'running' || s.status === 'reworking') && s.assignee === h.id) ||
+        (runningWf.runbook?.steps?.some(s => s.status === 'supervising') && runningWf.supervisor === h.id)
+      ))
+    );
+    const isWorking = Boolean((wfItem && wfItem.status === 'running') || isSupWorking);
     const recentLounge = loungeMsgs.some(ev => (nowMs - (ev.ts || 0)) < 240_000 && String(ev.from || '').toLowerCase().startsWith(h.id));
     const state = isWorking
       ? 'working'
@@ -311,7 +424,7 @@ export function getHomeSnapshot({
       installed: h.installed,
       headlessAvailable: h.headlessAvailable,
       state,
-      activity: wfItem?.activity || (state === 'lounge' ? '正在茶水间聊天' : ''),
+      activity: wfItem?.activity || (isSupWorking ? (runningWf.activity || '按《事件进行谱》协同推进中') : (state === 'lounge' ? '正在茶水间聊天' : '')),
       roomId: isWorking ? activeRoomId : null,
       roomName: null,
       agentId: null,
@@ -462,17 +575,41 @@ export function handleConsoleAction(action, body = {}, {
   if (action === 'bulletin-like') return { ok: true, ...likeBulletinNote(home, body.noteId) };
   if (action === 'bulletin-delete') return { ok: true, ...deleteBulletinNote(home, body.noteId) };
 
+  if (action === 'profiles-update') {
+    const profiles = updateProfiles(home, body);
+    return { ok: true, profiles };
+  }
+
+  if (action === 'workflow-cancel') {
+    const res = cancelWorkflowRun({ home, room: chosenRoom, runId: body.runId });
+    onUpdate?.(chosenRoom);
+    return res;
+  }
+
   if (action === 'arena-apply') {
+    if (String(body.runId || '').startsWith('S-')) {
+      return applySupervisedRun({
+        home,
+        room: chosenRoom,
+        runId: body.runId,
+        cleanupAfterApply: body.cleanupAfterApply !== false,
+        force: Boolean(body.force),
+      });
+    }
     return applyArenaCandidate({
       home,
       room: chosenRoom,
       runId: body.runId,
       hostId: body.hostId,
       cleanupAfterApply: body.cleanupAfterApply !== false,
+      force: Boolean(body.force),
     });
   }
 
   if (action === 'arena-cleanup') {
+    if (String(body.runId || '').startsWith('S-')) {
+      return cleanupSupervisedRun({ home, room: chosenRoom, runId: body.runId });
+    }
     return cleanupArenaRun({ home, room: chosenRoom, runId: body.runId });
   }
 

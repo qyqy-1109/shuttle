@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ValidationError } from './errors.js';
 import { defaultShuttleHome } from './workspace.js';
+import { writeJsonAtomic, readJsonSafe } from './runtime-utils.js';
 
 export const PERSONA_HOST_IDS = ['dsh', 'qoder', 'claude', 'codex', 'antigravity'];
 
@@ -137,13 +138,6 @@ function personasFilePath(home = defaultShuttleHome()) {
   return path.join(path.resolve(home), 'personas.json');
 }
 
-function writeJsonAtomic(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
 function mergePersona(hostId, saved = null) {
   const def = DEFAULT_PERSONAS[hostId];
   if (!def) return null;
@@ -165,10 +159,8 @@ export function readPersonas(home = defaultShuttleHome()) {
   const f = personasFilePath(home);
   let raw = {};
   try {
-    if (fs.existsSync(f)) {
-      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (parsed && typeof parsed === 'object') raw = parsed;
-    }
+    const parsed = readJsonSafe(f);
+    if (parsed && typeof parsed === 'object') raw = parsed;
   } catch { /* fallback to defaults */ }
 
   const out = {};

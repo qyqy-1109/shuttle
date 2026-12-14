@@ -1,15 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { ValidationError } from './errors.js';
+import { killProcessTree, readJsonSafe, writeJsonAtomic } from './runtime-utils.js';
 
 export const DEFAULT_VERIFY_TIMEOUT_MS = 60_000;
+const MAX_SYNC_UNTRACKED_BYTES = 5 * 1024 * 1024;
+const MAX_ENV_COPY_BYTES = 64 * 1024;
 
 export function runGitSafe(cwd, args, { maxBuffer = 4 * 1024 * 1024, timeout = 8000 } = {}) {
   try {
     return {
       ok: true,
-      stdout: execFileSync('git', args, {
+      stdout: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
         cwd,
         encoding: 'utf8',
         timeout,
@@ -31,6 +35,68 @@ function normRelPath(p) {
   return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 }
 
+function sha256File(absPath) {
+  try {
+    if (!fs.existsSync(absPath)) return null;
+    const st = fs.statSync(absPath);
+    if (!st.isFile() || st.size > MAX_SYNC_UNTRACKED_BYTES) return null;
+    return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function worktreeMetaPath(worktreeDir) {
+  const res = runGitSafe(path.resolve(worktreeDir), ['rev-parse', '--git-dir']);
+  if (!res.ok || !res.stdout.trim()) return null;
+  const gitDir = path.resolve(worktreeDir, res.stdout.trim());
+  return path.join(gitDir, 'shuttle-baseline.json');
+}
+
+export function readWorktreeBaseline(worktreeDir) {
+  try {
+    const metaPath = worktreeMetaPath(worktreeDir);
+    if (!metaPath) return null;
+    return readJsonSafe(metaPath);
+  } catch {
+    return null;
+  }
+}
+
+export function snapshotWorktreeCheckpoint(worktreeDir, label = 'shuttle:step') {
+  const wt = path.resolve(worktreeDir);
+  if (!fs.existsSync(wt)) return null;
+  const nm = path.join(wt, 'node_modules');
+  let hadJunction = false;
+  let junctionTarget = null;
+  try {
+    const st = fs.lstatSync(nm);
+    if (st.isSymbolicLink()) {
+      hadJunction = true;
+      junctionTarget = fs.readlinkSync(nm);
+      fs.unlinkSync(nm);
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const st = runGitSafe(wt, ['status', '--porcelain=v1', '-uall']);
+    if (st.ok && st.stdout.trim()) {
+      runGitSafe(wt, ['add', '-A'], { timeout: 15_000 });
+      runGitSafe(wt, [
+        '-c', 'user.name=Shuttle',
+        '-c', 'user.email=shuttle@local',
+        'commit', '--no-verify', '-m', label,
+      ], { timeout: 15_000 });
+    }
+    const head = runGitSafe(wt, ['rev-parse', 'HEAD']);
+    return head.ok ? head.stdout.trim() : null;
+  } finally {
+    if (hadJunction && junctionTarget && !fs.existsSync(nm)) {
+      try { fs.symlinkSync(junctionTarget, nm, 'junction'); } catch { /* ignore */ }
+    }
+  }
+}
+
 function matchesAnyScopePath(filePath, scopePaths) {
   if (!Array.isArray(scopePaths) || !scopePaths.length) return true;
   const f = normRelPath(filePath).toLowerCase();
@@ -41,7 +107,7 @@ function matchesAnyScopePath(filePath, scopePaths) {
   });
 }
 
-export function getWorkspaceGitDiff({ workspace, paths = [], maxDiffBytes = 120_000 } = {}) {
+export function getWorkspaceGitDiff({ workspace, paths = [], baseRef = null, maxDiffBytes = 120_000 } = {}) {
   if (!workspace || typeof workspace !== 'string' || !fs.existsSync(workspace)) {
     return { isGitRepo: false, error: '当前房间未关联有效的本地项目路径', branch: '', files: [], diff: '', truncated: false };
   }
@@ -54,15 +120,16 @@ export function getWorkspaceGitDiff({ workspace, paths = [], maxDiffBytes = 120_
   const branchRes = runGitSafe(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
   const branch = branchRes.ok ? branchRes.stdout.trim() : 'HEAD';
 
-  const statusRes = runGitSafe(repoRoot, ['status', '--porcelain=v1', '-uall']);
-  const rawLines = statusRes.ok ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
-
   const cleanScopePaths = (Array.isArray(paths) ? paths : [])
     .map(normRelPath)
     .filter(Boolean);
 
   const hasHead = runGitSafe(repoRoot, ['rev-parse', '--verify', 'HEAD']).ok;
-  const numstatArgs = hasHead ? ['diff', '--numstat', 'HEAD'] : ['diff', '--numstat'];
+  const effectiveBase = baseRef && runGitSafe(repoRoot, ['rev-parse', '--verify', baseRef]).ok
+    ? baseRef
+    : (hasHead ? 'HEAD' : null);
+
+  const numstatArgs = effectiveBase ? ['diff', '--numstat', effectiveBase] : ['diff', '--numstat'];
   const numstatRes = runGitSafe(repoRoot, numstatArgs);
   const statsByPath = new Map();
   if (numstatRes.ok) {
@@ -76,7 +143,30 @@ export function getWorkspaceGitDiff({ workspace, paths = [], maxDiffBytes = 120_
     }
   }
 
-  const allFiles = [];
+  const fileMap = new Map();
+  if (effectiveBase && effectiveBase !== 'HEAD') {
+    const nsRes = runGitSafe(repoRoot, ['diff', '--name-status', effectiveBase]);
+    if (nsRes.ok) {
+      for (const ln of nsRes.stdout.split(/\r?\n/).filter(Boolean)) {
+        const parts = ln.split('\t');
+        if (parts.length < 2) continue;
+        const code = parts[0].trim() || 'M';
+        const fp = normRelPath(parts[parts.length - 1]);
+        if (!fp || fp === 'node_modules' || fp.startsWith('node_modules/')) continue;
+        const st = statsByPath.get(fp) || { additions: 0, deletions: 0 };
+        fileMap.set(fp, {
+          path: fp,
+          code,
+          untracked: false,
+          additions: st.additions,
+          deletions: st.deletions,
+        });
+      }
+    }
+  }
+
+  const statusRes = runGitSafe(repoRoot, ['status', '--porcelain=v1', '-uall']);
+  const rawLines = statusRes.ok ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
   for (const ln of rawLines) {
     if (ln.length < 4) continue;
     const code = ln.slice(0, 2);
@@ -84,22 +174,27 @@ export function getWorkspaceGitDiff({ workspace, paths = [], maxDiffBytes = 120_
     if (fp.includes(' -> ')) fp = fp.split(' -> ').pop().trim();
     if (fp.startsWith('"') && fp.endsWith('"')) fp = fp.slice(1, -1);
     fp = normRelPath(fp);
-    if (!fp) continue;
-    const st = statsByPath.get(fp) || { additions: 0, deletions: 0 };
-    allFiles.push({
-      path: fp,
-      code: code.trim() || 'M',
-      untracked: code === '??',
-      additions: st.additions,
-      deletions: st.deletions,
-    });
+    if (!fp || fp === 'node_modules' || fp.startsWith('node_modules/')) continue;
+    const isUntracked = code === '??';
+    if (effectiveBase && effectiveBase !== 'HEAD' && !isUntracked) continue;
+    if (!fileMap.has(fp)) {
+      const st = statsByPath.get(fp) || { additions: 0, deletions: 0 };
+      fileMap.set(fp, {
+        path: fp,
+        code: code.trim() || 'M',
+        untracked: isUntracked,
+        additions: st.additions,
+        deletions: st.deletions,
+      });
+    }
   }
 
+  const allFiles = [...fileMap.values()];
   const files = cleanScopePaths.length
     ? allFiles.filter(f => matchesAnyScopePath(f.path, cleanScopePaths))
     : allFiles;
 
-  const diffArgs = hasHead ? ['diff', 'HEAD', '--no-color'] : ['diff', '--no-color'];
+  const diffArgs = effectiveBase ? ['diff', effectiveBase, '--no-color'] : ['diff', '--no-color'];
   const trackedInScope = files.filter(f => !f.untracked).map(f => f.path);
   let diffText = '';
   if (trackedInScope.length || !cleanScopePaths.length) {
@@ -181,6 +276,7 @@ export function createIsolatedWorktree({ repoRoot, worktreeDir, syncDirty = true
     throw new ValidationError(`创建 Git Worktree 失败（请确认仓库至少有 1 次初始 commit）：${addRes.stderr.trim() || 'git worktree add failed'}`);
   }
 
+  const dirtyHashes = {};
   if (syncDirty) {
     const st = runGitSafe(root, ['status', '--porcelain=v1', '-uall']);
     if (st.ok && st.stdout.trim()) {
@@ -191,20 +287,58 @@ export function createIsolatedWorktree({ repoRoot, worktreeDir, syncDirty = true
         if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
         if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
         rel = normRelPath(rel);
-        if (!rel || rel.startsWith('node_modules/') || rel.startsWith('.git/')) continue;
+        if (!rel || rel === 'node_modules' || rel.startsWith('node_modules/') || rel.startsWith('.git/')) continue;
         const srcFile = path.join(root, rel);
         const dstFile = path.join(wt, rel);
         try {
           if (code.includes('D') && !fs.existsSync(srcFile)) {
             fs.rmSync(dstFile, { force: true });
-          } else if (fs.existsSync(srcFile) && fs.statSync(srcFile).isFile()) {
+            dirtyHashes[rel] = '__DELETED__';
+          } else if (fs.existsSync(srcFile)) {
+            const stat = fs.statSync(srcFile);
+            if (!stat.isFile()) continue;
+            if (code === '??' && stat.size > MAX_SYNC_UNTRACKED_BYTES) continue;
             fs.mkdirSync(path.dirname(dstFile), { recursive: true });
             fs.copyFileSync(srcFile, dstFile);
+            const h = sha256File(srcFile);
+            if (h) dirtyHashes[rel] = h;
           }
         } catch { /* ignore */ }
       }
     }
   }
+
+  // 在隔离沙箱内打一个本地基线快照 commit（不污染主仓任何分支），
+  // 从而严格区分「开工前已有脏改动」与「AI 在沙箱中真正做出的新增改动」。
+  const baselineSha = snapshotWorktreeCheckpoint(wt, 'shuttle:baseline')
+    || (runGitSafe(wt, ['rev-parse', 'HEAD']).stdout || '').trim()
+    || 'HEAD';
+
+  const metaPath = worktreeMetaPath(wt);
+  if (metaPath) {
+    try {
+      writeJsonAtomic(metaPath, {
+        baselineSha,
+        dirtyHashes,
+        createdAt: Date.now(),
+      });
+    } catch { /* ignore */ }
+  }
+
+  // 复制根目录常见的轻量 .env*（被 gitignore 忽略但测试命令可能依赖），放在基线之后不入 git
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!/^\.env(\.|$)/i.test(entry.name)) continue;
+      const srcEnv = path.join(root, entry.name);
+      const dstEnv = path.join(wt, entry.name);
+      if (fs.existsSync(dstEnv)) continue;
+      const st = fs.statSync(srcEnv);
+      if (st.size <= MAX_ENV_COPY_BYTES) {
+        fs.copyFileSync(srcEnv, dstEnv);
+      }
+    }
+  } catch { /* ignore */ }
 
   const srcNm = path.join(root, 'node_modules');
   const dstNm = path.join(wt, 'node_modules');
@@ -229,37 +363,90 @@ export function removeIsolatedWorktree({ repoRoot, worktreeDir } = {}) {
   } catch { /* ignore */ }
 }
 
-export function syncWorktreeChangesToMain({ repoRoot, worktreeDir } = {}) {
+export function syncWorktreeChangesToMain({ repoRoot, worktreeDir, force = false } = {}) {
   const root = path.resolve(repoRoot);
   const wt = path.resolve(worktreeDir);
   if (!fs.existsSync(wt)) {
     throw new ValidationError('该候选版本的临时 Worktree 目录已不存在，无法自动应用');
   }
-  const st = runGitSafe(wt, ['status', '--porcelain=v1', '-uall']);
-  if (!st.ok) {
-    throw new ValidationError(`读取候选 Worktree 状态失败：${st.stderr}`);
+
+  const meta = readWorktreeBaseline(wt);
+  const baseRef = meta?.baselineSha && runGitSafe(wt, ['rev-parse', '--verify', meta.baselineSha]).ok
+    ? meta.baselineSha
+    : 'HEAD';
+  const dirtyHashes = meta?.dirtyHashes || {};
+
+  // 汇总沙箱相对基线真正变动的文件：tracked diff (baseline..working-tree) + 新增 untracked 文件
+  const changed = new Map(); // rel -> 'A' | 'M' | 'D'
+  const nsRes = runGitSafe(wt, ['diff', '--name-status', baseRef]);
+  if (!nsRes.ok) {
+    throw new ValidationError(`读取候选 Worktree 改动清单失败：${nsRes.stderr}`);
   }
+  for (const ln of nsRes.stdout.split(/\r?\n/).filter(Boolean)) {
+    const parts = ln.split('\t');
+    if (parts.length < 2) continue;
+    const rawCode = parts[0].trim();
+    if (rawCode.startsWith('R') && parts.length >= 3) {
+      const oldRel = normRelPath(parts[1]);
+      const newRel = normRelPath(parts[2]);
+      if (oldRel) changed.set(oldRel, 'D');
+      if (newRel) changed.set(newRel, 'M');
+      continue;
+    }
+    const rel = normRelPath(parts[parts.length - 1]);
+    if (!rel) continue;
+    changed.set(rel, rawCode.startsWith('D') ? 'D' : 'M');
+  }
+
+  const st = runGitSafe(wt, ['status', '--porcelain=v1', '-uall']);
+  if (st.ok) {
+    for (const ln of st.stdout.split(/\r?\n/).filter(Boolean)) {
+      if (ln.length < 4) continue;
+      const code = ln.slice(0, 2);
+      if (code !== '??') continue;
+      let rel = ln.slice(3).trim();
+      if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+      rel = normRelPath(rel);
+      if (!rel) continue;
+      changed.set(rel, 'A');
+    }
+  }
+
+  // 冲突保护：如果 AI 修改的某个文件，在沙箱运行期间你在主工作区里也改过它，先拦截防静默覆盖
+  if (!force) {
+    const conflicts = [];
+    for (const rel of changed.keys()) {
+      if (rel === 'node_modules' || rel.startsWith('node_modules/') || rel.startsWith('.git/')) continue;
+      const dstFile = path.join(root, rel);
+      const baseHash = dirtyHashes[rel];
+      if (baseHash === '__DELETED__') {
+        if (fs.existsSync(dstFile)) conflicts.push(rel);
+      } else if (typeof baseHash === 'string') {
+        const curHash = sha256File(dstFile);
+        if (curHash !== baseHash) conflicts.push(rel);
+      }
+    }
+    if (conflicts.length) {
+      throw new ValidationError(
+        `检测到以下文件在沙箱运行期间被你在主工作区修改过，已暂停采纳以防覆盖：${conflicts.join(', ')}（如确认要以沙箱版本覆盖，请再试或先暂存主目录改动）`,
+      );
+    }
+  }
+
   const appliedFiles = [];
   const deletedFiles = [];
-  for (const ln of st.stdout.split(/\r?\n/).filter(Boolean)) {
-    if (ln.length < 4) continue;
-    const code = ln.slice(0, 2);
-    let rel = ln.slice(3).trim();
-    if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
-    if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
-    rel = normRelPath(rel);
+  for (const [rel, action] of changed.entries()) {
     if (!rel || rel === 'node_modules' || rel.startsWith('node_modules/') || rel.startsWith('.git/')) continue;
-
     const srcFile = path.join(wt, rel);
     const dstFile = path.join(root, rel);
     if (!dstFile.startsWith(root + path.sep) && dstFile !== root) continue;
 
-    if (code.includes('D') && !fs.existsSync(srcFile)) {
+    if (action === 'D' || !fs.existsSync(srcFile)) {
       if (fs.existsSync(dstFile)) {
         fs.rmSync(dstFile, { force: true });
         deletedFiles.push(rel);
       }
-    } else if (fs.existsSync(srcFile) && fs.statSync(srcFile).isFile()) {
+    } else if (fs.statSync(srcFile).isFile()) {
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
       fs.copyFileSync(srcFile, dstFile);
       appliedFiles.push(rel);
@@ -276,7 +463,7 @@ function tailOutput(text, maxLines = 40, maxChars = 2200) {
   return sliced.length > maxChars ? sliced.slice(-maxChars) : sliced;
 }
 
-export function runVerifyCommand(cmd, { cwd, timeoutMs = DEFAULT_VERIFY_TIMEOUT_MS } = {}) {
+export function runVerifyCommand(cmd, { cwd, timeoutMs = DEFAULT_VERIFY_TIMEOUT_MS, signal = null } = {}) {
   const command = String(cmd || '').trim();
   const startedAt = Date.now();
   if (!command) {
@@ -290,6 +477,18 @@ export function runVerifyCommand(cmd, { cwd, timeoutMs = DEFAULT_VERIFY_TIMEOUT_
       ranAt: startedAt,
     });
   }
+  if (signal?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: 1,
+      timedOut: false,
+      aborted: true,
+      durationMs: 0,
+      summary: '验证已中止',
+      outputTail: '',
+      ranAt: startedAt,
+    });
+  }
 
   const workDir = cwd && fs.existsSync(cwd) ? path.resolve(cwd) : process.cwd();
   const limitMs = Math.min(300_000, Math.max(5_000, Number(timeoutMs) || DEFAULT_VERIFY_TIMEOUT_MS));
@@ -298,20 +497,68 @@ export function runVerifyCommand(cmd, { cwd, timeoutMs = DEFAULT_VERIFY_TIMEOUT_
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let aborted = false;
     let settled = false;
+    let child = null;
 
-    const child = spawn(command, {
-      cwd: workDir,
-      shell: true,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const finish = (code, err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      }
+      const durationMs = Date.now() - startedAt;
+      const exitCode = typeof code === 'number' ? code : (err ? 1 : 0);
+      const ok = !aborted && !timedOut && !err && exitCode === 0;
+      const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join('\n');
+      resolve({
+        ok,
+        exitCode,
+        timedOut,
+        ...(aborted ? { aborted: true } : {}),
+        durationMs,
+        summary: aborted
+          ? '验证已中止'
+          : (ok
+            ? `验证通过 (${Math.round(durationMs / 100) / 10}s)`
+            : (timedOut ? `验证超时 (>${Math.round(limitMs / 1000)}s)` : `验证失败 (exit ${exitCode})`)),
+        outputTail: tailOutput(err?.message ? `${err.message}\n${combined}` : combined),
+        ranAt: startedAt,
+      });
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killProcessTree(child);
+      finish(1, null);
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill(); } catch { /* ignore */ }
+      killProcessTree(child);
     }, limitMs);
     timer.unref?.();
+
+    try {
+      child = spawn(command, {
+        cwd: workDir,
+        shell: true,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (spawnErr) {
+      finish(1, spawnErr);
+      return;
+    }
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     child.stdout?.on('data', (c) => {
       stdout = (stdout + c.toString('utf8')).slice(-8000);
@@ -319,27 +566,6 @@ export function runVerifyCommand(cmd, { cwd, timeoutMs = DEFAULT_VERIFY_TIMEOUT_
     child.stderr?.on('data', (c) => {
       stderr = (stderr + c.toString('utf8')).slice(-8000);
     });
-
-    const finish = (code, err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const durationMs = Date.now() - startedAt;
-      const exitCode = typeof code === 'number' ? code : (err ? 1 : 0);
-      const ok = !timedOut && !err && exitCode === 0;
-      const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join('\n');
-      resolve({
-        ok,
-        exitCode,
-        timedOut,
-        durationMs,
-        summary: ok
-          ? `验证通过 (${Math.round(durationMs / 100) / 10}s)`
-          : (timedOut ? `验证超时 (>${Math.round(limitMs / 1000)}s)` : `验证失败 (exit ${exitCode})`),
-        outputTail: tailOutput(err?.message ? `${err.message}\n${combined}` : combined),
-        ranAt: startedAt,
-      });
-    };
 
     child.once('exit', (code) => finish(code, null));
     child.once('error', (err) => finish(1, err));

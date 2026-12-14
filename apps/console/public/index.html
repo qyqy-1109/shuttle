@@ -725,7 +725,7 @@
   }
   .peer-pill.ready i { background: var(--green); opacity: 1; }
   .peer-pill.active {
-    background: var(--terra-bg); border-color: var(--terra); color: var(--terra);
+    background: var(--terra-soft); border-color: var(--terra); color: var(--terra);
   }
   .slim-modes {
     display: inline-flex; background: var(--panel2); padding: 3px; border-radius: 999px; border: 1px solid var(--border);
@@ -736,6 +736,33 @@
   }
   .slim-mode-btn.active {
     background: var(--terra); color: #fff;
+  }
+  /* ── 督办《事件进行谱》与《结案决策单》轻盈纸感样式 ── */
+  .decision-box {
+    background: var(--pad-bg); border: 1.5px solid var(--terra-border); border-radius: 13px;
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    box-shadow: var(--shadow-card);
+  }
+  .runbook-details {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 8px 12px; font-size: 12.5px;
+  }
+  .runbook-details > summary {
+    cursor: pointer; font-weight: 600; color: var(--text); user-select: none;
+    display: flex; align-items: center; gap: 6px; list-style: none;
+  }
+  .runbook-details > summary::-webkit-details-marker { display: none; }
+  .runbook-step {
+    background: var(--pad-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .sup-note {
+    font-size: 11.5px; padding: 4px 8px; border-radius: 7px;
+    background: var(--panel2); color: var(--muted); border-left: 2.5px solid var(--terra);
+  }
+  .slim-select {
+    background: var(--pad-bg); border: 1px solid var(--border2); border-radius: 7px;
+    padding: 3px 8px; font-size: 12px; color: var(--text); font-weight: 600;
   }
 </style>
 </head>
@@ -784,6 +811,7 @@
       <button type="button" class="ws-chip" id="hdr-ws" title="设置当前项目名称与代码目录"></button>
       <span id="live" aria-live="polite"><i></i><b>连接中…</b></span>
       <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+        <button type="button" class="btn xs" id="btn-tuning" title="按使用感调整各模型的快慢节奏、思考/挑刺特点与督办规则">⚙️ 协同调优</button>
         <button type="button" class="btn xs" id="btn-workspace-diff" title="查看当前项目目录的实时 Git Diff">查看改动 (Diff)</button>
         <button type="button" class="btn xs ghost" id="btn-clean-round" title="清空当前房间历史记录与临时沙箱">清空记录</button>
       </div>
@@ -807,8 +835,18 @@
           <div style="display:flex;align-items:center;gap:10px;flex:1;flex-wrap:wrap">
             <label id="inc-diff-wrap" style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer">
               <input type="checkbox" id="chk-inc-diff" checked> 附带当前未提交 Git Diff
+              <span id="diff-preview-badge" class="badge" style="display:none"></span>
             </label>
-            <input id="input-verify-cmd" autocomplete="off" spellcheck="false" style="display:none;flex:1;max-width:320px;padding:4px 9px;font-size:12px;border-radius:8px;border:1px solid var(--border2);background:var(--pad-bg)" placeholder="自动验证命令（选填，例如 npm test）…">
+            <div id="code-submode-wrap" style="display:none;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="seg-tabs" role="tablist" aria-label="写码协同方式">
+                <button type="button" class="seg-tab active" data-code-sub="supervised" title="讨论分工 → 专门监督模型定《事件进行谱》盯盘纠偏 → 终审汇总《结案决策单》供你拍板">📋 督办分工</button>
+                <button type="button" class="seg-tab" data-code-sub="arena" title="各模型在独立沙箱同题各写一版，供你横向对比 Diff">⚔️ 同题比武</button>
+              </div>
+              <label id="pause-plan-wrap" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer" title="勾选后，督办排好《事件进行谱》会先停下让你过目或改指派，确认后再动工">
+                <input type="checkbox" id="chk-pause-plan"> 定谱先停过目
+              </label>
+            </div>
+            <input id="input-verify-cmd" autocomplete="off" spellcheck="false" style="display:none;flex:1;min-width:170px;max-width:280px;padding:4px 9px;font-size:12px;border-radius:8px;border:1px solid var(--border2);background:var(--pad-bg)" placeholder="验证命令（选填，如 npm test）…">
           </div>
           <div class="send-area">
             <span class="kbd-hint"><kbd translate="no">Enter</kbd> 发送 · <kbd translate="no">⇧&nbsp;Enter</kbd> 换行</span>
@@ -955,16 +993,72 @@ let OVERVIEW = null;
 let CURRENT_ROOM = null;
 let DETAIL = null;
 let WORK_MODE = 'review'; // 'review' | 'debate' | 'code'
+let USER_CODE_SUBMODE = null; // null (auto: >=2 peers -> supervised, 1 peer -> arena) | 'supervised' | 'arena'
+let PAUSE_PLAN_SYNCED = false;
 let SELECTED_PEERS = [];
 let PEERS_INITIALIZED = false;
 const ARENA_TAB_BY_RUN = {};
+const UI_DRAFT_MAP = {};
+const UI_DETAILS_OPEN = {};
+let LAST_DIFF_META = null;
+let LOUNGE_WAITING_UNTIL = 0;
+
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return `${m}m${String(s % 60).padStart(2, '0')}s`;
+}
+
+function formatRunMarkdown(run) {
+  if (!run) return '';
+  const lines = [`# Shuttle ${run.kind} (${run.id})`, '', `**需求/议题**：${run.prompt || ''}`, ''];
+  if (run.kind === 'supervised') {
+    if (run.decisionBrief) {
+      lines.push(`## 《结案决策单》（${run.decisionBrief.recommendation || ''}）`);
+      lines.push(run.decisionBrief.headline || '');
+      if (run.decisionBrief.completed?.length) {
+        lines.push('', ...run.decisionBrief.completed.map(c => `- ${c}`));
+      }
+      if (run.decisionBrief.supervisionFixes) {
+        lines.push('', `> 督办记录：${run.decisionBrief.supervisionFixes}`);
+      }
+      if (run.decisionBrief.risksOrNotes?.length) {
+        lines.push('', `> 留意事项：${run.decisionBrief.risksOrNotes.join('；')}`);
+      }
+    }
+    if (run.finalReview?.text) {
+      lines.push('', `## 异构终审（${run.finalReview.reviewerName}）`, run.finalReview.text);
+    }
+    return lines.join('\n');
+  }
+  for (const it of Object.values(run.items || {})) {
+    lines.push(`## ${it.name || it.hostId}`);
+    if (run.kind === 'debate') {
+      if (it.round1) lines.push('### 第 1 轮 · 独立盲评', it.round1, '');
+      if (it.round2) lines.push('### 第 2 轮 · 交叉挑刺 & 最终建议', it.round2, '');
+    } else if (run.kind === 'arena') {
+      if (it.summary) lines.push(it.summary, '');
+      if (it.verify) lines.push(`验证：${it.verify.summary}`, '');
+    } else if (it.text) {
+      lines.push(it.text, '');
+    }
+    if (it.error) lines.push(`> 错误：${it.error}`, '');
+  }
+  return lines.join('\n').trim();
+}
+
+function effectiveCodeSubmode() {
+  if (USER_CODE_SUBMODE) return USER_CODE_SUBMODE;
+  return SELECTED_PEERS.length >= 2 ? 'supervised' : 'arena';
+}
 
 const HOST_META = {
   dsh: { name: 'DSH', mono: 'DS', cls: 'h-dsh' },
   qoder: { name: 'Qoder', mono: 'Qo', cls: 'h-qoder' },
   claude: { name: 'Claude', mono: 'Cl', cls: 'h-claude' },
   codex: { name: 'Codex', mono: 'Cx', cls: 'h-codex' },
-  antigravity: { name: 'Antigravity', mono: 'Ag', cls: 'h-antigravity' },
+  antigravity: { name: '反重力', mono: 'Ag', cls: 'h-antigravity' },
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -1185,14 +1279,64 @@ function renderDiffLinesHtml(diffText) {
 
 // ── 数据刷新与极简渲染 ────────────────────────────────────────────────
 
+async function refreshDiffSummary() {
+  if (!CURRENT_ROOM) return;
+  try {
+    const res = await apiGet(`/api/git/diff?room=${encodeURIComponent(CURRENT_ROOM)}&scope=all`);
+    LAST_DIFF_META = { room: CURRENT_ROOM, ...res };
+  } catch {
+    LAST_DIFF_META = null;
+  }
+  renderDiffPreviewBadge();
+}
+
+function renderDiffPreviewBadge() {
+  const badge = $('#diff-preview-badge');
+  if (!badge) return;
+  const checked = Boolean($('#chk-inc-diff')?.checked);
+  if (!checked || WORK_MODE === 'code' || !LAST_DIFF_META || LAST_DIFF_META.room !== CURRENT_ROOM) {
+    badge.style.display = 'none';
+    return;
+  }
+  if (!LAST_DIFF_META.isGitRepo) {
+    badge.className = 'badge';
+    badge.textContent = '非 Git 仓';
+    badge.style.display = 'inline-flex';
+    return;
+  }
+  const n = (LAST_DIFF_META.files || []).length;
+  if (!n) {
+    badge.className = 'badge';
+    badge.textContent = `${LAST_DIFF_META.branch || 'HEAD'} · 工作区干净`;
+  } else {
+    badge.className = LAST_DIFF_META.truncated ? 'badge amber' : 'badge green';
+    badge.textContent = `${LAST_DIFF_META.branch || 'HEAD'} · ${n} 文件 +${LAST_DIFF_META.totalAdditions || 0}/-${LAST_DIFF_META.totalDeletions || 0}${LAST_DIFF_META.truncated ? ' (已截断)' : ''}`;
+  }
+  badge.style.display = 'inline-flex';
+}
+
+async function refreshRoomOnly({ scrollBottom = false } = {}) {
+  if (!CURRENT_ROOM) return refreshAll({ scrollBottom });
+  const wasNearBottom = isNearBottom($('#chat-feed'));
+  DETAIL = await apiGet(`/api/room?room=${encodeURIComponent(CURRENT_ROOM)}&limit=200`);
+  renderHeader();
+  renderTimeline();
+  if (scrollBottom || wasNearBottom) scrollToBottom(scrollBottom);
+}
+
 async function refreshAll({ scrollBottom = false } = {}) {
   const wasNearBottom = isNearBottom($('#chat-feed'));
   OVERVIEW = await apiGet('/api/overview');
 
   if (!PEERS_INITIALIZED && OVERVIEW?.hosts) {
     const cliReady = ['codex', 'claude', 'qoder'].filter(id => OVERVIEW.hosts.find(h => h.id === id)?.headlessAvailable);
-    SELECTED_PEERS = cliReady.length ? cliReady.slice(0, 2) : ['codex', 'claude'];
+    SELECTED_PEERS = cliReady.length ? cliReady.slice(0, 3) : ['codex', 'claude'];
     PEERS_INITIALIZED = true;
+  }
+  if (!PAUSE_PLAN_SYNCED && OVERVIEW?.profiles?.tuning) {
+    const chk = $('#chk-pause-plan');
+    if (chk) chk.checked = Boolean(OVERVIEW.profiles.tuning.pauseAfterPlan);
+    PAUSE_PLAN_SYNCED = true;
   }
 
   if (!CURRENT_ROOM || !OVERVIEW.rooms.some(r => r.roomId === CURRENT_ROOM)) {
@@ -1200,6 +1344,7 @@ async function refreshAll({ scrollBottom = false } = {}) {
   }
   DETAIL = await apiGet(`/api/room?room=${encodeURIComponent(CURRENT_ROOM)}&limit=200`);
   renderAll();
+  refreshDiffSummary().catch(() => {});
 
   if (scrollBottom || wasNearBottom) scrollToBottom(scrollBottom);
 }
@@ -1327,29 +1472,59 @@ function renderHostsSidebar() {
 
 function renderComposer() {
   const hosts = OVERVIEW?.hosts || [];
+  const subMode = effectiveCodeSubmode();
+  const isArenaMode = WORK_MODE === 'code' && subMode === 'arena';
+  const agyHost = hosts.find(h => h.id === 'antigravity');
+  const agyCliReady = Boolean(agyHost?.headlessAvailable);
+
   const peerCandidates = [
     { id: 'codex', label: 'Codex' },
     { id: 'claude', label: 'Claude' },
     { id: 'qoder', label: 'Qoder' },
-    ...( WORK_MODE === 'review' ? [{ id: 'dsh', label: 'DSH' }] : [] ),
+    { id: 'dsh', label: 'DSH' },
+    { id: 'antigravity', label: '反重力' },
   ];
-  if (WORK_MODE !== 'review' && SELECTED_PEERS.includes('dsh')) {
+  if (isArenaMode && SELECTED_PEERS.includes('dsh')) {
     SELECTED_PEERS = SELECTED_PEERS.filter(p => p !== 'dsh');
+    if (!SELECTED_PEERS.length) SELECTED_PEERS = ['codex'];
+  }
+  if (!agyCliReady && SELECTED_PEERS.includes('antigravity')) {
+    SELECTED_PEERS = SELECTED_PEERS.filter(p => p !== 'antigravity');
     if (!SELECTED_PEERS.length) SELECTED_PEERS = ['codex'];
   }
 
   const pillsEl = $('#peer-pills');
+  const profModels = OVERVIEW?.profiles?.models || {};
+  const speedLbl = { fast: '快手敏捷', balanced: '稳健均衡', deep: '慢思考深推' };
   const pillsHtml = `<span style="font-size:12px;color:var(--dim);margin-right:2px">参与 AI：</span>` + peerCandidates.map(p => {
     const hObj = hosts.find(h => h.id === p.id);
     const ready = p.id === 'dsh' ? Boolean(hObj?.connected) : Boolean(hObj?.headlessAvailable);
     const active = SELECTED_PEERS.includes(p.id);
-    return `<button type="button" class="peer-pill ${ready ? 'ready' : ''} ${active ? 'active' : ''}" data-peer-toggle="${esc(p.id)}" title="${ready ? `${p.label} 已就绪` : `${p.label} 未检测到 CLI/连接`}"><i></i><span translate="no">${esc(p.label)}</span></button>`;
+    const pm = profModels[p.id];
+    const traitTip = pm ? ` · ${speedLbl[pm.speed] || pm.speed}${(pm.tags || []).length ? ` [${pm.tags.join('/')}]` : ''}` : '';
+    let statusHint = ready ? `${p.label} 已就绪` : `${p.label} 未检测到 CLI/连接`;
+    if (p.id === 'dsh') {
+      statusHint = ready
+        ? (isArenaMode ? 'DSH 通过桌面插件唤醒（可在审查/会诊/督办分工参战；同题沙箱比武仅限 CLI）' : 'DSH 桌面插件已接入（开着 DSH 窗口即可唤醒参战）')
+        : 'DSH 未接入插件';
+    } else if (p.id === 'antigravity' && !ready) {
+      statusHint = '反重力桌面端当前作为你的主控发起窗口（安装官方 agy CLI 后也可在此勾选后台直调）';
+    }
+    const mutedStyle = ((p.id === 'antigravity' && !ready) || (p.id === 'dsh' && isArenaMode)) ? 'opacity:0.58' : '';
+    return `<button type="button" class="peer-pill ${ready ? 'ready' : ''} ${active ? 'active' : ''}" style="${mutedStyle}" data-peer-toggle="${esc(p.id)}" title="${esc(statusHint + traitTip)}"><i></i><span translate="no">${esc(p.label)}</span></button>`;
   }).join('');
 
   if (setHtml(pillsEl, pillsHtml)) {
     pillsEl.querySelectorAll('[data-peer-toggle]').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.peerToggle;
+        const curSub = effectiveCodeSubmode();
+        if (id === 'antigravity' && !agyCliReady) {
+          return toast('反重力当前作为主控窗口使用；若需从网页后台拉起，请安装官方 agy CLI（你仍可在「⚙️ 协同调优」调整它的画像）');
+        }
+        if (id === 'dsh' && WORK_MODE === 'code' && curSub === 'arena') {
+          return toast('「同题比武」需在隐藏沙箱直接改文件，仅支持 CLI；切换到「📋 督办分工」或「会诊/审查」即可拉上 DSH 参战！');
+        }
         if (SELECTED_PEERS.includes(id)) {
           if (SELECTED_PEERS.length > 1) SELECTED_PEERS = SELECTED_PEERS.filter(x => x !== id);
         } else {
@@ -1364,24 +1539,42 @@ function renderComposer() {
 
   const inp = $('#chat-input');
   const diffWrap = $('#inc-diff-wrap');
+  const codeSubWrap = $('#code-submode-wrap');
+  const pauseWrap = $('#pause-plan-wrap');
   const verifyInp = $('#input-verify-cmd');
+
+  $$('[data-code-sub]').forEach(btn => btn.classList.toggle('active', btn.dataset.codeSub === subMode));
 
   if (WORK_MODE === 'review') {
     inp.placeholder = '输入问题或代码审查要求（若留空直接点发送，将自动对当前未提交 Git Diff 做多模型交叉挑刺）…';
     diffWrap.style.display = 'inline-flex';
+    codeSubWrap.style.display = 'none';
     verifyInp.style.display = 'none';
   } else if (WORK_MODE === 'debate') {
     inp.placeholder = '输入架构难题或棘手 Bug（选中模型将先互不可见独立盲评，再在第 2 轮互相挑刺给出最终建议）…';
     diffWrap.style.display = 'inline-flex';
+    codeSubWrap.style.display = 'none';
     verifyInp.style.display = 'none';
   } else {
-    inp.placeholder = SELECTED_PEERS.length > 1
-      ? `输入开发需求（已选 ${SELECTED_PEERS.length} 个模型，将各自在物理隔离的 Git Worktree 分支写一版供你对比 Diff 采纳）…`
-      : `输入开发需求（将由 ${hostName(SELECTED_PEERS[0]) || SELECTED_PEERS[0]} 在安全隔离沙箱编写代码，完成后直接预览 Diff 一键采纳）…`;
     diffWrap.style.display = 'none';
+    codeSubWrap.style.display = 'inline-flex';
     verifyInp.style.display = 'inline-block';
+    pauseWrap.style.display = subMode === 'supervised' ? 'inline-flex' : 'none';
+    if (subMode === 'supervised') {
+      inp.placeholder = `输入任务目标（各模型先按快慢/思考/编码特点讨论分工 → 专门监督模型排定《事件进行谱》盯盘纠偏 → 终审呈交《结案决策单》由你拍板）…`;
+    } else {
+      inp.placeholder = SELECTED_PEERS.length > 1
+        ? `输入开发需求（已选 ${SELECTED_PEERS.length} 个模型，将各自在物理隔离的 Git Worktree 分支写一版供你对比 Diff 采纳）…`
+        : `输入开发需求（将由 ${hostName(SELECTED_PEERS[0]) || SELECTED_PEERS[0]} 在安全隔离沙箱编写代码，完成后直接预览 Diff 一键采纳）…`;
+    }
   }
+  renderDiffPreviewBadge();
 }
+
+$('#chk-inc-diff')?.addEventListener('change', () => {
+  renderDiffPreviewBadge();
+  if ($('#chk-inc-diff').checked) refreshDiffSummary().catch(() => {});
+});
 
 $$('[data-work-mode]').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -1391,6 +1584,201 @@ $$('[data-work-mode]').forEach(btn => {
   });
 });
 
+$$('[data-code-sub]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    USER_CODE_SUBMODE = btn.dataset.codeSub;
+    renderComposer();
+    $('#chat-input').focus();
+  });
+});
+
+function renderSupervisedCard(run) {
+  const phaseBadges = {
+    discussing: '<span class="badge amber">碰头讨论分工中…</span>',
+    planning: '<span class="badge amber">制定《事件进行谱》…</span>',
+    awaiting_plan: '<span class="badge purple">待你确认进行谱</span>',
+    executing: '<span class="badge amber">按谱督办盯盘中…</span>',
+    reviewing: '<span class="badge amber">异构终审挑刺中…</span>',
+    summarizing: '<span class="badge amber">浓缩《结案决策单》…</span>',
+    awaiting_decision: '<span class="badge blue">待你拍板</span>',
+    adopted: '<span class="badge green">✨ 已批准采纳</span>',
+    discarded: '<span class="badge">已放弃清理</span>',
+    cancelled: '<span class="badge">⏹ 已中止</span>',
+    error: '<span class="badge red">执行中断</span>',
+  };
+  const stBadge = phaseBadges[run.phase] || (run.status === 'running' ? '<span class="badge amber">进行中…</span>' : (run.status === 'cancelled' ? '<span class="badge">⏹ 已中止</span>' : '<span class="badge green">已完成</span>'));
+  const elapsedBadge = run.status === 'running'
+    ? `<span class="badge num" data-elapsed-since="${Number(run.createdAt || Date.now())}">⏱ ${esc(fmtElapsed(Date.now() - (run.createdAt || Date.now())))}</span>`
+    : (run.finishedAt && run.createdAt ? `<span class="badge num">⏱ ${esc(fmtElapsed(run.finishedAt - run.createdAt))}</span>` : '');
+  const rbDetailKey = `rb:${run.id}`;
+  const rbOpen = UI_DETAILS_OPEN[rbDetailKey] !== undefined ? UI_DETAILS_OPEN[rbDetailKey] : !run.decisionBrief;
+  const diffDetailKey = `diff:${run.id}`;
+  const diffOpen = UI_DETAILS_OPEN[diffDetailKey] !== undefined ? UI_DETAILS_OPEN[diffDetailKey] : (run.status === 'awaiting_decision');
+  const rb = run.runbook;
+  const steps = rb?.steps || [];
+  const brief = run.decisionBrief;
+  const stepStateBadge = (st) => ({
+    pending: '<span class="badge">待执行</span>',
+    running: '<span class="badge amber">编写中…</span>',
+    supervising: '<span class="badge purple">督办核验中…</span>',
+    reworking: '<span class="badge amber">按督办意见纠偏…</span>',
+    done: '<span class="badge green">✓ 督办通过</span>',
+    flagged: '<span class="badge red">⚠ 存疑待审</span>',
+  }[st] || `<span class="badge">${esc(st)}</span>`);
+
+  const recMeta = {
+    adopt: { cls: 'green', text: '建议直接采纳' },
+    caution: { cls: 'amber', text: '建议留意风险后拍板' },
+    rework: { cls: 'red', text: '建议补充返工' },
+  }[brief?.recommendation] || { cls: 'blue', text: '请审阅拍板' };
+
+  const draftRework = UI_DRAFT_MAP[`rework:${run.id}`] || '';
+  const agyReady = Boolean((OVERVIEW?.hosts || []).find(h => h.id === 'antigravity')?.headlessAvailable);
+  const allPeerOpts = ['codex', 'claude', 'qoder', ...(agyReady ? ['antigravity'] : [])];
+
+  return `<div class="slim-card" data-wf-card="${esc(run.id)}">
+    <div class="slim-card-head">
+      <span class="badge terra">📋 督办进行谱</span>
+      ${stBadge}
+      <span class="badge" title="专门监督模型：负责定谱、盯盘防跑偏与浓缩结案">👁️ 督办: <strong translate="no">${esc(run.supervisorName || run.supervisor)}</strong></span>
+      <span class="badge" title="异构终审模型：负责独立挑刺">🔍 终审: <strong translate="no">${esc(run.reviewerName || run.reviewer)}</strong></span>
+      ${run.verifyCmd ? `<span class="badge" translate="no">🧪 ${esc(run.verifyCmd)}</span>` : ''}
+      ${elapsedBadge}
+      <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+        ${run.status === 'running' ? `<button type="button" class="btn xs danger" data-cancel-run="${esc(run.id)}">⏹ 中止</button>` : ''}
+        ${run.status !== 'running' ? `<button type="button" class="btn xs ghost" data-copy-run="${esc(run.id)}" title="复制结论为 Markdown">复制</button>` : ''}
+        ${(run.status === 'error' || run.status === 'cancelled') ? `<button type="button" class="btn xs soft" data-retry-run="${esc(run.id)}">↻ 重试</button>` : ''}
+        <span class="num">${esc(fmtClock(run.createdAt))}</span>
+      </div>
+    </div>
+    <div class="slim-prompt">${esc(run.prompt)}</div>
+
+    ${run.status === 'running' && run.activity ? `
+      <div style="font-size:12px;color:var(--terra);font-weight:600;padding:6px 10px;border-radius:8px;background:var(--terra-soft)">⏳ ${esc(run.activity)}</div>
+    ` : ''}
+    ${run.error ? `
+      <div style="font-size:12px;color:var(--red);padding:6px 10px;border-radius:8px;background:rgba(180,35,24,.08)">⚠️ ${esc(run.error)}</div>
+    ` : ''}
+
+    ${brief ? `
+      <div class="decision-box">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:14px;color:var(--text)">📜 《结案决策单》</strong>
+          <span class="badge ${recMeta.cls}">${esc(recMeta.text)}</span>
+          ${run.verify ? `<span class="badge ${run.verify.ok ? 'green' : 'red'}">${run.verify.ok ? '✓ 自动验证通过' : '✗ 自动验证失败'}</span>` : ''}
+          ${run.appliedAt && run.isGit ? `<span class="badge green" style="margin-left:auto">✨ 已同步到项目工作区</span>` : ''}
+        </div>
+        <div style="font-size:13.5px;font-weight:600;color:var(--text);line-height:1.55">${esc(brief.headline)}</div>
+        ${brief.completed?.length ? `
+          <ul class="md-list" style="font-size:12.5px;color:var(--text);margin:2px 0">
+            ${brief.completed.map(c => `<li>${esc(c)}</li>`).join('')}
+          </ul>
+        ` : ''}
+        ${brief.supervisionFixes ? `
+          <div class="sup-note"><strong>👁️ 督办盯盘防偏记录：</strong>${esc(brief.supervisionFixes)}</div>
+        ` : ''}
+        ${brief.risksOrNotes?.length ? `
+          <div style="font-size:12px;color:var(--amber);background:rgba(143,71,0,.07);padding:6px 10px;border-radius:8px">
+            <strong>⚠️ 拍板前留意：</strong>${brief.risksOrNotes.map(r => esc(r)).join(' ； ')}
+          </div>
+        ` : ''}
+        ${!run.cleanedUp && !run.appliedAt ? `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border)">
+            <button type="button" class="btn xs primary" data-apply-run="${esc(run.id)}">✨ 批准采纳到项目</button>
+            <div style="display:flex;align-items:center;gap:5px;flex:1;min-width:210px">
+              <input type="text" autocomplete="off" data-rework-inp="${esc(run.id)}" value="${esc(draftRework)}" placeholder="若有调整意见，输入一句话让督办安排返工…" style="flex:1;padding:4px 9px;font-size:12px;border-radius:7px;border:1px solid var(--border2);background:var(--panel)">
+              <button type="button" class="btn xs soft" data-rework-run="${esc(run.id)}">补充返工</button>
+            </div>
+            <button type="button" class="btn xs ghost" data-clean-run="${esc(run.id)}">放弃清理</button>
+          </div>
+        ` : ''}
+      </div>
+    ` : ''}
+
+    ${run.status === 'awaiting_plan' && rb ? `
+      <div class="decision-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13.5px">📋 《事件进行谱》已排好，请过目分工（可微调指派后开干）</strong>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn xs ghost" data-clean-run="${esc(run.id)}">放弃清理</button>
+            <button type="button" class="btn xs primary" data-approve-plan="${esc(run.id)}">▶️ 确认进行谱并开干</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--muted)"><strong>🎯 初心锚点：</strong>${esc(rb.anchorGoal)}${rb.rationale ? ` · <strong>分工逻辑：</strong>${esc(rb.rationale)}` : ''}</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          ${steps.map(st => {
+            const draftHost = UI_DRAFT_MAP[`plan:${run.id}:${st.id}`] || st.assignee;
+            return `<div class="runbook-step">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="badge mono terra">${esc(st.id)}</span>
+                <strong style="font-size:13px;flex:1;min-width:160px">${esc(st.title)}</strong>
+                <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px">
+                  执行者:
+                  <select class="slim-select" data-plan-assignee="${esc(run.id)}" data-step-id="${esc(st.id)}">
+                    ${allPeerOpts.map(h => `<option value="${esc(h)}" ${h === draftHost ? 'selected' : ''}>${esc(hostName(h) || h)}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted)">💡 选人依据：${esc(st.whyAssignee)} ｜ 验收红线：${esc(st.acceptance)}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    ${(rb && run.status !== 'awaiting_plan') || (run.discussions?.length) ? `
+      <details class="runbook-details" data-detail-key="${esc(rbDetailKey)}" ${rbOpen ? 'open' : ''}>
+        <summary>
+          <span>📋 查看《事件进行谱》与分工督办轨迹（${steps.length ? `共 ${steps.length} 步` : '正在排谱'}${run.discussions?.length ? ` · 含开局 ${run.discussions.length} 方分工讨论` : ''}）</span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          ${run.discussions?.length ? `
+            <div style="display:flex;flex-direction:column;gap:4px">
+              <div style="font-size:11.5px;font-weight:700;color:var(--muted)">💬 开局碰头分工建议</div>
+              <div class="wf-grid">
+                ${run.discussions.map(d => `<div class="wf-round-blk"><strong translate="no">${esc(d.name)}：</strong>${esc(d.text)}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+          ${rb ? `
+            <div style="font-size:12px;color:var(--muted)"><strong>🎯 初心锚点：</strong>${esc(rb.anchorGoal)}${rb.rationale ? ` ｜ <strong>排兵依据：</strong>${esc(rb.rationale)}` : ''}</div>
+            ${steps.map(st => `<div class="runbook-step">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="badge mono">${esc(st.id)}</span>
+                <strong style="font-size:12.5px">${esc(st.title)}</strong>
+                <span class="badge" translate="no">👤 ${esc(st.assigneeName || st.assignee)}</span>
+                ${st.attempts > 1 ? `<span class="badge amber">第 ${st.attempts} 次提交</span>` : ''}
+                <span style="margin-left:auto">${stepStateBadge(st.status)}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--dim)">选人理由：${esc(st.whyAssignee)} ｜ 验收标准：${esc(st.acceptance)}</div>
+              ${st.summary ? `<div class="wf-round-blk" style="font-size:11.5px">${renderRichText(st.summary)}</div>` : ''}
+              ${(st.supervisorNotes || []).map(n => `<div class="sup-note">${esc(n)}</div>`).join('')}
+            </div>`).join('')}
+          ` : ''}
+          ${run.finalReview?.text ? `
+            <div class="runbook-step" style="border-color:var(--border2)">
+              <div style="font-size:12px;font-weight:700;color:var(--purple)">🔍 异构终审挑刺（${esc(run.finalReview.reviewerName)}）</div>
+              <div style="font-size:12px;line-height:1.55">${renderRichText(run.finalReview.text)}</div>
+            </div>
+          ` : ''}
+          ${run.verify && !run.verify.ok && run.verify.outputTail ? `
+            <div class="wf-round-blk" style="color:var(--red)">验证失败输出：\n${esc(run.verify.outputTail)}</div>
+          ` : ''}
+        </div>
+      </details>
+    ` : ''}
+
+    ${(run.diff || run.files?.length) ? `
+      <details class="runbook-details" data-detail-key="${esc(diffDetailKey)}" ${diffOpen ? 'open' : ''}>
+        <summary>
+          <span>📄 总代码改动 Diff（+${run.totalAdditions || 0} / -${run.totalDeletions || 0} · ${(run.files || []).length} 个文件）</span>
+        </summary>
+        <div class="diff-code" style="max-height:300px;margin-top:8px">${renderDiffLinesHtml(run.diff)}</div>
+      </details>
+    ` : ''}
+  </div>`;
+}
+
 function renderTimeline() {
   const feed = $('#chat-feed');
   const workflows = [...(DETAIL?.workflows || [])].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -1399,7 +1787,7 @@ function renderTimeline() {
     if (ev.type !== 'message') return false;
     const from = String(ev.from || '');
     const txt = String(ev.data?.text || '');
-    if (from.endsWith('-peer')) return false;
+    if (from.endsWith('-peer') || from === 'human-bridge') return false;
     if (txt.startsWith('✨ 已采纳 ')) return false;
     return true;
   });
@@ -1414,7 +1802,7 @@ function renderTimeline() {
       <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:4px">选好 AI，直接开干</div>
       <div style="font-size:13px;line-height:1.7">
         不用拉人进群，也不用分配角色。<br>
-        在下方勾上 <strong>Codex / Claude / Qoder</strong>，选 <strong>审查/提问</strong>、<strong>会诊辩论</strong> 或 <strong>写码</strong> 直接发送；<br>
+        在下方勾上 <strong>Codex / Claude / Qoder / DSH</strong>，选 <strong>审查/提问</strong>、<strong>会诊辩论</strong> 或 <strong>写码（督办分工 / 同题比武）</strong> 直接发送；<br>
         或者在你平时写码的主软件（如 Antigravity / DSH）里一句话直接喊外援（自动调用 <code class="inline-code" translate="no">shuttle_consult</code>）。
       </div>
     </div>`);
@@ -1435,13 +1823,28 @@ function renderTimeline() {
     }
 
     const run = entry.wf;
+    if (run.kind === 'supervised') {
+      return renderSupervisedCard(run);
+    }
     const items = Object.values(run.items || {});
     const typeTag = run.kind === 'arena'
       ? `<span class="badge terra">⚔️ 写码${items.length > 1 ? '比武' : ''}</span>`
       : (run.kind === 'debate' ? `<span class="badge purple">🧠 会诊辩论 (${run.rounds || 2}轮)</span>` : `<span class="badge blue">💬 审查 / 提问</span>`);
     const stTag = run.status === 'running'
       ? `<span class="badge amber">进行中…</span>`
-      : `<span class="badge green">已完成</span>`;
+      : (run.status === 'cancelled'
+        ? `<span class="badge">⏹ 已中止</span>`
+        : (run.status === 'error' ? `<span class="badge red">执行失败</span>` : `<span class="badge green">已完成</span>`));
+    const elapsedTag = run.status === 'running'
+      ? `<span class="badge num" data-elapsed-since="${Number(run.createdAt || Date.now())}">⏱ ${esc(fmtElapsed(Date.now() - (run.createdAt || Date.now())))}</span>`
+      : (run.finishedAt && run.createdAt ? `<span class="badge num">⏱ ${esc(fmtElapsed(run.finishedAt - run.createdAt))}</span>` : '');
+    const hasErrItem = items.some(it => it.status === 'error');
+    const cardRightControls = `<div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+      ${run.status === 'running' ? `<button type="button" class="btn xs danger" data-cancel-run="${esc(run.id)}">⏹ 中止</button>` : ''}
+      ${run.status !== 'running' ? `<button type="button" class="btn xs ghost" data-copy-run="${esc(run.id)}" title="复制结论为 Markdown">复制</button>` : ''}
+      ${(run.status === 'cancelled' || run.status === 'error' || (run.status === 'done' && hasErrItem)) ? `<button type="button" class="btn xs soft" data-retry-run="${esc(run.id)}">↻ 重试</button>` : ''}
+      <span class="num">${esc(fmtClock(run.createdAt))}</span>
+    </div>`;
 
     if (run.kind === 'arena') {
       let selHost = ARENA_TAB_BY_RUN[run.id];
@@ -1452,7 +1855,8 @@ function renderTimeline() {
         <div class="slim-card-head">
           ${typeTag} ${stTag}
           ${run.verifyCmd ? `<span class="badge" translate="no">🧪 ${esc(run.verifyCmd)}</span>` : ''}
-          <span class="num" style="margin-left:auto">${esc(fmtClock(run.createdAt))}</span>
+          ${elapsedTag}
+          ${cardRightControls}
         </div>
         <div class="slim-prompt">${esc(run.prompt)}</div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -1477,10 +1881,12 @@ function renderTimeline() {
       </div>`;
     }
 
-    return `<div class="slim-card">
+    return `<div class="slim-card" data-wf-card="${esc(run.id)}">
       <div class="slim-card-head">
         ${typeTag} ${stTag}
-        <span class="num" style="margin-left:auto">${esc(fmtClock(run.createdAt))}</span>
+        ${run.diffMeta ? `<span class="badge" title="审查附带的未提交改动">${esc(run.diffMeta.branch || 'HEAD')} · ${run.diffMeta.filesCount} 文件 +${run.diffMeta.totalAdditions}/-${run.diffMeta.totalDeletions}</span>` : ''}
+        ${elapsedTag}
+        ${cardRightControls}
       </div>
       <div class="slim-prompt">${esc(run.prompt)}</div>
       <div class="wf-grid" style="max-height:none">
@@ -1503,7 +1909,150 @@ function renderTimeline() {
     </div>`;
   }).join('');
 
+  // 保留当前正在输入的返工框焦点与光标位置，以及所有 <details> 展开/折叠态
+  let activeReworkFocus = null;
+  if (document.activeElement?.matches?.('[data-rework-inp]') && feed.contains(document.activeElement)) {
+    activeReworkFocus = {
+      runId: document.activeElement.dataset.reworkInp,
+      start: document.activeElement.selectionStart,
+      end: document.activeElement.selectionEnd,
+    };
+  }
+  feed.querySelectorAll('[data-rework-inp]').forEach(inp => {
+    UI_DRAFT_MAP[`rework:${inp.dataset.reworkInp}`] = inp.value;
+  });
+  feed.querySelectorAll('[data-plan-assignee]').forEach(sel => {
+    UI_DRAFT_MAP[`plan:${sel.dataset.planAssignee}:${sel.dataset.stepId}`] = sel.value;
+  });
+  feed.querySelectorAll('details[data-detail-key]').forEach(det => {
+    UI_DETAILS_OPEN[det.dataset.detailKey] = det.open;
+  });
+
   if (!setHtml(feed, html)) return;
+
+  if (activeReworkFocus) {
+    const nextInp = feed.querySelector(`[data-rework-inp="${CSS.escape(activeReworkFocus.runId)}"]`);
+    if (nextInp) {
+      nextInp.focus();
+      try { nextInp.setSelectionRange(activeReworkFocus.start, activeReworkFocus.end); } catch { /* ignore */ }
+    }
+  }
+  feed.querySelectorAll('details[data-detail-key]').forEach(det => {
+    det.addEventListener('toggle', () => {
+      UI_DETAILS_OPEN[det.dataset.detailKey] = det.open;
+    });
+  });
+
+  feed.querySelectorAll('[data-cancel-run]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '中止中…';
+      try {
+        await apiPost('/api/workflow/cancel', { room: CURRENT_ROOM, runId: btn.dataset.cancelRun });
+        await refreshRoomOnly();
+        toast('已中止该任务', 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
+
+  feed.querySelectorAll('[data-copy-run]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const run = (DETAIL?.workflows || []).find(w => w.id === btn.dataset.copyRun);
+      const md = formatRunMarkdown(run);
+      if (!md) return;
+      try {
+        await navigator.clipboard.writeText(md);
+        toast('已复制 Markdown 结论到剪贴板', 'ok');
+      } catch {
+        toast('复制失败，请手动选中复制', 'err');
+      }
+    });
+  });
+
+  feed.querySelectorAll('[data-retry-run]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const run = (DETAIL?.workflows || []).find(w => w.id === btn.dataset.retryRun);
+      if (!run) return;
+      if (run.kind === 'supervised') { WORK_MODE = 'code'; USER_CODE_SUBMODE = 'supervised'; }
+      else if (run.kind === 'arena') { WORK_MODE = 'code'; USER_CODE_SUBMODE = 'arena'; }
+      else if (run.kind === 'debate') { WORK_MODE = 'debate'; }
+      else { WORK_MODE = 'review'; }
+      if (Array.isArray(run.peers) && run.peers.length) SELECTED_PEERS = [...run.peers];
+      if (run.verifyCmd && $('#input-verify-cmd')) $('#input-verify-cmd').value = run.verifyCmd;
+      renderComposer();
+      const inp = $('#chat-input');
+      inp.value = run.prompt || '';
+      inp.focus();
+      toast('已回填原任务参数，按 Enter 即可重跑', 'ok');
+    });
+  });
+
+  feed.querySelectorAll('[data-rework-inp]').forEach(inp => {
+    inp.addEventListener('input', () => {
+      UI_DRAFT_MAP[`rework:${inp.dataset.reworkInp}`] = inp.value;
+    });
+  });
+  feed.querySelectorAll('[data-plan-assignee]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      UI_DRAFT_MAP[`plan:${sel.dataset.planAssignee}:${sel.dataset.stepId}`] = sel.value;
+    });
+  });
+
+  feed.querySelectorAll('[data-approve-plan]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const runId = btn.dataset.approvePlan;
+      const card = btn.closest('[data-wf-card]');
+      const stepOverrides = [...(card?.querySelectorAll('[data-plan-assignee]') || [])].map(sel => ({
+        id: sel.dataset.stepId,
+        assignee: sel.value,
+      }));
+      btn.disabled = true;
+      btn.textContent = '启动执行…';
+      try {
+        await apiPost('/api/workflow/supervised-continue', {
+          room: CURRENT_ROOM,
+          runId,
+          stepOverrides,
+        });
+        await refreshAll();
+        toast('已按确认的《事件进行谱》启动督办执行', 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
+
+  feed.querySelectorAll('[data-rework-run]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const runId = btn.dataset.reworkRun;
+      const card = btn.closest('[data-wf-card]');
+      const inp = card?.querySelector('[data-rework-inp]');
+      const note = inp?.value.trim() || '';
+      if (!note) {
+        inp?.focus();
+        return toast('请先输入一句话返工调整意见', 'err');
+      }
+      btn.disabled = true;
+      btn.textContent = '派发返工…';
+      try {
+        UI_DRAFT_MAP[`rework:${runId}`] = '';
+        await apiPost('/api/workflow/supervised-continue', {
+          room: CURRENT_ROOM,
+          runId,
+          reworkInstruction: note,
+        });
+        await refreshAll();
+        toast('督办已按你的反馈追加返工步骤', 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
 
   feed.querySelectorAll('[data-run-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -1514,20 +2063,38 @@ function renderTimeline() {
 
   feed.querySelectorAll('[data-apply-run]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      btn.textContent = '应用中…';
-      try {
-        const out = await apiPost('/api/workflow/arena-apply', {
-          room: CURRENT_ROOM,
-          runId: btn.dataset.applyRun,
-          hostId: btn.dataset.applyHost,
-        });
-        await refreshAll();
-        toast(`已采纳并同步 ${out.appliedFiles.length} 个文件到项目目录`, 'ok');
-      } catch (err) {
-        btn.disabled = false;
-        toast(err.message, 'err');
-      }
+      const runId = btn.dataset.applyRun;
+      const hostId = btn.dataset.applyHost;
+      const doApply = async (force = false) => {
+        btn.disabled = true;
+        btn.textContent = '应用中…';
+        try {
+          const out = await apiPost('/api/workflow/arena-apply', {
+            room: CURRENT_ROOM,
+            runId,
+            hostId,
+            force,
+          });
+          await refreshRoomOnly();
+          refreshDiffSummary().catch(() => {});
+          toast(`已采纳并同步 ${out.appliedFiles.length} 个文件到项目目录`, 'ok');
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = runId.startsWith('S-') ? '✨ 批准采纳到项目' : '✨ 采纳此版本到项目';
+          if (!force && String(err.message || '').includes('被你在主工作区修改过')) {
+            confirmDialog({
+              title: '检测到主工作区文件冲突',
+              desc: `${err.message}。确认要强制用沙箱版本覆盖这些文件吗？`,
+              confirmText: '强制覆盖采纳',
+              danger: true,
+              onConfirm: () => doApply(true),
+            });
+          } else {
+            toast(err.message, 'err');
+          }
+        }
+      };
+      await doApply(false);
     });
   });
 
@@ -1558,7 +2125,11 @@ async function handleSend() {
   btn.disabled = true;
   const verifyCmd = WORK_MODE === 'code' ? $('#input-verify-cmd').value.trim() : '';
   const includeGitDiff = WORK_MODE !== 'code' && Boolean($('#chk-inc-diff').checked);
-  const effectiveMode = WORK_MODE === 'review' ? (includeGitDiff || !prompt ? 'review' : 'ask') : WORK_MODE;
+  const codeMode = effectiveCodeSubmode();
+  const effectiveMode = WORK_MODE === 'review'
+    ? (includeGitDiff || !prompt ? 'review' : 'ask')
+    : (WORK_MODE === 'code' ? codeMode : WORK_MODE);
+  const pauseAfterPlan = effectiveMode === 'supervised' ? Boolean($('#chk-pause-plan')?.checked) : undefined;
 
   try {
     await apiPost('/api/workflow/start', {
@@ -1568,6 +2139,7 @@ async function handleSend() {
       prompt,
       verifyCmd,
       includeGitDiff,
+      pauseAfterPlan,
     });
     inp.value = '';
     await refreshAll({ scrollBottom: true });
@@ -1730,6 +2302,166 @@ function openHostsModal() {
 }
 $('#btn-hosts-detail').addEventListener('click', openHostsModal);
 
+function openTuningModal() {
+  const prof = OVERVIEW?.profiles || {};
+  const models = prof.models || {};
+  const tuning = prof.tuning || {};
+  const hosts = OVERVIEW?.hosts || [];
+  const hostIds = ['codex', 'claude', 'qoder', 'dsh', 'antigravity'];
+
+  const channelBadge = (id) => {
+    const hObj = hosts.find(h => h.id === id);
+    if (hObj?.headlessAvailable) {
+      return '<span class="badge green">CLI 沙箱直调就绪</span>';
+    }
+    if (id === 'dsh') {
+      return hObj?.connected
+        ? '<span class="badge blue" title="开着 DSH 桌面端即可被自动唤醒参与讨论、督办盯盘、会诊与终审">桌面插件实时唤醒</span>'
+        : '<span class="badge amber">桌面插件未接入</span>';
+    }
+    if (id === 'antigravity') {
+      return '<span class="badge purple" title="反重力桌面端当前作为主控发起窗口；若本机安装官方 agy CLI 后也可被后台无头拉起">主控窗口（装 agy CLI 可后台直调）</span>';
+    }
+    return '<span class="badge">未检测到 CLI</span>';
+  };
+
+  const renderModelBox = (id) => {
+    const m = models[id] || { id, name: hostName(id) || id, speed: 'balanced', tags: [], traits: '', timeoutSec: 240 };
+    return `<div class="recipe-card" data-tune-model="${esc(id)}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="host-tile ${esc(hostTileCls(id))}" translate="no">${esc(hostMono(id))}</div>
+          <strong style="font-size:14px" translate="no">${esc(m.name || hostName(id))}</strong>
+          ${channelBadge(id)}
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px">
+            输出节奏
+            <select class="slim-select" data-tm-speed="${esc(id)}">
+              <option value="fast" ${m.speed === 'fast' ? 'selected' : ''}>⚡ 快手敏捷</option>
+              <option value="balanced" ${m.speed === 'balanced' ? 'selected' : ''}>⚖️ 稳健均衡</option>
+              <option value="deep" ${m.speed === 'deep' ? 'selected' : ''}>🧠 慢思考深推</option>
+            </select>
+          </label>
+          <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px">
+            超时(秒)
+            <input type="number" min="60" max="600" step="30" data-tm-timeout="${esc(id)}" value="${Number(m.timeoutSec || 240)}" style="width:68px;padding:3px 6px;font-size:12px;border-radius:7px;border:1px solid var(--border2);background:var(--pad-bg)">
+          </label>
+        </div>
+      </div>
+      <div class="field">
+        <label>分工特点标签（用逗号分隔，督办排《事件进行谱》与自动选角直接依据这些标签）</label>
+        <input type="text" data-tm-tags="${esc(id)}" value="${esc((m.tags || []).join(', '))}" placeholder="例如：深度思考, 铁面督办, 边界挑刺 / 主力编码 / 快手探路">
+      </div>
+      <div class="field">
+        <label>实战禀赋与协同习惯描述</label>
+        <textarea rows="2" data-tm-traits="${esc(id)}">${esc(m.traits || '')}</textarea>
+      </div>
+    </div>`;
+  };
+
+  openModal(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <h3 style="margin:0">⚙️ 协同手感与 5 大模型特点调优</h3>
+      <button type="button" class="btn xs ghost" id="tm-reset">恢复默认画像</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);line-height:1.6">
+      5 位成员各有脾性与接入通道：<strong>Codex / Claude / Qoder</strong> 通过本机 CLI 进隔离沙箱改码；<strong>DSH</strong> 通过桌面插件实时唤醒参战议事、当督办或终审；<strong>反重力</strong> 常驻主控发起窗口（若装上官方 <code class="inline-code">agy</code> CLI 亦可后台直调）。随时按体感微调下方标签与规则即可。
+    </div>
+    <div class="recipe-card" style="background:var(--panel2)">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px">
+        <div class="field">
+          <label for="tm-sup">默认监督模型 (Supervisor)</label>
+          <select id="tm-sup" class="slim-select" style="padding:6px 9px">
+            <option value="auto" ${tuning.supervisor === 'auto' ? 'selected' : ''}>按特点标签自动推举 (推荐)</option>
+            <option value="codex" ${tuning.supervisor === 'codex' ? 'selected' : ''}>固定 Codex 盯盘督办</option>
+            <option value="dsh" ${tuning.supervisor === 'dsh' ? 'selected' : ''}>固定 DSH 盯盘督办</option>
+            <option value="claude" ${tuning.supervisor === 'claude' ? 'selected' : ''}>固定 Claude 盯盘督办</option>
+            <option value="qoder" ${tuning.supervisor === 'qoder' ? 'selected' : ''}>固定 Qoder 盯盘督办</option>
+            <option value="antigravity" ${tuning.supervisor === 'antigravity' ? 'selected' : ''}>固定 反重力 盯盘督办</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tm-rev">默认终审挑刺 (Reviewer)</label>
+          <select id="tm-rev" class="slim-select" style="padding:6px 9px">
+            <option value="auto" ${tuning.reviewer === 'auto' ? 'selected' : ''}>自动异构错位终审 (推荐)</option>
+            <option value="codex" ${tuning.reviewer === 'codex' ? 'selected' : ''}>固定 Codex 终审挑刺</option>
+            <option value="dsh" ${tuning.reviewer === 'dsh' ? 'selected' : ''}>固定 DSH 终审挑刺</option>
+            <option value="claude" ${tuning.reviewer === 'claude' ? 'selected' : ''}>固定 Claude 终审挑刺</option>
+            <option value="qoder" ${tuning.reviewer === 'qoder' ? 'selected' : ''}>固定 Qoder 终审挑刺</option>
+            <option value="antigravity" ${tuning.reviewer === 'antigravity' ? 'selected' : ''}>固定 反重力 终审挑刺</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tm-retries">单步跑偏自动打回上限</label>
+          <select id="tm-retries" class="slim-select" style="padding:6px 9px">
+            <option value="0" ${Number(tuning.maxStepRetries) === 0 ? 'selected' : ''}>0 次（只记评语不打回）</option>
+            <option value="1" ${Number(tuning.maxStepRetries ?? 1) === 1 ? 'selected' : ''}>1 次（推荐 · 防死循环）</option>
+            <option value="2" ${Number(tuning.maxStepRetries) === 2 ? 'selected' : ''}>2 次（严格纠偏）</option>
+            <option value="3" ${Number(tuning.maxStepRetries) === 3 ? 'selected' : ''}>3 次（最高容错）</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;padding-top:4px">
+        <label style="font-size:12.5px;color:var(--text);display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="tm-discuss" ${tuning.discussBeforePlan !== false ? 'checked' : ''}> 开局先碰头讨论分工再排谱
+        </label>
+        <label style="font-size:12.5px;color:var(--text);display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="tm-pause" ${tuning.pauseAfterPlan ? 'checked' : ''}> 默认定出《事件进行谱》后先暂停让我过目
+        </label>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      ${hostIds.map(renderModelBox).join('')}
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px">
+      <button type="button" class="btn" data-close>取消</button>
+      <button type="button" class="btn primary" id="tm-save">保存调优设置</button>
+    </div>
+  `, box => {
+    $('#tm-reset', box).addEventListener('click', async () => {
+      try {
+        const res = await apiPost('/api/profiles/update', { resetDefault: true });
+        OVERVIEW.profiles = res.profiles;
+        const chk = $('#chk-pause-plan');
+        if (chk) chk.checked = Boolean(res.profiles.tuning.pauseAfterPlan);
+        openTuningModal();
+        renderComposer();
+        toast('已恢复默认模型特点画像与督办设置', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    $('#tm-save', box).addEventListener('click', async () => {
+      const nextModels = {};
+      for (const id of hostIds) {
+        nextModels[id] = {
+          speed: $(`[data-tm-speed="${id}"]`, box).value,
+          timeoutSec: Number($(`[data-tm-timeout="${id}"]`, box).value) || 240,
+          tags: $(`[data-tm-tags="${id}"]`, box).value,
+          traits: $(`[data-tm-traits="${id}"]`, box).value.trim(),
+        };
+      }
+      const nextTuning = {
+        supervisor: $('#tm-sup', box).value,
+        reviewer: $('#tm-rev', box).value,
+        maxStepRetries: Number($('#tm-retries', box).value),
+        discussBeforePlan: Boolean($('#tm-discuss', box).checked),
+        pauseAfterPlan: Boolean($('#tm-pause', box).checked),
+      };
+      try {
+        const res = await apiPost('/api/profiles/update', { models: nextModels, tuning: nextTuning });
+        OVERVIEW.profiles = res.profiles;
+        const chk = $('#chk-pause-plan');
+        if (chk) chk.checked = Boolean(res.profiles.tuning.pauseAfterPlan);
+        closeModal();
+        renderComposer();
+        toast('协同手感与模型画像已保存，下轮任务立即生效', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }, 'modal wide-modal');
+}
+$('#btn-tuning').addEventListener('click', openTuningModal);
+
 $('#btn-stop-server').addEventListener('click', () => {
   confirmDialog({
     title: '关闭 Shuttle 后台服务？',
@@ -1877,14 +2609,18 @@ function renderHomeView() {
         const matchHost = order.find(id => String(ev.from || '').toLowerCase().startsWith(id));
         const txt = String(ev.data?.text || '').replace(/\s+/g, ' ').trim();
         if (matchHost && txt) {
+          LOUNGE_WAITING_UNTIL = 0;
           homeCanvasCtrl?.showBubble(matchHost, txt.slice(0, 18), 6500);
         }
       }
     }
     LAST_LOUNGE_SEQ = Math.max(LAST_LOUNGE_SEQ, maxSeq);
   }
+  const loungeWaitHtml = Date.now() < LOUNGE_WAITING_UNTIL
+    ? `<div class="lounge-msg" style="color:var(--terra);background:var(--terra-soft);border-color:var(--terra-border)">☕ 小伙伴们正在端茶赶来回复，稍候几秒…</div>`
+    : '';
   if (!lEvents.length) {
-    lFeed.innerHTML = `<div class="lounge-empty">☕ 茶水间现在很安静<br>点上方「🌙 下班复盘夜话」或随便发句话，<br>把小屋伙伴喊来喝杯茶聊聊吧～</div>`;
+    lFeed.innerHTML = `<div class="lounge-empty">☕ 茶水间现在很安静<br>点上方「🌙 下班复盘夜话」或随便发句话，<br>把小屋伙伴喊来喝杯茶聊聊吧～</div>` + loungeWaitHtml;
   } else {
     lFeed.innerHTML = lEvents.map(ev => {
       const isMe = ev.from === 'human';
@@ -1894,7 +2630,7 @@ function renderHomeView() {
         <div class="lounge-msg-head"><strong>${esc(senderNm)}</strong><span class="num">${fmtClock(ev.ts)}</span></div>
         <div>${renderRichText(ev.data?.text || '')}</div>
       </div>`;
-    }).join('');
+    }).join('') + loungeWaitHtml;
     lFeed.scrollTop = lFeed.scrollHeight;
   }
 
@@ -2049,10 +2785,12 @@ async function sendLoungeMessage() {
   if (!text) return inp.focus();
   inp.value = '';
   try {
+    LOUNGE_WAITING_UNTIL = Date.now() + 30_000;
     await apiPost('/api/lounge/chat', { to: [LOUNGE_TARGET], text });
     await refreshHome();
     toast('已发往茶水间', 'ok');
   } catch (err) {
+    LOUNGE_WAITING_UNTIL = 0;
     inp.value = text;
     toast(err.message, 'err');
   }
@@ -2110,7 +2848,7 @@ function connectSSE() {
     live.querySelector('b').textContent = '实时在线';
   });
   es.addEventListener('update', () => {
-    refreshAll().catch(() => {});
+    refreshRoomOnly().catch(() => {});
     if (APP_VIEW === 'home') refreshHome().catch(() => {});
   });
   es.onerror = () => {
@@ -2122,12 +2860,11 @@ function connectSSE() {
 await refreshAll({ scrollBottom: true });
 connectSSE();
 setInterval(() => {
-  const bar = $('#thinking-bar');
-  const el = $('#thinking-elapsed');
-  if (bar && el) {
-    const since = Number(bar.dataset.since || Date.now());
-    el.textContent = `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
-  }
+  const now = Date.now();
+  $$('[data-elapsed-since]').forEach(el => {
+    const since = Number(el.dataset.elapsedSince || now);
+    el.textContent = `⏱ ${fmtElapsed(now - since)}`;
+  });
 }, 1000);
 </script>
 </body>

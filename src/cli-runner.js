@@ -3,15 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ValidationError } from './errors.js';
+import { killProcessTree } from './runtime-utils.js';
 
-export const SUPPORTED_PEER_HOSTS = ['codex', 'claude', 'qoder'];
+export const CLI_PEER_HOSTS = ['codex', 'claude', 'qoder', 'antigravity'];
+export const SUPPORTED_PEER_HOSTS = ['codex', 'claude', 'qoder', 'dsh', 'antigravity'];
 
 export const HOST_LABELS = {
   codex: 'Codex',
   claude: 'Claude',
   qoder: 'Qoder',
   dsh: 'DSH',
-  antigravity: 'Antigravity',
+  antigravity: '反重力',
 };
 
 function findNewestExecutable(baseDir, exeName) {
@@ -127,6 +129,20 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
     }
   }
 
+  // 4. Antigravity CLI (agy)
+  let agyBin = null;
+  const agyExeName = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const agyCmdName = process.platform === 'win32' ? 'agy.cmd' : 'agy';
+  const agyCandidates = [
+    ...binDirs.map(d => path.join(d, agyExeName)),
+    ...binDirs.map(d => path.join(d, agyCmdName)),
+    path.join(u, '.local', 'bin', agyExeName),
+    path.join(u, '.gemini', 'antigravity-cli', 'bin', agyExeName),
+  ];
+  for (const c of agyCandidates) {
+    if (fs.existsSync(c)) { agyBin = c; break; }
+  }
+
   return {
     codex: { available: Boolean(codexBin), binPath: codexBin ? codexBin.replace(/\\/g, '/') : null },
     claude: { available: Boolean(claudeBin), binPath: claudeBin ? claudeBin.replace(/\\/g, '/') : null },
@@ -135,6 +151,8 @@ export function detectHeadlessRunners({ userHome = os.homedir() } = {}) {
       binPath: qoderBin ? qoderBin.replace(/\\/g, '/') : null,
       isNodeScript: Boolean(qoderScript),
     },
+    antigravity: { available: Boolean(agyBin), binPath: agyBin ? agyBin.replace(/\\/g, '/') : null },
+    dsh: { available: false, binPath: null, bridgeMode: 'plugin-wakeup' },
   };
 }
 
@@ -199,6 +217,26 @@ export function parseWorkerStreamLine(line) {
     out.activity = out.isError ? '执行异常' : '已完成本轮';
     out.logLevel = out.isError ? 'error' : 'done';
     out.logText = out.isError ? `执行异常：${out.errorText || '未知错误'}` : '已完成本轮执行';
+  } else if (obj.type === 'thread.started') {
+    out.activity = '已连接模型，准备分析…';
+    out.logLevel = 'think';
+    out.logText = out.activity;
+  } else if (obj.type === 'turn.started') {
+    out.activity = '正在深度思考…';
+    out.logLevel = 'think';
+    out.logText = '正在深度思考…';
+  } else if (obj.type === 'turn.completed') {
+    out.done = true;
+    out.activity = '已完成本轮';
+    out.logLevel = 'done';
+    out.logText = '已完成本轮执行';
+  } else if (obj.type === 'turn.failed') {
+    out.done = true;
+    out.isError = true;
+    out.errorText = String(obj.error?.message || obj.message || '模型执行失败').slice(0, 240);
+    out.activity = '执行异常';
+    out.logLevel = 'error';
+    out.logText = `执行异常：${out.errorText}`;
   } else if (obj.type === 'item.started' && obj.item) {
     const t = String(obj.item.type || '');
     if (t === 'command_execution') {
@@ -214,6 +252,25 @@ export function parseWorkerStreamLine(line) {
       out.activity = '正在推理分析';
       out.logLevel = 'think';
       out.logText = '正在推理分析…';
+    } else if (t === 'file_change') {
+      out.activity = '正在编辑代码文件';
+      out.logLevel = 'tool';
+      out.logText = '编辑代码文件';
+    }
+  } else if (obj.type === 'item.completed' && obj.item) {
+    const t = String(obj.item.type || '');
+    if (t === 'file_change') {
+      out.activity = '已更新代码文件';
+      out.logLevel = 'tool';
+      out.logText = '已更新代码文件';
+    } else if (t === 'command_execution') {
+      out.activity = '命令执行完毕';
+      out.logLevel = 'tool';
+      out.logText = '命令执行完毕';
+    } else if (t === 'agent_message' || t === 'message') {
+      out.activity = '正在汇总结论…';
+      out.logLevel = 'text';
+      out.logText = '已生成回复';
     }
   } else if (obj.type === 'error' && obj.message) {
     out.isError = true;
@@ -266,45 +323,34 @@ export function runDirectPeerCli({
   cwd,
   userHome = os.homedir(),
   timeoutMs = 240_000,
+  readOnly = false,
+  signal = null,
   onActivity = null,
 } = {}) {
   const h = String(hostId || '').toLowerCase();
-  if (!SUPPORTED_PEER_HOSTS.includes(h)) {
-    return Promise.reject(new ValidationError(`不支持直调的外援宿主 "${hostId}"（当前支持 codex / claude / qoder）`));
+  if (!CLI_PEER_HOSTS.includes(h)) {
+    return Promise.reject(new ValidationError(`宿主 "${hostId}" 无独立命令行，需通过插件房间唤醒桥接调用`));
+  }
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, hostId: h, durationMs: 0, text: '', error: '任务已被中止', aborted: true });
   }
   const runners = detectHeadlessRunners({ userHome });
   const info = runners[h];
   if (!info?.available || !info.binPath) {
-    return Promise.reject(new ValidationError(`本机未检测到 ${HOST_LABELS[h] || h} 命令行可执行文件`));
+    const hint = h === 'antigravity'
+      ? '本机暂未安装反重力命令行 (agy CLI)；当前反重力桌面端适合作为主窗口调 shuttle_consult，装好 agy CLI 后即可从后台无头拉起'
+      : `本机未检测到 ${HOST_LABELS[h] || h} 命令行可执行文件`;
+    return Promise.reject(new ValidationError(hint));
   }
 
   const workDir = (cwd && fs.existsSync(cwd)) ? path.resolve(cwd) : process.cwd();
   const startedAt = Date.now();
+  const promptText = String(prompt || '');
 
   return new Promise((resolve) => {
-    let child;
+    let child = null;
     const env = { ...process.env };
-
-    if (h === 'codex') {
-      const codexArgs = ['exec', '--skip-git-repo-check', '--approve-for-me', '--json', '-C', workDir, prompt];
-      child = spawn(info.binPath, codexArgs, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    } else if (h === 'qoder') {
-      const qArgs = ['--dangerously-skip-permissions', '-o', 'stream-json', '-w', workDir, '-p', prompt];
-      if (info.isNodeScript) {
-        child = spawn(process.execPath, [info.binPath, ...qArgs], { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      } else {
-        const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
-        child = isCmd
-          ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-          : spawn(info.binPath, qArgs, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      }
-    } else {
-      const claudeArgs = ['--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', '-p', prompt];
-      const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
-      child = isCmd
-        ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...claudeArgs], { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-        : spawn(info.binPath, claudeArgs, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    }
+    const spawnOpts = { cwd: workDir, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true };
 
     let stdoutBuf = '';
     let finalResultText = '';
@@ -313,13 +359,43 @@ export function runDirectPeerCli({
     let streamErr = '';
     let stderrTail = '';
     let timedOut = false;
+    let aborted = false;
     let settled = false;
+    let timer = null;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill(); } catch { /* ignore */ }
-    }, Math.max(10_000, Number(timeoutMs) || 240_000));
-    timer.unref?.();
+    const finish = (code, errObj = null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      }
+      if (stdoutBuf.trim()) handleLine(stdoutBuf);
+
+      const durationMs = Date.now() - startedAt;
+      const answer = (finalResultText || textChunks.join('\n\n') || plainLines.join('\n')).trim();
+      const ok = !aborted && !timedOut && !errObj && !streamErr && (code === 0 || Boolean(answer));
+      const error = aborted
+        ? '任务已被中止'
+        : (timedOut
+          ? `执行超时（>${Math.round(timeoutMs / 1000)}s）`
+          : (errObj?.message || streamErr || (!ok ? (stderrTail.trim().split('\n').pop() || `进程退出 code=${code}`) : null)));
+
+      resolve({
+        ok,
+        hostId: h,
+        durationMs,
+        text: answer,
+        error,
+        ...(aborted ? { aborted: true } : {}),
+      });
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killProcessTree(child);
+      finish(1);
+    };
 
     const handleLine = (ln) => {
       const trimmed = String(ln || '').trim();
@@ -342,6 +418,96 @@ export function runDirectPeerCli({
       }
     };
 
+    try {
+      // 统一通过 stdin 管道投喂 prompt，彻底避开 Windows 32KB argv 上限与引号转义问题；
+      // 同时关闭子进程无关 MCP（防递归套娃与冷启拖慢）并禁用会话历史持久化（防污染聊天记录）。
+      if (h === 'codex') {
+        const codexArgs = [
+          'exec',
+          '--skip-git-repo-check',
+          ...(readOnly ? ['-s', 'read-only'] : ['--approve-for-me']),
+          '--ephemeral',
+          '-c', 'mcp_servers.shuttle.enabled=false',
+          '--json',
+          '-C', workDir,
+          '-',
+        ];
+        child = spawn(info.binPath, codexArgs, spawnOpts);
+      } else if (h === 'qoder') {
+        const qArgs = readOnly
+          ? [
+            '--permission-mode', 'dont_ask',
+            '--disallowed-tools', 'Edit', 'Write', 'NotebookEdit', 'Bash',
+            '-o', 'stream-json',
+            '--no-session-persistence',
+            '--strict-mcp-config',
+            '-w', workDir,
+            '-p',
+          ]
+          : [
+            '--dangerously-skip-permissions',
+            '-o', 'stream-json',
+            '--no-session-persistence',
+            '--strict-mcp-config',
+            '-w', workDir,
+            '-p',
+          ];
+        if (info.isNodeScript) {
+          child = spawn(process.execPath, [info.binPath, ...qArgs], spawnOpts);
+        } else {
+          const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
+          child = isCmd
+            ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...qArgs], spawnOpts)
+            : spawn(info.binPath, qArgs, spawnOpts);
+        }
+      } else if (h === 'antigravity') {
+        const agyArgs = ['-p'];
+        const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
+        child = isCmd
+          ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...agyArgs], spawnOpts)
+          : spawn(info.binPath, agyArgs, spawnOpts);
+      } else {
+        const claudeArgs = readOnly
+          ? [
+            '--permission-mode', 'plan',
+            '--output-format', 'stream-json',
+            '--verbose',
+            '--no-session-persistence',
+            '--strict-mcp-config',
+            '-p',
+          ]
+          : [
+            '--dangerously-skip-permissions',
+            '--output-format', 'stream-json',
+            '--verbose',
+            '--no-session-persistence',
+            '--strict-mcp-config',
+            '-p',
+          ];
+        const isCmd = info.binPath.toLowerCase().endsWith('.cmd');
+        child = isCmd
+          ? spawn('cmd.exe', ['/d', '/s', '/c', info.binPath, ...claudeArgs], spawnOpts)
+          : spawn(info.binPath, claudeArgs, spawnOpts);
+      }
+    } catch (spawnErr) {
+      finish(1, spawnErr);
+      return;
+    }
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child);
+    }, Math.max(10_000, Number(timeoutMs) || 240_000));
+    timer.unref?.();
+
     child.stdout?.on('data', (chunk) => {
       stdoutBuf += chunk.toString('utf8');
       const lines = stdoutBuf.split('\n');
@@ -353,29 +519,12 @@ export function runDirectPeerCli({
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-800);
     });
 
-    const finish = (code, errObj = null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (stdoutBuf.trim()) handleLine(stdoutBuf);
-
-      const durationMs = Date.now() - startedAt;
-      const answer = (finalResultText || textChunks.join('\n\n') || plainLines.join('\n')).trim();
-      const ok = !timedOut && !errObj && !streamErr && (code === 0 || Boolean(answer));
-      const error = timedOut
-        ? `执行超时（>${Math.round(timeoutMs / 1000)}s）`
-        : (errObj?.message || streamErr || (!ok ? (stderrTail.trim().split('\n').pop() || `进程退出 code=${code}`) : null));
-
-      resolve({
-        ok,
-        hostId: h,
-        durationMs,
-        text: answer,
-        error,
-      });
-    };
-
     child.once('exit', (code) => finish(code));
     child.once('error', (err) => finish(1, err));
+
+    try {
+      child.stdin?.on('error', () => { /* ignore EPIPE if child exits early */ });
+      child.stdin?.end(promptText, 'utf8');
+    } catch { /* ignore */ }
   });
 }

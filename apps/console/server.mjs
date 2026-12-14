@@ -12,6 +12,7 @@ import {
   rebuildRoomState,
   hubInfoPath,
   readRoomWorkflows,
+  reconcileStaleWorkflowRuns,
   ValidationError,
 } from '../../src/index.js';
 import {
@@ -21,6 +22,7 @@ import {
   getRoomDetail,
   getRoomGitDiff,
   startConsoleWorkflow,
+  resumeConsoleSupervisedRun,
   getHomeSnapshot,
   handleConsoleAction,
   handleAgentHubRpc,
@@ -46,6 +48,7 @@ fs.mkdirSync(path.join(HOME, 'rooms'), { recursive: true });
 for (const rid of listRooms(HOME)) {
   try { rebuildRoomState({ home: HOME, room: rid }); } catch { /* ignore */ }
 }
+try { reconcileStaleWorkflowRuns(HOME); } catch { /* ignore */ }
 
 function json(res, status, payload) {
   res.writeHead(status, {
@@ -62,7 +65,7 @@ async function readJsonBody(req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_REQUEST_BYTES) {
-      const err = new Error(`Request body exceeds ${MAX_REQUEST_BYTES} bytes`);
+      const err = new Error(`请求内容超过 ${Math.round(MAX_REQUEST_BYTES / 1024)}KB 上限，请精简后再发送`);
       err.statusCode = 413;
       throw err;
     }
@@ -259,6 +262,17 @@ const server = http.createServer(async (req, res) => {
         json(res, 200, out);
         return;
       }
+      if (url.pathname === '/api/workflow/supervised-continue') {
+        const targetRoom = body.room || getActiveRoom(HOME).roomId || 'main';
+        const out = await resumeConsoleSupervisedRun(body, {
+          home: HOME,
+          userHome: USER_HOME,
+          onUpdate: () => scheduleBroadcast(targetRoom),
+        });
+        scheduleBroadcast(targetRoom);
+        json(res, 200, out);
+        return;
+      }
 
       const actionMap = {
         '/api/room/focus': 'focus-room',
@@ -271,10 +285,12 @@ const server = http.createServer(async (req, res) => {
         '/api/host/disconnect': 'disconnect-host',
         '/api/persona/update': 'persona-update',
         '/api/persona/treat': 'persona-treat',
+        '/api/profiles/update': 'profiles-update',
         '/api/bulletin/add': 'bulletin-add',
         '/api/bulletin/like': 'bulletin-like',
         '/api/bulletin/delete': 'bulletin-delete',
         '/api/lounge/chat': 'lounge-chat',
+        '/api/workflow/cancel': 'workflow-cancel',
         '/api/workflow/arena-apply': 'arena-apply',
         '/api/workflow/arena-cleanup': 'arena-cleanup',
       };

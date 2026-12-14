@@ -3,16 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fork, execFileSync } from 'node:child_process';
+import { fork, execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   readHubInfo,
   callHubRpc,
   runWorktreeArena,
+  startSupervisedRun,
 } from '../../../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(here, '..', 'server.mjs');
+const INDEX_HTML = path.resolve(here, '..', 'public', 'index.html');
 
 async function startConsoleServer(home, userHome, workspace) {
   const port = 22000 + Math.floor(Math.random() * 20000);
@@ -188,10 +190,68 @@ test('Slim Console API: 5-host installer, CSRF guard, Git Diff, arena adoption, 
       body: JSON.stringify({ to: ['@dsh'], text: '茶水间集合' }),
     })).json();
     assert.equal(loungeRes.room.roomId, 'lounge');
+
+    // 7. 协同手感调优画像 (/api/profiles/update) 与督办《结案决策单》一键采纳 (/api/workflow/arena-apply 支持 S-*)
+    const tuneRes = await (await fetch(`${srv.baseUrl}/api/profiles/update`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        models: { qoder: { speed: 'fast', tags: '快手探路, 胶水测试' } },
+        tuning: { pauseAfterPlan: true, maxStepRetries: 2 },
+      }),
+    })).json();
+    assert.equal(tuneRes.ok, true);
+    assert.equal(tuneRes.profiles.tuning.pauseAfterPlan, true);
+    assert.deepEqual(tuneRes.profiles.models.qoder.tags, ['快手探路', '胶水测试']);
+
+    const supRun = await startSupervisedRun({
+      home,
+      room: 'main',
+      workspace: ws,
+      peers: ['codex', 'claude'],
+      prompt: 'set v = 777 under supervision',
+      discussBeforePlan: false,
+      pauseAfterPlan: false,
+      runnerFn: async ({ phase, cwd }) => {
+        if (phase === 'plan') {
+          return { ok: true, text: JSON.stringify({ anchorGoal: 'v=777', steps: [{ title: 'update v', assignee: 'claude', acceptance: 'v=777' }] }) };
+        }
+        if (phase === 'exec:S1') {
+          fs.writeFileSync(path.join(cwd, 'app.js'), 'export const v = 777;\n', 'utf8');
+          return { ok: true, text: 'updated v to 777' };
+        }
+        if (phase.startsWith('supervise:')) {
+          return { ok: true, text: JSON.stringify({ verdict: 'pass', note: 'good' }) };
+        }
+        if (phase === 'brief') {
+          return { ok: true, text: JSON.stringify({ headline: 'v=777 ready', recommendation: 'adopt', completed: ['v=777'] }) };
+        }
+        return { ok: true, text: 'LGTM' };
+      },
+    });
+    assert.ok(supRun.id.startsWith('S-'));
+    const supApply = await (await fetch(`${srv.baseUrl}/api/workflow/arena-apply`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ room: 'main', runId: supRun.id }),
+    })).json();
+    assert.equal(supApply.ok, true);
+    assert.match(fs.readFileSync(path.join(ws, 'app.js'), 'utf8'), /v = 777/);
   } finally {
     await srv.stop();
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(userHome, { recursive: true, force: true });
     fs.rmSync(ws, { recursive: true, force: true });
   }
+});
+
+test('Console index.html inline module script passes Node ESM syntax check', () => {
+  const html = fs.readFileSync(INDEX_HTML, 'utf8');
+  const match = /<script type="module">([\s\S]*?)<\/script>/.exec(html);
+  assert.ok(match && match[1], 'index.html must contain <script type="module">');
+  const chk = spawnSync(process.execPath, ['--check', '--input-type=module'], {
+    input: match[1],
+    encoding: 'utf8',
+  });
+  assert.equal(chk.status, 0, `Frontend JS syntax error:\n${chk.stderr}`);
 });
