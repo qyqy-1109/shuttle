@@ -9,11 +9,14 @@ import {
   runGitSafe,
   getWorkspaceGitDiff,
   createIsolatedWorktree,
+  createWorktreeFromRef,
   removeIsolatedWorktree,
   syncWorktreeChangesToMain,
+  mergeWorktreeIntoTarget,
   runVerifyCommand,
   readWorktreeBaseline,
   snapshotWorktreeCheckpoint,
+  checkScopeViolations,
 } from './git-sandbox.js';
 import {
   CLI_PEER_HOSTS,
@@ -22,6 +25,11 @@ import {
   detectHeadlessRunners,
 } from './cli-runner.js';
 import { invokePeerModel } from './peer-bridge.js';
+import {
+  assertSubagentDepthAllowed,
+  computeDagWaves,
+  DEFAULT_SUBAGENT_CONCURRENCY,
+} from './subagent.js';
 import {
   readProfiles,
   selectRolesByProfile,
@@ -33,6 +41,7 @@ import {
   saveWorkflowRun,
   beginRunAbortController,
   endRunAbortController,
+  registerSubtaskAbortController,
   isRunAborted,
 } from './workflow-store.js';
 
@@ -103,13 +112,19 @@ function resolveSupervisedPool({ peers, userHome = os.homedir(), excludeHost = '
   return { pool: worktreePeers, worktreePeers };
 }
 
-function normalizeRunbook(parsed, { taskPrompt, workers, reviewer }) {
+function normScopeArray(raw) {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(/[,，\n]+/);
+  return [...new Set(arr.map(s => String(s || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')).filter(Boolean))].slice(0, 10);
+}
+
+function normalizeRunbook(parsed, { taskPrompt, pool = [], workers, reviewer }) {
   const fallbackWorker = workers[0];
   const anchorGoal = typeof parsed?.anchorGoal === 'string' && parsed.anchorGoal.trim()
     ? parsed.anchorGoal.trim().slice(0, 260)
     : taskPrompt.slice(0, 220);
 
-  const rawSteps = Array.isArray(parsed?.steps) && parsed.steps.length ? parsed.steps.slice(0, 5) : [
+  const rawSteps = Array.isArray(parsed?.steps) && parsed.steps.length ? parsed.steps.slice(0, 6) : [
     {
       title: '完成核心需求实现与自检',
       assignee: fallbackWorker,
@@ -118,23 +133,68 @@ function normalizeRunbook(parsed, { taskPrompt, workers, reviewer }) {
     },
   ];
 
+  const hasExplicitDag = rawSteps.some(st => Array.isArray(st?.dependsOn));
+  const researchPool = pool.length ? pool : workers;
+  const seenIds = new Set();
+
   const steps = rawSteps.map((st, idx) => {
+    let id = typeof st?.id === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(st.id.trim())
+      ? st.id.trim()
+      : `S${idx + 1}`;
+    while (seenIds.has(id)) id = `S${idx + 1}_${seenIds.size}`;
+    seenIds.add(id);
+
+    const rawKind = String(st?.kind || 'code').trim().toLowerCase();
+    const kind = (rawKind === 'research' || rawKind === 'read' || rawKind === 'scout') ? 'research' : 'code';
+
     const candHost = String(st?.assignee || '').trim().toLowerCase();
-    const assignee = SUPPORTED_PEER_HOSTS.includes(candHost) && workers.includes(candHost)
-      ? candHost
-      : workers[idx % workers.length];
+    let assignee;
+    if (kind === 'research') {
+      assignee = SUPPORTED_PEER_HOSTS.includes(candHost) && researchPool.includes(candHost)
+        ? candHost
+        : (workers[idx % workers.length] || researchPool[0]);
+    } else {
+      assignee = SUPPORTED_PEER_HOSTS.includes(candHost) && workers.includes(candHost)
+        ? candHost
+        : workers[idx % workers.length];
+    }
+
     return {
-      id: `S${idx + 1}`,
+      id,
+      kind, // 'research' | 'code'
       title: String(st?.title || `步骤 ${idx + 1}`).trim().slice(0, 140),
       assignee,
       assigneeName: HOST_LABELS[assignee] || assignee,
       whyAssignee: String(st?.whyAssignee || '按模型特点分配').trim().slice(0, 140),
-      acceptance: String(st?.acceptance || '代码改动符合本步目标且无越界修改').trim().slice(0, 220),
-      status: 'pending', // 'pending' | 'running' | 'supervising' | 'reworking' | 'done' | 'flagged'
+      acceptance: String(st?.acceptance || (kind === 'research' ? '输出带文件路径的高密度摸底结论' : '代码改动符合本步目标且无越界修改')).trim().slice(0, 220),
+      scope: kind === 'code' ? normScopeArray(st?.scope) : [],
+      dependsOn: Array.isArray(st?.dependsOn)
+        ? [...new Set(st.dependsOn.map(d => String(d || '').trim()).filter(Boolean))]
+        : [],
+      wave: 1,
+      status: 'pending', // 'pending' | 'running' | 'supervising' | 'reworking' | 'done' | 'flagged' | 'cancelled'
       attempts: 0,
       summary: '',
+      scopeViolations: [],
       supervisorNotes: [],
     };
+  });
+
+  // 向后兼容：若模型未显式给出 dependsOn，默认按声明顺序串行；若显式给出，则过滤无效依赖后按波次 DAG 调度
+  const validIds = new Set(steps.map(s => s.id));
+  if (!hasExplicitDag) {
+    for (let i = 1; i < steps.length; i++) {
+      steps[i].dependsOn = [steps[i - 1].id];
+    }
+  } else {
+    for (const st of steps) {
+      st.dependsOn = st.dependsOn.filter(d => d !== st.id && validIds.has(d));
+    }
+  }
+
+  const waves = computeDagWaves(steps, { splitOverlappingCodeScopes: true });
+  waves.forEach((waveSteps, wIdx) => {
+    for (const st of waveSteps) st.wave = wIdx + 1;
   });
 
   const candRev = String(parsed?.reviewer || '').trim().toLowerCase();
@@ -144,8 +204,26 @@ function normalizeRunbook(parsed, { taskPrompt, workers, reviewer }) {
     anchorGoal,
     rationale: typeof parsed?.rationale === 'string' ? parsed.rationale.trim().slice(0, 300) : '',
     reviewer: finalReviewer,
+    waveCount: waves.length,
     steps,
   };
+}
+
+function linkStepAbort(parentSignal) {
+  const ctrl = new AbortController();
+  let cleanup = () => {};
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      ctrl.abort();
+    } else {
+      const fn = () => ctrl.abort();
+      parentSignal.addEventListener('abort', fn, { once: true });
+      cleanup = () => {
+        try { parentSignal.removeEventListener('abort', fn); } catch { /* ignore */ }
+      };
+    }
+  }
+  return { ctrl, cleanup };
 }
 
 function markCancelled(runObj, home, roomId, onUpdate) {
@@ -160,7 +238,7 @@ function markCancelled(runObj, home, roomId, onUpdate) {
   return runObj;
 }
 
-// ── 阶段 1：碰头议事 + 督办按特点排《事件进行谱》 ────────────────────
+// ── 阶段 1：碰头议事 + 督办按特点排《事件进行谱》（支持波次并行 DAG + 探路子 Agent） ──
 
 export async function startSupervisedRun({
   home = defaultShuttleHome(),
@@ -177,10 +255,12 @@ export async function startSupervisedRun({
   discussBeforePlan,
   pauseAfterPlan,
   maxStepRetries,
+  maxConcurrency = DEFAULT_SUBAGENT_CONCURRENCY,
   syncDirty = true,
   runnerFn = null,
   onUpdate = null,
 } = {}) {
+  assertSubagentDepthAllowed();
   const taskPrompt = String(prompt || '').trim();
   if (!taskPrompt) {
     throw new ValidationError('请填写任务目标或需求描述 (prompt)');
@@ -240,6 +320,7 @@ export async function startSupervisedRun({
     reviewer: roles.reviewer,
     reviewerName: HOST_LABELS[roles.reviewer] || roles.reviewer,
     maxStepRetries: retryCap,
+    maxConcurrency: Math.min(5, Math.max(1, Number(maxConcurrency) || DEFAULT_SUBAGENT_CONCURRENCY)),
     pauseAfterPlan: shouldPause,
     phase: shouldDiscuss && roles.pool.length >= 2 ? 'discussing' : 'planning',
     status: 'running', // 'running' | 'awaiting_plan' | 'awaiting_decision' | 'done' | 'cancelled' | 'error'
@@ -266,18 +347,18 @@ export async function startSupervisedRun({
   saveWorkflowRun(home, roomId, runObj);
   onUpdate?.(runObj);
 
-  const callModel = (hostId, modelPrompt, phaseTag, round = 1, { readOnly = true } = {}) => {
+  const callModel = (hostId, modelPrompt, phaseTag, round = 1, { readOnly = true, targetCwd = wtDir, stepSignal = signal } = {}) => {
     const timeoutMs = ((profiles.models?.[hostId]?.timeoutSec) || 240) * 1000;
     if (runnerFn) {
       return runnerFn({
         hostId,
         prompt: modelPrompt,
-        cwd: wtDir,
+        cwd: targetCwd,
         mode: 'supervised',
         phase: phaseTag,
         round,
         readOnly,
-        signal,
+        signal: stepSignal,
         onActivity: (act) => {
           runObj.activity = `${HOST_LABELS[hostId] || hostId}: ${act}`;
           onUpdate?.(runObj);
@@ -289,11 +370,11 @@ export async function startSupervisedRun({
       room: roomId,
       hostId,
       prompt: modelPrompt,
-      cwd: wtDir,
+      cwd: targetCwd,
       userHome,
       timeoutMs,
       readOnly,
-      signal,
+      signal: stepSignal,
       onActivity: (act) => {
         runObj.activity = `${HOST_LABELS[hostId] || hostId}: ${act}`;
         onUpdate?.(runObj);
@@ -311,7 +392,7 @@ export async function startSupervisedRun({
           '你们团队刚接到人类发布的新任务，现在是【开局碰头讨论分工阶段】（只读快速扫一眼相关文件，严禁修改任何文件！）。',
           `【本次参与团队及各自特点】\n${traitsTable}`,
           `\n【人类任务】\n${taskPrompt}`,
-          '\n请用 150 字以内精炼提出：1) 你建议分哪 1～3 步推进；2) 结合各成员快慢与特长，哪步适合交给谁；3) 最容易踩偏的一个风险点。',
+          '\n请用 150 字以内精炼提出：1) 你建议分哪 1～4 步（哪些可先只读探路、哪些模块互相独立可并行写码）；2) 结合各成员特点，哪步适合交给谁；3) 最容易踩偏的一个风险点。',
         ].join('\n');
         try {
           const r = await callModel(hostId, p, 'discuss', 1, { readOnly: true });
@@ -326,7 +407,7 @@ export async function startSupervisedRun({
       runObj.discussions = proposals.filter(x => x.text);
     }
 
-    // 1B. 督办模型综合讨论与成员特点，拍板生成《事件进行谱》（强制只读）
+    // 1B. 督办模型综合讨论与成员特点，拍板生成《事件进行谱》（支持 research 探路步 + dependsOn 并行波次 + scope 边界）
     runObj.phase = 'planning';
     runObj.activity = `督办 ${runObj.supervisorName} 正在综合各方意见制定《事件进行谱》…`;
     onUpdate?.(runObj);
@@ -338,8 +419,11 @@ export async function startSupervisedRun({
 
     const planPrompt = [
       `你是本次任务的【专门监督模型（Supervisor）：${runObj.supervisorName}】。你本人只负责定谱、盯盘纠偏与最终总结，不亲自下场改业务代码，以保持注意力锚点绝对清醒不跑偏。`,
-      '请只读浏览项目结构（严禁修改文件！），综合成员特点与讨论意见，制定一份精炼的《事件进行谱》（1～4 个有序步骤，不要过度拆碎）。',
-      `\n【可调遣执行成员（assignee 只能从以下列表中选）：${roles.workers.join(', ')}】`,
+      '请只读浏览项目结构（严禁修改文件！），综合成员特点与讨论意见，制定一份精炼的《事件进行谱》（1～5 个步骤，不要过度拆碎）。',
+      '【支持受控子 Agent 并发波次】：',
+      '- 若任务涉及大仓摸底，可安排 1 步 `kind: "research"`（只读探路子 Agent）先摸清相关文件，再让后续编码步通过 `dependsOn` 依赖它；',
+      '- 若多个编码步改的是**互不重叠的文件/目录**，可填写各自的 `scope` 白名单并共享相同 `dependsOn`（如 `[]` 或 `["S1"]`），系统会自动在同一波次用独立子 Worktree 并行写码并在验收后自动三方合流！',
+      `\n【可调遣写码成员（code 步的 assignee 只能从以下列表中选）：${roles.workers.join(', ')}】`,
       `【团队全部成员特点画像】\n${traitsTable}`,
       discussionBlock,
       `\n【人类原始任务】\n${taskPrompt}`,
@@ -347,14 +431,18 @@ export async function startSupervisedRun({
       '```json',
       '{',
       '  "anchorGoal": "一句话写死本次任务的核心目标与绝对不能跑偏的边界红线",',
-      '  "rationale": "一句话说明为什么这样按成员特点排兵布阵",',
+      '  "rationale": "一句话说明为什么这样按成员特点排兵布阵（含是否并行）",',
       `  "reviewer": "${roles.reviewer}",`,
       '  "steps": [',
       '    {',
+      '      "id": "S1",',
+      '      "kind": "code 或 research",',
       '      "title": "步骤具体要完成的事",',
       `      "assignee": "${roles.workers[0]}",`,
-      '      "whyAssignee": "结合该模型快慢/思考/编码特点说明指派理由",',
-      '      "acceptance": "督办验收这一步时的硬标准（改什么、不准乱动什么）"',
+      '      "whyAssignee": "结合该模型特点说明指派理由",',
+      '      "acceptance": "督办验收这一步时的硬标准（改什么、不准乱动什么）",',
+      '      "scope": ["可选：本步允许改动的文件或目录路径"],',
+      '      "dependsOn": []',
       '    }',
       '  ]',
       '}',
@@ -378,6 +466,7 @@ export async function startSupervisedRun({
 
     runObj.runbook = normalizeRunbook(parsedPlan, {
       taskPrompt,
+      pool: roles.pool,
       workers: roles.workers,
       reviewer: roles.reviewer,
     });
@@ -426,7 +515,7 @@ export async function startSupervisedRun({
   }
 }
 
-// ── 阶段 2–4：按谱督办盯盘 → 异构终审 → 督办呈交《结案决策单》 ──────
+// ── 阶段 2–4：波次并行子 Agent 执行 + 督办盯盘 + 三方合流 → 异构终审 → 《结案决策单》 ──
 
 export async function executeSupervisedRunbook({
   home = defaultShuttleHome(),
@@ -438,6 +527,7 @@ export async function executeSupervisedRunbook({
   runnerFn = null,
   onUpdate = null,
 } = {}) {
+  assertSubagentDepthAllowed();
   const roomId = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
   const runs = readRoomWorkflows(home, roomId);
   const runObj = runs.find(r => r.id === runId && r.kind === 'supervised');
@@ -469,20 +559,27 @@ export async function executeSupervisedRunbook({
     }
   }
 
-  // 若是人类在结案单上提了补充返工指令，往进行谱末尾追加一步定向返工
+  // 若是人类在结案单上提了补充返工指令，往进行谱末尾追加一步定向返工（依赖之前所有步骤）
   if (reworkInstruction && reworkInstruction.trim()) {
-    const worker = runObj.workers?.[0] || runObj.runbook.steps[0]?.assignee || runObj.supervisor;
+    const worker = runObj.workers?.[0] || runObj.runbook.steps.find(s => s.kind !== 'research')?.assignee || runObj.supervisor;
+    const prevIds = runObj.runbook.steps.map(s => s.id);
     const nextIdx = runObj.runbook.steps.length + 1;
+    const prevMaxWave = Math.max(0, ...runObj.runbook.steps.map(s => Number(s.wave) || 1));
     runObj.runbook.steps.push({
       id: `S${nextIdx}`,
+      kind: 'code',
       title: `按人类拍板反馈补充调整：${reworkInstruction.trim().slice(0, 100)}`,
       assignee: worker,
       assigneeName: HOST_LABELS[worker] || worker,
       whyAssignee: '响应人类拍板返工要求',
       acceptance: reworkInstruction.trim(),
+      scope: [],
+      dependsOn: prevIds,
+      wave: prevMaxWave + 1,
       status: 'pending',
       attempts: 0,
       summary: '',
+      scopeViolations: [],
       supervisorNotes: [],
     });
   }
@@ -497,18 +594,18 @@ export async function executeSupervisedRunbook({
   saveWorkflowRun(home, roomId, runObj);
   onUpdate?.(runObj);
 
-  const callModel = (hostId, modelPrompt, phaseTag, round = 1, { readOnly = true } = {}) => {
+  const callModel = (hostId, modelPrompt, phaseTag, round = 1, { readOnly = true, targetCwd = wtDir, stepSignal = signal } = {}) => {
     const timeoutMs = ((profiles.models?.[hostId]?.timeoutSec) || 240) * 1000;
     if (runnerFn) {
       return runnerFn({
         hostId,
         prompt: modelPrompt,
-        cwd: wtDir,
+        cwd: targetCwd,
         mode: 'supervised',
         phase: phaseTag,
         round,
         readOnly,
-        signal,
+        signal: stepSignal,
         onActivity: (act) => {
           runObj.activity = `${HOST_LABELS[hostId] || hostId}: ${act}`;
           onUpdate?.(runObj);
@@ -520,11 +617,11 @@ export async function executeSupervisedRunbook({
       room: roomId,
       hostId,
       prompt: modelPrompt,
-      cwd: wtDir,
+      cwd: targetCwd,
       userHome,
       timeoutMs,
       readOnly,
-      signal,
+      signal: stepSignal,
       onActivity: (act) => {
         runObj.activity = `${HOST_LABELS[hostId] || hostId}: ${act}`;
         onUpdate?.(runObj);
@@ -532,125 +629,367 @@ export async function executeSupervisedRunbook({
     });
   };
 
+  const buildCompletedDigest = () => runObj.runbook.steps
+    .filter(s => s.status === 'done')
+    .map(s => {
+      const tag = s.kind === 'research' ? '🔎 探路情报' : '💻 已改代码';
+      return `- ${s.id} [${tag}] (${s.assigneeName}): ${s.title} -> ${s.summary || '已完成'}`;
+    })
+    .join('\n');
+
+  const runSingleStep = async (step, { targetDir, stepBaseSha, stepSignal }) => {
+    // 1. 只读探路子 Agent 步骤（零 Worktree 拷贝，直出精炼情报给下游步骤）
+    if (step.kind === 'research') {
+      step.attempts += 1;
+      step.status = 'running';
+      runObj.activity = `[${step.id}] 🔎 探路子 Agent ${step.assigneeName} 正在只读摸底：${step.title}`;
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+
+      const digest = buildCompletedDigest();
+      const researchPrompt = [
+        `你正在按团队《事件进行谱》执行第 ${step.id} 步【只读探路子 Agent】任务（严禁修改任何文件！）。`,
+        `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
+        digest ? `\n【前序已完成步骤】\n${digest}` : '',
+        `\n【本步探路目标 (${step.id})】\n标题：${step.title}\n交付标准：${step.acceptance}`,
+        '\n请输出 400 字以内的高密度摸底结论（列出关键文件路径、函数/数据结构位置与注意事项），供下游写码成员直接复用。',
+      ].filter(Boolean).join('\n');
+
+      const res = await callModel(step.assignee, researchPrompt, `research:${step.id}`, step.attempts, {
+        readOnly: true,
+        targetCwd: targetDir,
+        stepSignal,
+      });
+      if (stepSignal.aborted || res.aborted) {
+        step.status = 'cancelled';
+        step.supervisorNotes.push('⏹ 该探路步骤已被中止');
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        return { passed: false, aborted: true };
+      }
+      step.summary = (res.text || '').trim().slice(0, 1200);
+      if (!res.ok && !step.summary) {
+        step.status = 'flagged';
+        step.supervisorNotes.push(`✗ 探路子 Agent 异常：${res.error || '无返回'}`);
+      } else {
+        step.status = 'done';
+        step.supervisorNotes.push('✓ 只读探路完成，情报已注入下游步骤');
+      }
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+      return { passed: step.status === 'done', aborted: false };
+    }
+
+    // 2. 编码子 Agent 步骤 + 督办盯盘 + scope 硬检 + 自动纠偏
+    let fixHint = '';
+    let passed = false;
+    const maxAttempts = 1 + Math.max(0, Number(runObj.maxStepRetries) || 0);
+
+    while (step.attempts < maxAttempts && !passed) {
+      if (stepSignal.aborted || signal.aborted || isRunAborted(runId)) {
+        step.status = 'cancelled';
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        return { passed: false, aborted: true };
+      }
+      step.attempts += 1;
+      step.status = step.attempts > 1 ? 'reworking' : 'running';
+      runObj.activity = `[${step.id}] ${step.assigneeName} ${step.attempts > 1 ? '正在按督办意见纠偏重做' : '正在执行'}：${step.title}`;
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+
+      const completedDigest = buildCompletedDigest();
+      const scopeHint = step.scope?.length
+        ? `\n【允许改动的文件范围白名单（严禁越界改动范围外文件）】\n${step.scope.join(', ')}`
+        : '';
+
+      const execPrompt = [
+        `你正在按团队《事件进行谱》执行第 ${step.id} 步编码任务（严禁执行 git commit / git push，只专注完成本步职责，不要越界乱改无关模块！）。`,
+        `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
+        completedDigest ? `\n【前序已完成步骤与探路情报】\n${completedDigest}` : '',
+        `\n【你当前负责的步骤 ${step.id}】\n标题：${step.title}\n验收红线：${step.acceptance}`,
+        scopeHint,
+        fixHint ? `\n【⚠️ 监督模型打回纠偏指令（请务必修正）】\n${fixHint}` : '',
+        '\n修改完成后，请用 3 句话以内总结你修改了哪些文件及关键改动点。',
+      ].filter(Boolean).join('\n');
+
+      const execRes = await callModel(step.assignee, execPrompt, `exec:${step.id}`, step.attempts, {
+        readOnly: false,
+        targetCwd: targetDir,
+        stepSignal,
+      });
+      if (stepSignal.aborted || signal.aborted || isRunAborted(runId) || execRes.aborted) {
+        step.status = 'cancelled';
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        return { passed: false, aborted: true };
+      }
+      step.summary = (execRes.text || '').trim().slice(0, 500);
+
+      if (!execRes.ok) {
+        const errMsg = execRes.error || '编码执行异常退出';
+        step.supervisorNotes.push(`✗ 执行异常 (#${step.attempts})：${errMsg}`);
+        if (step.attempts < maxAttempts) {
+          fixHint = `上次执行失败（${errMsg}），请重新检查代码并完成本步改动`;
+          saveWorkflowRun(home, roomId, runObj);
+          onUpdate?.(runObj);
+          continue;
+        }
+        step.status = 'flagged';
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        break;
+      }
+
+      // 督办盯盘核验（只读 + 本步真实增量 Diff + scope 越界硬检）
+      step.status = 'supervising';
+      runObj.activity = `[${step.id}] 督办 ${runObj.supervisorName} 正在核验本步增量改动与是否跑偏…`;
+      onUpdate?.(runObj);
+
+      const curDiff = getWorkspaceGitDiff({ workspace: targetDir, baseRef: stepBaseSha, maxDiffBytes: 42_000 });
+      const violations = checkScopeViolations(curDiff.files || [], step.scope || []);
+      step.scopeViolations = violations;
+
+      const scopeViolationBlock = violations.length
+        ? `\n【🚨 机器硬检发现越界改动（触碰了本步 scope 白名单之外的文件）】\n允许范围：${step.scope.join(', ')}\n实际越界文件：${violations.join(', ')}\n除非确有必要，否则请打回要求还原越界文件！`
+        : '';
+
+      const checkPrompt = [
+        `你是【专门监督模型 ${runObj.supervisorName}】，请严格对着《事件进行谱》核验执行成员刚交上来的步骤 ${step.id}（只读核验，严禁修改任何文件！）。`,
+        `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
+        `【本步要求 (${step.id})】\n标题：${step.title}\n验收红线：${step.acceptance}`,
+        `【执行成员 (${step.assigneeName}) 汇报】\n${step.summary || '（无文字汇报）'}`,
+        scopeViolationBlock,
+        curDiff.isGitRepo ? `\n【本步真实增量 Git Diff (+${curDiff.totalAdditions}/-${curDiff.totalDeletions})】\n\`\`\`diff\n${curDiff.diff || '（本步尚未产生文件变更）'}\n\`\`\`` : '',
+        '\n请判断该步是否达成目标且没有注意力跑偏/越界破坏。仅输出如下 JSON：',
+        '```json',
+        '{ "verdict": "pass 或 rework", "note": "一句话核验评语", "fixInstruction": "若为 rework，给出具体的一句话纠偏指令；若 pass 则留空" }',
+        '```',
+      ].filter(Boolean).join('\n');
+
+      const supRes = await callModel(runObj.supervisor, checkPrompt, `supervise:${step.id}`, step.attempts, {
+        readOnly: true,
+        targetCwd: targetDir,
+        stepSignal,
+      });
+      if (stepSignal.aborted || signal.aborted || isRunAborted(runId) || supRes.aborted) {
+        step.status = 'cancelled';
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        return { passed: false, aborted: true };
+      }
+
+      if (!supRes.ok) {
+        step.status = 'flagged';
+        step.supervisorNotes.push(`⚠ 督办核验异常（未自动放行）：${supRes.error || '督办未返回有效结果'}`);
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        break;
+      }
+
+      const verdictObj = extractJsonObject(supRes.text);
+      const verdictVal = String(verdictObj?.verdict || '').trim().toLowerCase();
+      if (verdictVal !== 'pass' && verdictVal !== 'rework') {
+        step.status = 'flagged';
+        step.supervisorNotes.push(`⚠ 督办未返回标准 verdict JSON（已标存疑，请人工复核）：${String(supRes.text || '').slice(0, 140)}`);
+        saveWorkflowRun(home, roomId, runObj);
+        onUpdate?.(runObj);
+        break;
+      }
+
+      if (verdictVal === 'pass') {
+        passed = true;
+        step.status = 'done';
+        if (violations.length) {
+          step.supervisorNotes.push(`⚠ 范围提示：触碰了 scope 外文件 ${violations.join(', ')}`);
+        }
+        if (verdictObj.note) step.supervisorNotes.push(`✓ 督办放行：${String(verdictObj.note).trim()}`);
+      } else {
+        fixHint = String(verdictObj.fixInstruction || verdictObj.note || '请严格按本步验收红线修正').trim();
+        step.supervisorNotes.push(`↺ 督办纠偏 (#${step.attempts})：${fixHint}`);
+        if (step.attempts >= maxAttempts) {
+          step.status = 'flagged';
+        }
+      }
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+    }
+
+    return { passed, aborted: false };
+  };
+
   try {
     const baselineSha = runObj.baselineSha || (runObj.isGit ? readWorktreeBaseline(wtDir)?.baselineSha : null) || null;
+    const waves = computeDagWaves(runObj.runbook.steps, { splitOverlappingCodeScopes: true });
+    waves.forEach((ws, idx) => { for (const s of ws) s.wave = idx + 1; });
+    runObj.runbook.waveCount = waves.length;
 
-    // 2. 按《事件进行谱》逐拍执行 + 督办盯盘纠偏（每步独立基线，督办只看本步真增量 Diff）
-    for (const step of runObj.runbook.steps) {
-      if (step.status === 'done') continue;
+    const concurrencyCap = Math.min(5, Math.max(1, Number(runObj.maxConcurrency) || DEFAULT_SUBAGENT_CONCURRENCY));
+
+    // 2. 按波次调度《事件进行谱》：单步波次直跑主沙箱；多步波次并发子 Agent 扇出 + 自动三方合流 + 消冲突！
+    for (let wIdx = 0; wIdx < waves.length; wIdx++) {
       if (signal.aborted || isRunAborted(runId)) {
         return markCancelled(runObj, home, roomId, onUpdate);
       }
+      const pendingInWave = waves[wIdx].filter(s => s.status !== 'done' && s.status !== 'cancelled');
+      if (!pendingInWave.length) continue;
 
-      const stepBaseSha = runObj.isGit
-        ? (snapshotWorktreeCheckpoint(wtDir, `shuttle:before-${step.id}`) || baselineSha)
-        : null;
+      const waveNum = wIdx + 1;
 
-      let fixHint = '';
-      let passed = false;
-      const maxAttempts = 1 + Math.max(0, Number(runObj.maxStepRetries) || 0);
+      // Case A：单步波次 或 非 Git 仓库（零额外子 Worktree 开销）
+      if (pendingInWave.length === 1 || !runObj.isGit) {
+        for (const step of pendingInWave) {
+          if (signal.aborted || isRunAborted(runId)) {
+            return markCancelled(runObj, home, roomId, onUpdate);
+          }
+          const { ctrl, cleanup } = linkStepAbort(signal);
+          registerSubtaskAbortController(runId, step.id, ctrl);
+          try {
+            const stepBaseSha = (runObj.isGit && step.kind !== 'research')
+              ? (snapshotWorktreeCheckpoint(wtDir, `shuttle:before-${step.id}`) || baselineSha)
+              : null;
+            await runSingleStep(step, { targetDir: wtDir, stepBaseSha, stepSignal: ctrl.signal });
+          } finally {
+            registerSubtaskAbortController(runId, step.id, null);
+            cleanup();
+          }
+        }
+        continue;
+      }
 
-      while (step.attempts < maxAttempts && !passed) {
+      // Case B：多步并行波次（Wave Fan-out -> 各自隔离执行 & 督办验收 -> 顺序三方合入 stage + 冲突自动消解）
+      const waveBaseSha = snapshotWorktreeCheckpoint(wtDir, `shuttle:wave-${waveNum}-base`) || baselineSha;
+      const subWtRoot = path.join(path.resolve(home), 'worktrees', roomId, runId, `wave-${waveNum}`);
+      runObj.activity = `Wave ${waveNum} · 并行派出 ${pendingInWave.length} 个子 Agent（${pendingInWave.map(s => `${s.id}:${s.assigneeName}`).join(' / ')}）…`;
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+
+      const waveResults = new Array(pendingInWave.length);
+      let cursor = 0;
+
+      const runSlot = async () => {
+        while (cursor < pendingInWave.length) {
+          const i = cursor++;
+          const step = pendingInWave[i];
+          const { ctrl, cleanup } = linkStepAbort(signal);
+          registerSubtaskAbortController(runId, step.id, ctrl);
+
+          let subWtDir = null;
+          try {
+            if (step.kind === 'research') {
+              const r = await runSingleStep(step, { targetDir: wtDir, stepBaseSha: waveBaseSha, stepSignal: ctrl.signal });
+              waveResults[i] = { step, subWtDir: null, ...r };
+            } else {
+              const created = createWorktreeFromRef({
+                repoRoot: wtDir,
+                ref: waveBaseSha,
+                worktreeDir: path.join(subWtRoot, step.id),
+                envSourceRoot: runObj.workspace,
+              });
+              subWtDir = created.worktreeDir;
+              const r = await runSingleStep(step, { targetDir: subWtDir, stepBaseSha: created.baselineSha, stepSignal: ctrl.signal });
+              waveResults[i] = { step, subWtDir, baseSha: created.baselineSha, ...r };
+            }
+          } catch (err) {
+            step.status = 'flagged';
+            step.supervisorNotes.push(`✗ 并行子任务异常：${err.message || err}`);
+            waveResults[i] = { step, subWtDir, passed: false, aborted: false };
+          } finally {
+            registerSubtaskAbortController(runId, step.id, null);
+            cleanup();
+          }
+        }
+      };
+
+      try {
+        await Promise.all(Array.from({ length: Math.min(concurrencyCap, pendingInWave.length) }, runSlot));
+
         if (signal.aborted || isRunAborted(runId)) {
           return markCancelled(runObj, home, roomId, onUpdate);
         }
-        step.attempts += 1;
-        step.status = step.attempts > 1 ? 'reworking' : 'running';
-        runObj.activity = `[${step.id}] ${step.assigneeName} ${step.attempts > 1 ? '正在按督办意见纠偏重做' : '正在执行'}：${step.title}`;
-        saveWorkflowRun(home, roomId, runObj);
-        onUpdate?.(runObj);
 
-        const completedDigest = runObj.runbook.steps
-          .filter(s => s.status === 'done')
-          .map(s => `- ${s.id} (${s.assigneeName}): ${s.title} -> ${s.summary || '已完成'}`)
-          .join('\n');
+        // Fan-in：依次把本波次验收通过的并行写码子沙箱三方合入共享 stage 沙箱
+        for (const wr of waveResults) {
+          if (!wr || !wr.subWtDir || wr.step.kind === 'research' || wr.aborted) continue;
+          if (wr.step.status !== 'done' && wr.step.status !== 'flagged') continue;
+          const step = wr.step;
+          runObj.activity = `Wave ${waveNum} · 正在三方合流 [${step.id}] ${step.assigneeName} 的并行改动…`;
+          onUpdate?.(runObj);
 
-        const execPrompt = [
-          `你正在按团队《事件进行谱》执行第 ${step.id} 步编码任务（严禁执行 git commit / git push，只专注完成本步职责，不要越界乱改无关模块！）。`,
-          `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
-          completedDigest ? `\n【前序已完成步骤】\n${completedDigest}` : '',
-          `\n【你当前负责的步骤 ${step.id}】\n标题：${step.title}\n验收红线：${step.acceptance}`,
-          fixHint ? `\n【⚠️ 监督模型打回纠偏指令（请务必修正）】\n${fixHint}` : '',
-          '\n修改完成后，请用 3 句话以内总结你修改了哪些文件及关键改动点。',
-        ].filter(Boolean).join('\n');
+          const mergeRes = mergeWorktreeIntoTarget({
+            targetDir: wtDir,
+            sourceDir: wr.subWtDir,
+            baseRef: wr.baseSha || waveBaseSha,
+            label: `shuttle:merge-${step.id}`,
+          });
 
-        const execRes = await callModel(step.assignee, execPrompt, `exec:${step.id}`, step.attempts, { readOnly: false });
-        if (signal.aborted || isRunAborted(runId) || execRes.aborted) {
-          return markCancelled(runObj, home, roomId, onUpdate);
-        }
-        step.summary = (execRes.text || '').trim().slice(0, 500);
-
-        // 执行成员本身进程失败/超时：绝不走督办橡皮图章，直接记账并决定重试或标存疑
-        if (!execRes.ok) {
-          const errMsg = execRes.error || '编码执行异常退出';
-          step.supervisorNotes.push(`✗ 执行异常 (#${step.attempts})：${errMsg}`);
-          if (step.attempts < maxAttempts) {
-            fixHint = `上次执行失败（${errMsg}），请重新检查代码并完成本步改动`;
+          if (mergeRes.ok) {
+            if (mergeRes.mergedFiles.length) {
+              step.supervisorNotes.push(`🔀 并行合流成功（自动三方合入 ${mergeRes.mergedFiles.length} 个文件）`);
+            }
+          } else {
+            // 发现行级合并冲突：自动在干净 stage 上发起一次定向消冲突融合，再由督办复核！
+            step.supervisorNotes.push(`⚠ 并行合流存在行级冲突（${mergeRes.conflicts.join(', ')}），正在自动消冲突融合…`);
+            step.status = 'reworking';
+            runObj.activity = `[${step.id}] ${step.assigneeName} 正在融合同波次并行冲突（${mergeRes.conflicts.join(', ')}）…`;
             saveWorkflowRun(home, roomId, runObj);
             onUpdate?.(runObj);
-            continue;
+
+            const preResolveSha = snapshotWorktreeCheckpoint(wtDir, `shuttle:pre-resolve-${step.id}`) || waveBaseSha;
+            const resolvePrompt = [
+              `你刚完成的步骤 ${step.id}（${step.title}）在与同波次其他并行子 Agent 合并时，在以下文件发生了行级冲突：${mergeRes.conflicts.join(', ')}。`,
+              '当前目录已经是融合了同波次其他步骤成果的最新干净代码，请你在**保留同波次队友全部改动**的前提下，将你的以下改动干净地手工融合进当前目录（严禁 git commit / git push）：',
+              `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
+              `【你原计划合入的补丁 Diff】\n\`\`\`diff\n${(mergeRes.sourceDiff || '').slice(0, 36_000)}\n\`\`\``,
+              '\n融合完成后用 2 句话说明冲突已如何兼容处理。',
+            ].join('\n');
+
+            const resMerge = await callModel(step.assignee, resolvePrompt, `merge-resolve:${step.id}`, 1, {
+              readOnly: false,
+              targetCwd: wtDir,
+              stepSignal: signal,
+            });
+            if (signal.aborted || isRunAborted(runId) || resMerge.aborted) {
+              return markCancelled(runObj, home, roomId, onUpdate);
+            }
+            if (!resMerge.ok) {
+              step.status = 'flagged';
+              step.supervisorNotes.push(`✗ 自动消冲突失败：${resMerge.error || '无返回'}`);
+            } else {
+              const resolvedDiff = getWorkspaceGitDiff({ workspace: wtDir, baseRef: preResolveSha, maxDiffBytes: 36_000 });
+              const supCheck = await callModel(
+                runObj.supervisor,
+                [
+                  `你是【专门监督模型 ${runObj.supervisorName}】，步骤 ${step.id} 刚刚完成了并行合并消冲突，请只读复核融合后的改动是否完整且未破坏队友改动。`,
+                  `【融合后增量 Diff】\n\`\`\`diff\n${resolvedDiff.diff || '（无变更）'}\n\`\`\``,
+                  '仅输出 JSON：`{ "verdict": "pass 或 rework", "note": "一句话评语" }`',
+                ].join('\n'),
+                `supervise-merge:${step.id}`,
+                1,
+                { readOnly: true, targetCwd: wtDir, stepSignal: signal },
+              );
+              const vObj = extractJsonObject(supCheck.text);
+              if (supCheck.ok && String(vObj?.verdict || '').toLowerCase() === 'pass') {
+                snapshotWorktreeCheckpoint(wtDir, `shuttle:merged-resolved-${step.id}`);
+                step.status = 'done';
+                step.supervisorNotes.push(`✓ 冲突已融合并通过督办复核：${vObj.note || '无损融合'}`);
+              } else {
+                step.status = 'flagged';
+                step.supervisorNotes.push(`⚠ 消冲突后督办未放行（已标存疑）：${vObj?.note || supCheck.error || '请人工检查冲突文件'}`);
+              }
+            }
           }
-          step.status = 'flagged';
           saveWorkflowRun(home, roomId, runObj);
           onUpdate?.(runObj);
-          break;
         }
-
-        // 督办盯盘核验（强制只读，只看初心红线 + 本步要求 + 本步真实增量 Diff）
-        step.status = 'supervising';
-        runObj.activity = `[${step.id}] 督办 ${runObj.supervisorName} 正在核验本步增量改动与是否跑偏…`;
-        onUpdate?.(runObj);
-
-        const curDiff = getWorkspaceGitDiff({ workspace: wtDir, baseRef: stepBaseSha, maxDiffBytes: 42_000 });
-        const checkPrompt = [
-          `你是【专门监督模型 ${runObj.supervisorName}】，请严格对着《事件进行谱》核验执行成员刚交上来的步骤 ${step.id}（只读核验，严禁修改任何文件！）。`,
-          `【总目标初心红线】\n${runObj.runbook.anchorGoal}`,
-          `【本步要求 (${step.id})】\n标题：${step.title}\n验收红线：${step.acceptance}`,
-          `【执行成员 (${step.assigneeName}) 汇报】\n${step.summary || '（无文字汇报）'}`,
-          curDiff.isGitRepo ? `\n【本步真实增量 Git Diff (+${curDiff.totalAdditions}/-${curDiff.totalDeletions})】\n\`\`\`diff\n${curDiff.diff || '（本步尚未产生文件变更）'}\n\`\`\`` : '',
-          '\n请判断该步是否达成目标且没有注意力跑偏/越界破坏。仅输出如下 JSON：',
-          '```json',
-          '{ "verdict": "pass 或 rework", "note": "一句话核验评语", "fixInstruction": "若为 rework，给出具体的一句话纠偏指令；若 pass 则留空" }',
-          '```',
-        ].filter(Boolean).join('\n');
-
-        const supRes = await callModel(runObj.supervisor, checkPrompt, `supervise:${step.id}`, step.attempts, { readOnly: true });
-        if (signal.aborted || isRunAborted(runId) || supRes.aborted) {
-          return markCancelled(runObj, home, roomId, onUpdate);
-        }
-
-        // 督办模型失败或返回非标准 verdict 时，绝不默认判 pass，必须显式标为存疑待人工复核！
-        if (!supRes.ok) {
-          step.status = 'flagged';
-          step.supervisorNotes.push(`⚠ 督办核验异常（未自动放行）：${supRes.error || '督办未返回有效结果'}`);
-          saveWorkflowRun(home, roomId, runObj);
-          onUpdate?.(runObj);
-          break;
-        }
-
-        const verdictObj = extractJsonObject(supRes.text);
-        const verdictVal = String(verdictObj?.verdict || '').trim().toLowerCase();
-        if (verdictVal !== 'pass' && verdictVal !== 'rework') {
-          step.status = 'flagged';
-          step.supervisorNotes.push(`⚠ 督办未返回标准 verdict JSON（已标存疑，请人工复核）：${String(supRes.text || '').slice(0, 140)}`);
-          saveWorkflowRun(home, roomId, runObj);
-          onUpdate?.(runObj);
-          break;
-        }
-
-        if (verdictVal === 'pass') {
-          passed = true;
-          step.status = 'done';
-          if (verdictObj.note) step.supervisorNotes.push(`✓ 督办放行：${String(verdictObj.note).trim()}`);
-        } else {
-          fixHint = String(verdictObj.fixInstruction || verdictObj.note || '请严格按本步验收红线修正').trim();
-          step.supervisorNotes.push(`↺ 督办纠偏 (#${step.attempts})：${fixHint}`);
-          if (step.attempts >= maxAttempts) {
-            step.status = 'flagged';
+      } finally {
+        // 清理该波次全部短命子 Worktree
+        for (const wr of waveResults) {
+          if (wr?.subWtDir) {
+            removeIsolatedWorktree({ repoRoot: wtDir, worktreeDir: wr.subWtDir });
           }
         }
-        saveWorkflowRun(home, roomId, runObj);
-        onUpdate?.(runObj);
+        try { fs.rmSync(subWtRoot, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     }
 
@@ -706,7 +1045,7 @@ export async function executeSupervisedRunbook({
     onUpdate?.(runObj);
 
     const stepsReport = runObj.runbook.steps.map(s =>
-      `- ${s.id} [${s.status === 'done' ? '通过' : '存疑'}] (${s.assigneeName}, ${s.attempts}次): ${s.title} | 督办记录: ${s.supervisorNotes.join(' ; ') || '顺畅'}`
+      `- ${s.id} [Wave ${s.wave || 1} · ${s.kind === 'research' ? '探路' : '编码'} · ${s.status === 'done' ? '通过' : s.status}] (${s.assigneeName}, ${s.attempts}次): ${s.title} | 督办记录: ${s.supervisorNotes.join(' ; ') || '顺畅'}`
     ).join('\n');
 
     const reviewDigest = reviewFailed
@@ -742,14 +1081,13 @@ export async function executeSupervisedRunbook({
     let recommendation = ['adopt', 'caution', 'rework'].includes(parsedBrief?.recommendation)
       ? parsedBrief.recommendation
       : (verifyFailed ? 'rework' : (hasFlagged || reviewFailed || !briefRes.ok ? 'caution' : 'adopt'));
-    // 硬性守卫：有存疑步骤、自动验证失败、终审挂掉或结案汇总失败时，禁止盲目推荐 adopt
     if (verifyFailed && recommendation === 'adopt') recommendation = 'rework';
     if ((hasFlagged || reviewFailed || !briefRes.ok) && recommendation === 'adopt') recommendation = 'caution';
 
     const risksOrNotes = Array.isArray(parsedBrief?.risksOrNotes)
       ? parsedBrief.risksOrNotes.map(x => String(x)).filter(Boolean)
       : [];
-    if (hasFlagged) risksOrNotes.push('存在督办标为「存疑待审」的步骤，采纳前请仔细检查 Diff');
+    if (hasFlagged) risksOrNotes.push('存在督办标为「存疑待审」或已中止的步骤，采纳前请仔细检查 Diff');
     if (reviewFailed) risksOrNotes.push(`异构终审未能完成：${runObj.finalReview.error}`);
     if (!briefRes.ok) risksOrNotes.push(`督办结案摘要生成失败：${briefRes.error || '未知错误'}`);
 

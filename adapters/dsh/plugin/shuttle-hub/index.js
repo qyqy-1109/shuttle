@@ -25,10 +25,13 @@ import {
   addBulletinNote,
   readRoomWorkflows,
   cancelWorkflowRun,
+  cancelSubagentTask,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
+  runFanoutSubagents,
+  applyFanoutTask,
   startSupervisedRun,
   executeSupervisedRunbook,
   applySupervisedRun,
@@ -185,6 +188,9 @@ export function apply(ctx, config = {}) {
         if (mode === 'cancel') {
           const rid = baseOpts.room || getActiveRoom(shuttleHome).roomId || 'main';
           if (!args.runId) throw new Error('cancel 模式必须传入 runId');
+          if (args.taskId) {
+            return cancelSubagentTask({ home: shuttleHome, room: rid, runId: args.runId, taskId: args.taskId });
+          }
           return cancelWorkflowRun({ home: shuttleHome, room: rid, runId: args.runId });
         }
         if (mode === 'apply' || mode === 'apply_arena') {
@@ -196,6 +202,15 @@ export function apply(ctx, config = {}) {
               force: Boolean(args.force),
             });
           }
+          if (String(args.runId || '').startsWith('F-')) {
+            return applyFanoutTask({
+              home: shuttleHome,
+              room: baseOpts.room,
+              runId: args.runId,
+              taskId: args.taskId || args.hostId,
+              force: Boolean(args.force),
+            });
+          }
           return applyArenaCandidate({
             home: shuttleHome,
             room: baseOpts.room,
@@ -204,6 +219,14 @@ export function apply(ctx, config = {}) {
             force: Boolean(args.force),
           });
         }
+        if (mode === 'fanout') {
+          return compactWorkflowForMcp(await runFanoutSubagents({
+            ...baseOpts,
+            prompt: args.prompt || '',
+            tasks: args.tasks,
+            maxConcurrency: args.maxConcurrency,
+          }));
+        }
         if (mode === 'supervised') {
           return compactWorkflowForMcp(await startSupervisedRun({
             ...baseOpts,
@@ -211,6 +234,7 @@ export function apply(ctx, config = {}) {
             verifyCmd: args.verifyCmd || '',
             pauseAfterPlan: args.pauseAfterPlan,
             supervisor: args.supervisor || undefined,
+            maxConcurrency: args.maxConcurrency,
           }));
         }
         if (mode === 'resume_supervised') {

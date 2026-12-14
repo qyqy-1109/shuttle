@@ -97,7 +97,7 @@ export function snapshotWorktreeCheckpoint(worktreeDir, label = 'shuttle:step') 
   }
 }
 
-function matchesAnyScopePath(filePath, scopePaths) {
+export function matchesAnyScopePath(filePath, scopePaths) {
   if (!Array.isArray(scopePaths) || !scopePaths.length) return true;
   const f = normRelPath(filePath).toLowerCase();
   return scopePaths.some(raw => {
@@ -105,6 +105,21 @@ function matchesAnyScopePath(filePath, scopePaths) {
     if (!s) return false;
     return f === s || f.startsWith(`${s}/`) || s.startsWith(`${f}/`);
   });
+}
+
+export function checkScopeViolations(files = [], scopePaths = []) {
+  if (!Array.isArray(scopePaths) || !scopePaths.length) return [];
+  const cleanScope = scopePaths.map(normRelPath).filter(Boolean);
+  if (!cleanScope.length) return [];
+  const violations = [];
+  for (const f of files) {
+    const p = typeof f === 'string' ? normRelPath(f) : normRelPath(f?.path);
+    if (!p || p === 'node_modules' || p.startsWith('node_modules/') || p.startsWith('.git/')) continue;
+    if (!matchesAnyScopePath(p, cleanScope)) {
+      violations.push(p);
+    }
+  }
+  return [...new Set(violations)];
 }
 
 export function getWorkspaceGitDiff({ workspace, paths = [], baseRef = null, maxDiffBytes = 120_000 } = {}) {
@@ -348,6 +363,135 @@ export function createIsolatedWorktree({ repoRoot, worktreeDir, syncDirty = true
     } catch { /* ignore */ }
   }
   return wt;
+}
+
+/**
+ * 基于已有的 Git 提交 ref（如波次基线 waveBaseSha）派生一个轻量短命子 Worktree，
+ * 供同波次并行写码的子 Agent 各自物理隔离执行，互不干扰。
+ */
+export function createWorktreeFromRef({
+  repoRoot,
+  ref = 'HEAD',
+  worktreeDir,
+  envSourceRoot = null,
+} = {}) {
+  const root = path.resolve(repoRoot);
+  const wt = path.resolve(worktreeDir);
+  const envRoot = envSourceRoot ? path.resolve(envSourceRoot) : root;
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  if (fs.existsSync(wt)) {
+    removeIsolatedWorktree({ repoRoot: root, worktreeDir: wt });
+  }
+  const addRes = runGitSafe(root, ['worktree', 'add', '--detach', wt, ref], { timeout: 15_000 });
+  if (!addRes.ok) {
+    throw new ValidationError(`创建子 Agent 隔离 Worktree 失败：${addRes.stderr.trim() || 'git worktree add failed'}`);
+  }
+
+  const baselineSha = (runGitSafe(wt, ['rev-parse', 'HEAD']).stdout || '').trim() || ref;
+  const metaPath = worktreeMetaPath(wt);
+  if (metaPath) {
+    try {
+      writeJsonAtomic(metaPath, { baselineSha, dirtyHashes: {}, createdAt: Date.now() });
+    } catch { /* ignore */ }
+  }
+
+  // 复制轻量 .env*（被 gitignore 忽略）并软链共享 node_modules
+  try {
+    for (const entry of fs.readdirSync(envRoot, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^\.env(\.|$)/i.test(entry.name)) continue;
+      const srcEnv = path.join(envRoot, entry.name);
+      const dstEnv = path.join(wt, entry.name);
+      if (fs.existsSync(dstEnv)) continue;
+      if (fs.statSync(srcEnv).size <= MAX_ENV_COPY_BYTES) fs.copyFileSync(srcEnv, dstEnv);
+    }
+  } catch { /* ignore */ }
+
+  const srcNm = path.join(envRoot, 'node_modules');
+  const dstNm = path.join(wt, 'node_modules');
+  if (fs.existsSync(srcNm) && !fs.existsSync(dstNm)) {
+    try { fs.symlinkSync(srcNm, dstNm, 'junction'); } catch { /* ignore */ }
+  }
+  return { worktreeDir: wt, baselineSha };
+}
+
+/**
+ * 将子 Agent 在短命子 Worktree 中相对 baseRef 产生的改动，通过 Git 三方 cherry-pick 安全合入共享目标 Worktree。
+ * - 无冲突：自动落盘并打检查点 commit，返回 { ok: true, mergedFiles, conflicts: [] }；
+ * - 有行级冲突：立即 reset 保持目标沙箱绝对干净（绝不残留冲突标记），返回 { ok: false, conflicts, sourceDiff } 交由上层消冲突。
+ */
+export function mergeWorktreeIntoTarget({
+  targetDir,
+  sourceDir,
+  baseRef,
+  label = 'shuttle:merge-subagent',
+} = {}) {
+  const target = path.resolve(targetDir);
+  const source = path.resolve(sourceDir);
+  if (!fs.existsSync(target) || !fs.existsSync(source)) {
+    throw new ValidationError('合并源或目标 Worktree 不存在');
+  }
+
+  // 先捕获子 Worktree 相对 baseRef 的完整 diff（若发生冲突时供消冲突步骤参考）
+  const srcDiffRes = getWorkspaceGitDiff({ workspace: source, baseRef, maxDiffBytes: 80_000 });
+  if (!srcDiffRes.files?.length) {
+    return { ok: true, mergedFiles: [], conflicts: [], sourceDiff: '' };
+  }
+
+  // 将子 Worktree 所有改动（含新增未跟踪文件、删除、重命名）打包为单个隔离 commit
+  const srcCommit = snapshotWorktreeCheckpoint(source, label);
+  if (!srcCommit || srcCommit === baseRef) {
+    return { ok: true, mergedFiles: [], conflicts: [], sourceDiff: srcDiffRes.diff || '' };
+  }
+
+  // 合并前确保目标沙箱工作区处于干净检查点
+  snapshotWorktreeCheckpoint(target, `${label}:pre-target`);
+
+  // 合并前先临时摘掉 target 的 node_modules junction（防止 git reset/clean 误碰）
+  const targetNm = path.join(target, 'node_modules');
+  let hadTargetNm = false;
+  let targetNmDest = null;
+  try {
+    if (fs.lstatSync(targetNm).isSymbolicLink()) {
+      hadTargetNm = true;
+      targetNmDest = fs.readlinkSync(targetNm);
+      fs.unlinkSync(targetNm);
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const cp = runGitSafe(target, ['cherry-pick', '--no-commit', srcCommit], { timeout: 15_000 });
+    if (cp.ok) {
+      snapshotWorktreeCheckpoint(target, label);
+      return {
+        ok: true,
+        mergedFiles: srcDiffRes.files.map(f => f.path),
+        conflicts: [],
+        sourceDiff: srcDiffRes.diff || '',
+      };
+    }
+
+    // 读取冲突文件列表并立刻回滚 target 到合并前的干净状态，杜绝残留 <<<<<<< 标记
+    const uRes = runGitSafe(target, ['diff', '--name-only', '--diff-filter=U']);
+    const conflicts = uRes.ok
+      ? uRes.stdout.split(/\r?\n/).map(normRelPath).filter(Boolean)
+      : srcDiffRes.files.map(f => f.path);
+
+    runGitSafe(target, ['cherry-pick', '--abort'], { timeout: 8000 });
+    runGitSafe(target, ['reset', '--hard', 'HEAD'], { timeout: 8000 });
+    runGitSafe(target, ['clean', '-fd'], { timeout: 8000 });
+
+    return {
+      ok: false,
+      mergedFiles: [],
+      conflicts: conflicts.length ? conflicts : srcDiffRes.files.map(f => f.path),
+      sourceDiff: srcDiffRes.diff || '',
+      error: cp.stderr?.trim() || '并行写码改动存在行级合并冲突',
+    };
+  } finally {
+    if (hadTargetNm && targetNmDest && !fs.existsSync(targetNm)) {
+      try { fs.symlinkSync(targetNmDest, targetNm, 'junction'); } catch { /* ignore */ }
+    }
+  }
 }
 
 export function removeIsolatedWorktree({ repoRoot, worktreeDir } = {}) {

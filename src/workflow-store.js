@@ -7,6 +7,7 @@ import { readJsonSafe, writeJsonAtomic } from './runtime-utils.js';
 
 const liveWorkflowRuns = new Map(); // runId -> live run object
 const runAbortControllers = new Map(); // runId -> AbortController
+const taskAbortControllers = new Map(); // `${runId}:${taskId}` -> AbortController
 const clearedRunIds = new Set(); // 已清空的 runId，防残留后台任务写回幽灵记录
 
 export function workflowsFilePath(home, roomId) {
@@ -40,6 +41,52 @@ export function beginRunAbortController(runId) {
 
 export function endRunAbortController(runId) {
   runAbortControllers.delete(runId);
+  const prefix = `${runId}:`;
+  for (const key of [...taskAbortControllers.keys()]) {
+    if (key.startsWith(prefix)) taskAbortControllers.delete(key);
+  }
+}
+
+export function registerSubtaskAbortController(runId, taskId, ctrl) {
+  const key = `${runId}:${taskId}`;
+  if (ctrl) taskAbortControllers.set(key, ctrl);
+  else taskAbortControllers.delete(key);
+}
+
+export function cancelSubagentTask({
+  home = defaultShuttleHome(),
+  room = DEFAULT_MAIN_ROOM,
+  runId,
+  taskId,
+} = {}) {
+  const rid = String(room || DEFAULT_MAIN_ROOM);
+  const rId = String(runId || '').trim();
+  const tId = String(taskId || '').trim();
+  if (!rId || !tId) return { ok: false, error: 'runId and taskId are required' };
+
+  const key = `${rId}:${tId}`;
+  const ctrl = taskAbortControllers.get(key);
+  let aborted = false;
+  if (ctrl && !ctrl.signal.aborted) {
+    try { ctrl.abort(); aborted = true; } catch { /* ignore */ }
+  }
+  taskAbortControllers.delete(key);
+
+  const live = liveWorkflowRuns.get(rId);
+  if (live) {
+    if (live.items?.[tId]) {
+      live.items[tId].status = 'cancelled';
+      live.items[tId].error = '该子任务已被用户中止';
+      live.items[tId].activity = '已中止';
+    }
+    const step = live.runbook?.steps?.find(s => s.id === tId);
+    if (step) {
+      step.status = 'cancelled';
+      step.supervisorNotes = [...(step.supervisorNotes || []), '⏹ 该子步骤已被用户单独中止'];
+    }
+    saveWorkflowRun(home, live.roomId || rid, live);
+  }
+  return { ok: true, aborted, runId: rId, taskId: tId };
 }
 
 export function isRunAborted(runId) {
@@ -128,7 +175,7 @@ export function saveWorkflowRun(home, roomId, runObj) {
 
       // 超过 25 条被淘汰出列表的历史沙箱自动回收，避免磁盘孤儿目录堆积
       for (const old of evicted) {
-        if ((old.kind === 'arena' || old.kind === 'supervised') && !old.cleanedUp) {
+        if ((old.kind === 'arena' || old.kind === 'supervised' || old.kind === 'fanout') && !old.cleanedUp) {
           const repoRoot = old.workspace ? path.resolve(old.workspace) : null;
           if (old.worktreeDir) removeIsolatedWorktree({ repoRoot, worktreeDir: old.worktreeDir });
           for (const item of Object.values(old.items || {})) {
@@ -151,7 +198,7 @@ export function clearRoomWorkflows(home = defaultShuttleHome(), roomId = DEFAULT
       try { ctrl.abort(); } catch { /* ignore */ }
     }
     runAbortControllers.delete(r.id);
-    if ((r.kind === 'arena' || r.kind === 'supervised') && !r.cleanedUp) {
+    if ((r.kind === 'arena' || r.kind === 'supervised' || r.kind === 'fanout') && !r.cleanedUp) {
       const repoRoot = r.workspace ? path.resolve(r.workspace) : null;
       if (r.worktreeDir) {
         removeIsolatedWorktree({ repoRoot, worktreeDir: r.worktreeDir });

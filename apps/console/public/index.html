@@ -1619,12 +1619,23 @@ function renderSupervisedCard(run) {
   const brief = run.decisionBrief;
   const stepStateBadge = (st) => ({
     pending: '<span class="badge">待执行</span>',
-    running: '<span class="badge amber">编写中…</span>',
+    running: '<span class="badge amber">执行中…</span>',
     supervising: '<span class="badge purple">督办核验中…</span>',
     reworking: '<span class="badge amber">按督办意见纠偏…</span>',
-    done: '<span class="badge green">✓ 督办通过</span>',
+    done: '<span class="badge green">✓ 已通过</span>',
     flagged: '<span class="badge red">⚠ 存疑待审</span>',
+    cancelled: '<span class="badge">⏹ 已中止</span>',
   }[st] || `<span class="badge">${esc(st)}</span>`);
+
+  const stepsByWave = [];
+  for (const st of steps) {
+    const w = Math.max(1, Number(st.wave) || 1);
+    let grp = stepsByWave.find(g => g.wave === w);
+    if (!grp) { grp = { wave: w, steps: [] }; stepsByWave.push(grp); }
+    grp.steps.push(st);
+  }
+  stepsByWave.sort((a, b) => a.wave - b.wave);
+  const hasParallelWave = stepsByWave.some(g => g.steps.length > 1);
 
   const recMeta = {
     adopt: { cls: 'green', text: '建议直接采纳' },
@@ -1742,18 +1753,28 @@ function renderSupervisedCard(run) {
           ` : ''}
           ${rb ? `
             <div style="font-size:12px;color:var(--muted)"><strong>🎯 初心锚点：</strong>${esc(rb.anchorGoal)}${rb.rationale ? ` ｜ <strong>排兵依据：</strong>${esc(rb.rationale)}` : ''}</div>
-            ${steps.map(st => `<div class="runbook-step">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span class="badge mono">${esc(st.id)}</span>
-                <strong style="font-size:12.5px">${esc(st.title)}</strong>
-                <span class="badge" translate="no">👤 ${esc(st.assigneeName || st.assignee)}</span>
-                ${st.attempts > 1 ? `<span class="badge amber">第 ${st.attempts} 次提交</span>` : ''}
-                <span style="margin-left:auto">${stepStateBadge(st.status)}</span>
+            ${stepsByWave.map(grp => `
+              ${hasParallelWave || grp.steps.length > 1 ? `<div style="font-size:11px;font-weight:700;color:var(--terra);margin-top:2px">🌊 Wave ${grp.wave}${grp.steps.length > 1 ? ` · 并行 ${grp.steps.length} 个子 Agent` : ''}</div>` : ''}
+              <div class="${grp.steps.length > 1 ? 'wf-grid' : ''}" style="${grp.steps.length > 1 ? '' : 'display:flex;flex-direction:column;gap:6px'}">
+                ${grp.steps.map(st => `<div class="runbook-step">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span class="badge mono">${esc(st.id)}</span>
+                    <span class="badge ${st.kind === 'research' ? 'blue' : 'terra'}">${st.kind === 'research' ? '🔎 探路' : '💻 编码'}</span>
+                    <strong style="font-size:12.5px">${esc(st.title)}</strong>
+                    <span class="badge" translate="no">👤 ${esc(st.assigneeName || st.assignee)}</span>
+                    ${st.attempts > 1 ? `<span class="badge amber">第 ${st.attempts} 次提交</span>` : ''}
+                    <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px">
+                      ${(run.status === 'running' && (st.status === 'running' || st.status === 'reworking' || st.status === 'supervising')) ? `<button type="button" class="btn xs ghost" style="color:var(--red);padding:1px 6px" data-cancel-task="${esc(run.id)}" data-task-id="${esc(st.id)}" title="单独中止此子步骤">⏹</button>` : ''}
+                      ${stepStateBadge(st.status)}
+                    </span>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--dim)">选人理由：${esc(st.whyAssignee)} ｜ 验收标准：${esc(st.acceptance)}${st.scope?.length ? ` ｜ 范围：<code class="inline-code">${esc(st.scope.join(', '))}</code>` : ''}${st.dependsOn?.length ? ` ｜ 依赖：${esc(st.dependsOn.join(', '))}` : ''}</div>
+                  ${st.scopeViolations?.length ? `<div class="sup-note" style="border-left-color:var(--red);color:var(--red)">🚨 越界改动警告：触碰了 scope 外文件 ${esc(st.scopeViolations.join(', '))}</div>` : ''}
+                  ${st.summary ? `<div class="wf-round-blk" style="font-size:11.5px">${renderRichText(st.summary)}</div>` : ''}
+                  ${(st.supervisorNotes || []).map(n => `<div class="sup-note">${esc(n)}</div>`).join('')}
+                </div>`).join('')}
               </div>
-              <div style="font-size:11.5px;color:var(--dim)">选人理由：${esc(st.whyAssignee)} ｜ 验收标准：${esc(st.acceptance)}</div>
-              ${st.summary ? `<div class="wf-round-blk" style="font-size:11.5px">${renderRichText(st.summary)}</div>` : ''}
-              ${(st.supervisorNotes || []).map(n => `<div class="sup-note">${esc(n)}</div>`).join('')}
-            </div>`).join('')}
+            `).join('')}
           ` : ''}
           ${run.finalReview?.text ? `
             <div class="runbook-step" style="border-color:var(--border2)">
@@ -1827,6 +1848,65 @@ function renderTimeline() {
       return renderSupervisedCard(run);
     }
     const items = Object.values(run.items || {});
+    if (run.kind === 'fanout') {
+      const fStTag = run.status === 'running'
+        ? `<span class="badge amber">并行扇出中…</span>`
+        : (run.status === 'cancelled' ? `<span class="badge">⏹ 已中止</span>` : `<span class="badge green">已完成</span>`);
+      const fElapsed = run.status === 'running'
+        ? `<span class="badge num" data-elapsed-since="${Number(run.createdAt || Date.now())}">⏱ ${esc(fmtElapsed(Date.now() - (run.createdAt || Date.now())))}</span>`
+        : (run.finishedAt && run.createdAt ? `<span class="badge num">⏱ ${esc(fmtElapsed(run.finishedAt - run.createdAt))}</span>` : '');
+      const hasAnyUnappliedCode = items.some(it => it.kind === 'code' && it.worktreeDir && !it.appliedAt);
+
+      return `<div class="slim-card" data-wf-card="${esc(run.id)}">
+        <div class="slim-card-head">
+          <span class="badge purple">🧩 子 Agent 扇出 (${items.length} 项${run.waveCount > 1 ? ` · ${run.waveCount} 波` : ''})</span>
+          ${fStTag}
+          ${fElapsed}
+          <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
+            ${run.status === 'running' ? `<button type="button" class="btn xs danger" data-cancel-run="${esc(run.id)}">⏹ 全部中止</button>` : ''}
+            ${run.status !== 'running' ? `<button type="button" class="btn xs ghost" data-copy-run="${esc(run.id)}" title="复制汇总为 Markdown">复制</button>` : ''}
+            ${run.status !== 'running' && !run.cleanedUp && hasAnyUnappliedCode ? `<button type="button" class="btn xs ghost" data-clean-run="${esc(run.id)}">清理沙箱</button>` : ''}
+            <span class="num">${esc(fmtClock(run.createdAt))}</span>
+          </div>
+        </div>
+        <div class="slim-prompt">${esc(run.prompt)}</div>
+        <div class="wf-grid">
+          ${items.map(it => {
+            const stCls = it.status === 'running' || it.status === 'verifying' ? 'amber' : (it.status === 'error' ? 'red' : (it.status === 'done' ? 'green' : ''));
+            const dKey = `fdiff:${run.id}:${it.taskId}`;
+            const dOpen = Boolean(UI_DETAILS_OPEN[dKey]);
+            return `<div class="wf-col-card">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                <span class="badge mono">${esc(it.taskId)}</span>
+                <span class="badge ${it.kind === 'code' ? 'terra' : 'blue'}">${it.kind === 'code' ? '💻 编码' : '🔎 只读'}</span>
+                <strong translate="no">${esc(it.name)}</strong>
+                ${it.wave > 1 ? `<span class="badge">W${it.wave}</span>` : ''}
+                <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px">
+                  ${(it.status === 'running' || it.status === 'verifying') ? `<button type="button" class="btn xs ghost" style="color:var(--red);padding:1px 6px" data-cancel-task="${esc(run.id)}" data-task-id="${esc(it.taskId)}" title="单独中止此子 Agent">⏹</button>` : ''}
+                  <span class="badge ${stCls}">${esc(it.activity || it.status)}</span>
+                </span>
+              </div>
+              <div style="font-size:12.5px;font-weight:600;color:var(--text)">${esc(it.title)}</div>
+              ${it.scope?.length ? `<div style="font-size:11px;color:var(--dim)">范围：<code class="inline-code">${esc(it.scope.join(', '))}</code></div>` : ''}
+              ${it.scopeViolations?.length ? `<div style="font-size:11.5px;color:var(--red)">🚨 越界改动：${esc(it.scopeViolations.join(', '))}</div>` : ''}
+              ${it.text ? `<div class="wf-round-blk">${renderRichText(it.text)}</div>` : ''}
+              ${it.error ? `<div style="color:var(--red);font-size:12px">${esc(it.error)}</div>` : ''}
+              ${it.kind === 'code' && (it.diff || it.files?.length) ? `
+                <details class="runbook-details" data-detail-key="${esc(dKey)}" ${dOpen ? 'open' : ''}>
+                  <summary>📄 Diff (+${it.totalAdditions || 0}/-${it.totalDeletions || 0} · ${(it.files || []).length} 文件)</summary>
+                  <div class="diff-code" style="max-height:220px;margin-top:6px">${renderDiffLinesHtml(it.diff)}</div>
+                </details>
+              ` : ''}
+              ${it.kind === 'code' && it.status === 'done' && it.worktreeDir && !it.appliedAt ? `
+                <div style="display:flex;justify-content:flex-end;margin-top:4px">
+                  <button type="button" class="btn xs primary" data-apply-run="${esc(run.id)}" data-apply-task="${esc(it.taskId)}">✨ 采纳 ${esc(it.taskId)} 到项目</button>
+                </div>
+              ` : (it.appliedAt ? `<span class="badge green" style="align-self:flex-end">✨ 已采纳</span>` : '')}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }
     const typeTag = run.kind === 'arena'
       ? `<span class="badge terra">⚔️ 写码${items.length > 1 ? '比武' : ''}</span>`
       : (run.kind === 'debate' ? `<span class="badge purple">🧠 会诊辩论 (${run.rounds || 2}轮)</span>` : `<span class="badge blue">💬 审查 / 提问</span>`);
@@ -1940,6 +2020,24 @@ function renderTimeline() {
   feed.querySelectorAll('details[data-detail-key]').forEach(det => {
     det.addEventListener('toggle', () => {
       UI_DETAILS_OPEN[det.dataset.detailKey] = det.open;
+    });
+  });
+
+  feed.querySelectorAll('[data-cancel-task]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await apiPost('/api/workflow/cancel-task', {
+          room: CURRENT_ROOM,
+          runId: btn.dataset.cancelTask,
+          taskId: btn.dataset.taskId,
+        });
+        await refreshRoomOnly();
+        toast(`已单独中止子任务 ${btn.dataset.taskId}`, 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
     });
   });
 
@@ -2065,6 +2163,8 @@ function renderTimeline() {
     btn.addEventListener('click', async () => {
       const runId = btn.dataset.applyRun;
       const hostId = btn.dataset.applyHost;
+      const taskId = btn.dataset.applyTask;
+      const origLabel = btn.textContent;
       const doApply = async (force = false) => {
         btn.disabled = true;
         btn.textContent = '应用中…';
@@ -2073,6 +2173,7 @@ function renderTimeline() {
             room: CURRENT_ROOM,
             runId,
             hostId,
+            taskId,
             force,
           });
           await refreshRoomOnly();
@@ -2080,7 +2181,7 @@ function renderTimeline() {
           toast(`已采纳并同步 ${out.appliedFiles.length} 个文件到项目目录`, 'ok');
         } catch (err) {
           btn.disabled = false;
-          btn.textContent = runId.startsWith('S-') ? '✨ 批准采纳到项目' : '✨ 采纳此版本到项目';
+          btn.textContent = origLabel;
           if (!force && String(err.message || '').includes('被你在主工作区修改过')) {
             confirmDialog({
               title: '检测到主工作区文件冲突',

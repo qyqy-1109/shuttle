@@ -291,6 +291,7 @@ const server = http.createServer(async (req, res) => {
         '/api/bulletin/delete': 'bulletin-delete',
         '/api/lounge/chat': 'lounge-chat',
         '/api/workflow/cancel': 'workflow-cancel',
+        '/api/workflow/cancel-task': 'workflow-cancel-task',
         '/api/workflow/arena-apply': 'arena-apply',
         '/api/workflow/arena-cleanup': 'arena-cleanup',
       };

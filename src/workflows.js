@@ -22,6 +22,14 @@ import {
   runDirectPeerCli,
 } from './cli-runner.js';
 import { invokePeerModel } from './peer-bridge.js';
+import {
+  assertSubagentDepthAllowed,
+  normalizeSubagentTasks,
+  computeDagWaves,
+  runSubagentPool,
+  resolveDefaultSubagentHosts,
+  DEFAULT_SUBAGENT_CONCURRENCY,
+} from './subagent.js';
 import { formatPersonaPrompt } from './persona.js';
 import { formatBulletinSnippet } from './bulletin.js';
 import {
@@ -33,10 +41,11 @@ import {
   endRunAbortController,
   isRunAborted,
   cancelWorkflowRun,
+  cancelSubagentTask,
   reconcileStaleWorkflowRuns,
 } from './workflow-store.js';
 
-export { readRoomWorkflows, clearRoomWorkflows, cancelWorkflowRun, reconcileStaleWorkflowRuns };
+export { readRoomWorkflows, clearRoomWorkflows, cancelWorkflowRun, cancelSubagentTask, reconcileStaleWorkflowRuns };
 
 function resolveAvailablePeers({ peers, userHome = os.homedir(), excludeHost = '', runnerFn = null, requireCli = false }) {
   const ex = String(excludeHost || '').toLowerCase();
@@ -638,6 +647,260 @@ export function cleanupArenaRun({
   const repoRoot = runObj.workspace ? path.resolve(runObj.workspace) : null;
   for (const item of Object.values(runObj.items || {})) {
     if (item?.worktreeDir) removeIsolatedWorktree({ repoRoot, worktreeDir: item.worktreeDir });
+  }
+  try { fs.rmSync(path.join(path.resolve(home), 'worktrees', roomId, runId), { recursive: true, force: true }); } catch { /* ignore */ }
+  runObj.cleanedUp = true;
+  saveWorkflowRun(home, roomId, runObj);
+  return { ok: true, run: runObj };
+}
+
+// ── 模式 4：受控异构子 Agent 扇出分治（Fan-out / Fan-in，支持混合 read/code 与波次依赖） ──
+
+export async function runFanoutSubagents({
+  home = defaultShuttleHome(),
+  userHome = os.homedir(),
+  room,
+  workspace,
+  from = 'human',
+  excludeHost = '',
+  peers,
+  prompt = '',
+  tasks = [],
+  maxConcurrency = DEFAULT_SUBAGENT_CONCURRENCY,
+  syncDirty = true,
+  timeoutMs = 240_000,
+  runnerFn = null,
+  onUpdate = null,
+} = {}) {
+  assertSubagentDepthAllowed();
+  const roomId = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const snap = readRoomSnapshot({ home, room: roomId });
+  const rawWs = workspace || snap?.workspace || process.cwd();
+  const wsExists = Boolean(rawWs && fs.existsSync(rawWs));
+  const top = wsExists ? runGitSafe(path.resolve(rawWs), ['rev-parse', '--show-toplevel']) : { ok: false, stdout: '' };
+  const isGit = Boolean(top.ok && top.stdout.trim());
+  const repoRoot = isGit ? path.resolve(top.stdout.trim()) : (wsExists ? path.resolve(rawWs) : process.cwd());
+
+  const fallbackHosts = (Array.isArray(peers) && peers.length)
+    ? peers.map(p => String(p || '').trim().replace(/^@+/, '').toLowerCase()).filter(h => SUPPORTED_PEER_HOSTS.includes(h))
+    : resolveDefaultSubagentHosts({ userHome, excludeHost, runnerFn });
+
+  const normTasks = normalizeSubagentTasks(tasks, { fallbackHosts, defaultHost: fallbackHosts[0] || 'claude' });
+  const hasCodeTask = normTasks.some(t => t.kind === 'code');
+  if (hasCodeTask && !wsExists) {
+    throw new ValidationError('包含写码子任务时，当前房间必须绑定有效的本地项目目录');
+  }
+  const codeCount = normTasks.filter(t => t.kind === 'code').length;
+  if (codeCount > 1 && !isGit) {
+    throw new ValidationError('多个并行写码子任务要求目标目录是 Git 仓库（至少有 1 次初始 commit），以便物理隔离防撞车');
+  }
+
+  const waves = computeDagWaves(normTasks, { splitOverlappingCodeScopes: false });
+  waves.forEach((ws, idx) => { for (const t of ws) t.wave = idx + 1; });
+
+  const runId = `F-${randomBytes(3).toString('hex')}`;
+  const wtBaseDir = path.join(path.resolve(home), 'worktrees', roomId, runId);
+  const abortCtrl = beginRunAbortController(runId);
+  const { signal } = abortCtrl;
+
+  const summaryTitle = String(prompt || '').trim()
+    || `并发子 Agent 扇出（${normTasks.length} 项：${normTasks.map(t => t.title).slice(0, 3).join(' / ')}）`;
+
+  const runObj = {
+    id: runId,
+    kind: 'fanout',
+    roomId,
+    workspace: repoRoot.replace(/\\/g, '/'),
+    isGit,
+    from,
+    prompt: summaryTitle,
+    peers: [...new Set(normTasks.map(t => t.host))],
+    waveCount: waves.length,
+    maxConcurrency: Math.min(5, Math.max(1, Number(maxConcurrency) || DEFAULT_SUBAGENT_CONCURRENCY)),
+    status: 'running',
+    appliedTasks: [],
+    cleanedUp: !hasCodeTask || !isGit,
+    createdAt: Date.now(),
+    finishedAt: null,
+    items: Object.fromEntries(normTasks.map(t => [t.id, {
+      taskId: t.id,
+      title: t.title,
+      hostId: t.host,
+      name: t.hostName,
+      kind: t.kind,
+      wave: t.wave,
+      dependsOn: t.dependsOn,
+      scope: t.scope,
+      verifyCmd: t.verifyCmd,
+      worktreeDir: null,
+      status: 'pending',
+      activity: t.wave > 1 ? `等待 Wave ${t.wave - 1} 完成…` : '排队启动…',
+      text: '',
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      diff: '',
+      scopeViolations: [],
+      verify: null,
+      appliedAt: null,
+      error: null,
+      durationMs: 0,
+    }])),
+  };
+
+  setLiveWorkflowRun(runId, runObj);
+  saveWorkflowRun(home, roomId, runObj);
+  onUpdate?.(runObj);
+
+  try {
+    for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+      if (signal.aborted || isRunAborted(runId)) break;
+      const waveTasks = waves[wIdx].map((t) => {
+        if (!t.dependsOn?.length) return t;
+        const depContext = t.dependsOn
+          .map(depId => runObj.items[depId])
+          .filter(it => it && it.text)
+          .map(it => `- [${it.taskId} · ${it.name}] ${it.title}:\n${it.text.slice(0, 1200)}`)
+          .join('\n\n');
+        return depContext
+          ? { ...t, prompt: `${t.prompt}\n\n【前置子 Agent 输出上下文】\n${depContext}` }
+          : t;
+      });
+
+      const resList = await runSubagentPool({
+        home,
+        roomId,
+        runId,
+        tasks: waveTasks,
+        cwd: repoRoot,
+        repoRoot,
+        isGit,
+        syncDirty,
+        wtBaseDir,
+        userHome,
+        maxConcurrency: runObj.maxConcurrency,
+        timeoutMs,
+        signal,
+        runnerFn,
+        onTaskUpdate: (tid, patch) => {
+          const item = runObj.items[tid];
+          if (!item) return;
+          Object.assign(item, patch);
+          onUpdate?.(runObj);
+        },
+      });
+
+      for (const r of resList) {
+        if (!r) continue;
+        const item = runObj.items[r.id];
+        if (!item) continue;
+        item.text = r.text || '';
+        item.error = r.error || null;
+        item.durationMs = r.durationMs || 0;
+        if (r.worktreeDir) item.worktreeDir = r.worktreeDir;
+        if (r.kind === 'code') {
+          item.files = r.files || [];
+          item.totalAdditions = r.totalAdditions || 0;
+          item.totalDeletions = r.totalDeletions || 0;
+          item.diff = r.diff || '';
+          item.scopeViolations = r.scopeViolations || [];
+          item.verify = r.verify || null;
+        }
+        if (r.aborted) {
+          item.status = 'cancelled';
+          item.activity = '已中止';
+        } else if (!r.ok) {
+          item.status = 'error';
+          item.activity = r.error || '执行失败';
+        } else {
+          item.status = 'done';
+          if (r.kind === 'code') {
+            item.activity = r.verify
+              ? (r.verify.ok ? '✓ 验证通过 · 待采纳' : `✗ 验证失败 (exit ${r.verify.exitCode})`)
+              : `改动 ${item.files.length} 个文件 (+${item.totalAdditions}/-${item.totalDeletions})`;
+          } else {
+            item.activity = '已完成';
+          }
+        }
+        if (item.text && !r.aborted) {
+          recordPeerRoomMessage({
+            home,
+            roomId,
+            hostId: item.hostId,
+            role: item.kind === 'code' ? 'worker' : 'reviewer',
+            text: `【🧩 子 Agent [${item.taskId}] · ${item.name} · ${item.title}】\n${item.text}`,
+          });
+        }
+      }
+      saveWorkflowRun(home, roomId, runObj);
+      onUpdate?.(runObj);
+    }
+
+    runObj.status = (signal.aborted || isRunAborted(runId)) ? 'cancelled' : 'done';
+    runObj.finishedAt = Date.now();
+    saveWorkflowRun(home, roomId, runObj);
+    setLiveWorkflowRun(runId, null);
+    onUpdate?.(runObj);
+    return runObj;
+  } finally {
+    endRunAbortController(runId);
+  }
+}
+
+export function applyFanoutTask({
+  home = defaultShuttleHome(),
+  room,
+  runId,
+  taskId,
+  cleanupTaskAfterApply = true,
+  force = false,
+} = {}) {
+  const roomId = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const runs = readRoomWorkflows(home, roomId);
+  const runObj = runs.find(r => r.id === runId && r.kind === 'fanout');
+  if (!runObj) throw new ValidationError(`未找到子 Agent 扇出记录 "${runId}"`);
+  const item = runObj.items?.[taskId];
+  if (!item) throw new ValidationError(`扇出记录 "${runId}" 中不存在子任务 "${taskId}"`);
+  if (item.kind !== 'code' || !item.worktreeDir) {
+    throw new ValidationError(`子任务 "${taskId}" 不是隔离写码沙箱，无需采纳`);
+  }
+
+  const repoRoot = path.resolve(runObj.workspace);
+  const wtDir = path.resolve(item.worktreeDir);
+  const syncRes = syncWorktreeChangesToMain({ repoRoot, worktreeDir: wtDir, force });
+
+  item.appliedAt = Date.now();
+  runObj.appliedTasks = [...new Set([...(runObj.appliedTasks || []), taskId])];
+
+  if (cleanupTaskAfterApply) {
+    removeIsolatedWorktree({ repoRoot, worktreeDir: wtDir });
+    item.worktreeDir = null;
+  }
+  const hasRemainingWt = Object.values(runObj.items || {}).some(it => it?.kind === 'code' && it?.worktreeDir);
+  if (!hasRemainingWt) {
+    try { fs.rmSync(path.join(path.resolve(home), 'worktrees', roomId, runId), { recursive: true, force: true }); } catch { /* ignore */ }
+    runObj.cleanedUp = true;
+  }
+
+  saveWorkflowRun(home, roomId, runObj);
+  return { ok: true, run: runObj, taskId, ...syncRes };
+}
+
+export function cleanupFanoutRun({
+  home = defaultShuttleHome(),
+  room,
+  runId,
+} = {}) {
+  const roomId = room || getActiveRoom(home).roomId || DEFAULT_MAIN_ROOM;
+  const runs = readRoomWorkflows(home, roomId);
+  const runObj = runs.find(r => r.id === runId && r.kind === 'fanout');
+  if (!runObj) throw new ValidationError(`未找到子 Agent 扇出记录 "${runId}"`);
+  const repoRoot = runObj.workspace ? path.resolve(runObj.workspace) : null;
+  for (const item of Object.values(runObj.items || {})) {
+    if (item?.worktreeDir) {
+      removeIsolatedWorktree({ repoRoot, worktreeDir: item.worktreeDir });
+      item.worktreeDir = null;
+    }
   }
   try { fs.rmSync(path.join(path.resolve(home), 'worktrees', roomId, runId), { recursive: true, force: true }); } catch { /* ignore */ }
   runObj.cleanedUp = true;

@@ -43,11 +43,15 @@ export {
   runGitSafe,
   getWorkspaceGitDiff,
   createIsolatedWorktree,
+  createWorktreeFromRef,
   removeIsolatedWorktree,
   syncWorktreeChangesToMain,
+  mergeWorktreeIntoTarget,
   runVerifyCommand,
   readWorktreeBaseline,
   snapshotWorktreeCheckpoint,
+  matchesAnyScopePath,
+  checkScopeViolations,
 } from './git-sandbox.js';
 
 export {
@@ -61,6 +65,17 @@ export {
 } from './cli-runner.js';
 
 export { invokePeerModel } from './peer-bridge.js';
+export {
+  MAX_SUBAGENT_DEPTH,
+  DEFAULT_SUBAGENT_CONCURRENCY,
+  MAX_SUBAGENT_TASKS,
+  assertSubagentDepthAllowed,
+  scopesOverlap,
+  normalizeSubagentTasks,
+  computeDagWaves,
+  runSubagentPool,
+  resolveDefaultSubagentHosts,
+} from './subagent.js';
 
 export {
   SHUTTLE_SKILL_MD,
@@ -74,12 +89,16 @@ export {
   readRoomWorkflows,
   clearRoomWorkflows,
   cancelWorkflowRun,
+  cancelSubagentTask,
   reconcileStaleWorkflowRuns,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
   cleanupArenaRun,
+  runFanoutSubagents,
+  applyFanoutTask,
+  cleanupFanoutRun,
   runLoungeChatReplies,
 } from './workflows.js';
 

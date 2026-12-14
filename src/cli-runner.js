@@ -349,7 +349,7 @@ export function runDirectPeerCli({
 
   return new Promise((resolve) => {
     let child = null;
-    const env = { ...process.env };
+    const env = { ...process.env, SHUTTLE_SUBAGENT_DEPTH: '1' };
     const spawnOpts = { cwd: workDir, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true };
 
     let stdoutBuf = '';

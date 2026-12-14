@@ -9,12 +9,15 @@ import {
   readRoomWorkflows,
   saveWorkflowRun,
   cancelWorkflowRun,
+  cancelSubagentTask,
 } from './workflow-store.js';
 import {
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
+  runFanoutSubagents,
+  applyFanoutTask,
 } from './workflows.js';
 import {
   startSupervisedRun,
@@ -37,18 +40,44 @@ export const MCP_TOOLS = [
   {
     name: 'shuttle_consult',
     description:
-      'Invoke local AI peers (Codex, Claude Code, Qoder, DSH) directly from your current window with zero room-joining ceremony. Modes: "review" (cross-model code review with uncommitted Git Diff), "ask" (fast second opinion), "debate" (2-round blind answer + adversarial cross-critique), "supervised" (discuss division of labor by model traits -> Supervisor creates Runbook 《事件进行谱》 -> step-by-step supervised coding -> Decision Brief 《结案决策单》), "resume_supervised" (approve paused runbook or request rework), "code" (parallel worktree arena), "apply" (adopt worktree changes into main workspace), "status" (poll progress of an async runId), or "cancel" (abort a running workflow). Set async=true for long supervised/code/debate runs to avoid client tool timeout.',
+      'Invoke local AI peers (Codex, Claude Code, Qoder, DSH) directly from your current window with zero room-joining ceremony. Modes: "review" (cross-model code review with uncommitted Git Diff), "ask" (fast second opinion), "debate" (2-round blind answer + adversarial cross-critique), "supervised" (discuss division of labor -> Supervisor creates Wave-DAG Runbook 《事件进行谱》 with optional research scouts & parallel code subagents -> 3-way merge -> Decision Brief 《结案决策单》), "resume_supervised" (approve paused runbook or request rework), "fanout" (dispatch heterogeneous parallel subagent tasks with bounded concurrency, read-only or isolated worktree code), "code" (parallel worktree arena), "apply" (adopt worktree changes into main workspace for S-*/A-*/F-* runs), "status" (poll progress of an async runId), or "cancel" (abort a run or single taskId). Set async=true for long runs to avoid client tool timeout.',
     inputSchema: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['review', 'ask', 'debate', 'supervised', 'resume_supervised', 'code', 'arena', 'apply', 'apply_arena', 'status', 'cancel'],
-          description: 'Action mode: "review" | "ask" | "debate" | "supervised" | "resume_supervised" | "code" (alias "arena") | "apply" (alias "apply_arena") | "status" | "cancel".',
+          enum: ['review', 'ask', 'debate', 'supervised', 'resume_supervised', 'fanout', 'code', 'arena', 'apply', 'apply_arena', 'status', 'cancel'],
+          description: 'Action mode: "review" | "ask" | "debate" | "supervised" | "resume_supervised" | "fanout" | "code" (alias "arena") | "apply" (alias "apply_arena") | "status" | "cancel".',
         },
         prompt: {
           type: 'string',
-          description: 'Question, review focus, debate topic, or coding requirement.',
+          description: 'Question, review focus, debate topic, coding requirement, or overall fanout title.',
+        },
+        tasks: {
+          type: 'array',
+          description: 'For "fanout" mode: list of heterogeneous subagent tasks to execute in parallel waves (depth locked to 1).',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Optional short task ID (e.g. "T1", "auth").' },
+              title: { type: 'string', description: 'Short task title.' },
+              host: { type: 'string', description: 'Target model host ("codex" | "claude" | "qoder" | "dsh" | "antigravity").' },
+              kind: { type: 'string', enum: ['read', 'code'], description: '"read" (read-only scout/audit, no worktree) or "code" (isolated worktree coding).' },
+              prompt: { type: 'string', description: 'Concrete subtask prompt.' },
+              scope: { type: 'array', items: { type: 'string' }, description: 'Optional allowed file/dir paths for code subtasks.' },
+              dependsOn: { type: 'array', items: { type: 'string' }, description: 'Optional upstream task IDs in this fanout.' },
+              verifyCmd: { type: 'string', description: 'Optional verification command for this code subtask.' },
+            },
+            required: ['prompt'],
+          },
+        },
+        taskId: {
+          type: 'string',
+          description: 'For "apply" on fanout (F-*) runs, or "cancel" to abort a single subagent task/step without killing siblings.',
+        },
+        maxConcurrency: {
+          type: 'integer',
+          description: 'Optional max concurrent subagents for "fanout" or "supervised" parallel waves (1..5, default 3).',
         },
         peers: {
           type: 'array',
@@ -314,6 +343,9 @@ export function createMcpSession(options = {}) {
         }
         if (mode === 'cancel') {
           if (!args.runId) throw new ValidationError('cancel 模式必须传入 runId');
+          if (args.taskId) {
+            return cancelSubagentTask({ home: session.home, room: roomId, runId: args.runId, taskId: args.taskId });
+          }
           return cancelWorkflowRun({ home: session.home, room: roomId, runId: args.runId });
         }
         if (mode === 'apply' || mode === 'apply_arena') {
@@ -325,6 +357,15 @@ export function createMcpSession(options = {}) {
               force: Boolean(args.force),
             });
           }
+          if (String(args.runId || '').startsWith('F-')) {
+            return applyFanoutTask({
+              home: session.home,
+              room: roomId,
+              runId: args.runId,
+              taskId: args.taskId || args.hostId,
+              force: Boolean(args.force),
+            });
+          }
           return applyArenaCandidate({
             home: session.home,
             room: roomId,
@@ -333,6 +374,14 @@ export function createMcpSession(options = {}) {
             force: Boolean(args.force),
           });
         }
+        if (mode === 'fanout') {
+          return launchMaybeAsync(Boolean(args.async), roomId, () => runFanoutSubagents({
+            ...baseOpts,
+            prompt: args.prompt || '',
+            tasks: args.tasks,
+            maxConcurrency: args.maxConcurrency,
+          }));
+        }
         if (mode === 'supervised') {
           return launchMaybeAsync(Boolean(args.async), roomId, () => startSupervisedRun({
             ...baseOpts,
@@ -340,6 +389,7 @@ export function createMcpSession(options = {}) {
             verifyCmd: args.verifyCmd || '',
             pauseAfterPlan: args.pauseAfterPlan,
             supervisor: args.supervisor || undefined,
+            maxConcurrency: args.maxConcurrency,
           }));
         }
         if (mode === 'resume_supervised') {

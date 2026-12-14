@@ -34,11 +34,15 @@ import {
   readRoomWorkflows,
   clearRoomWorkflows,
   cancelWorkflowRun,
+  cancelSubagentTask,
   runPeerConsult,
   runRoundtableDebate,
   runWorktreeArena,
   applyArenaCandidate,
   cleanupArenaRun,
+  runFanoutSubagents,
+  applyFanoutTask,
+  cleanupFanoutRun,
   runLoungeChatReplies,
   readProfiles,
   updateProfiles,
@@ -174,6 +178,22 @@ export async function startConsoleWorkflow(body = {}, {
   const peers = filteredPeers.length ? filteredPeers : undefined;
 
   const launch = () => {
+    if (mode === 'fanout') {
+      return runFanoutSubagents({
+        home,
+        userHome,
+        room,
+        workspace,
+        from: humanId,
+        peers,
+        prompt: body.prompt || '',
+        tasks: body.tasks,
+        maxConcurrency: body.maxConcurrency,
+        syncDirty: body.syncDirty !== false,
+        runnerFn,
+        onUpdate,
+      });
+    }
     if (mode === 'supervised') {
       return startSupervisedRun({
         home,
@@ -189,6 +209,7 @@ export async function startConsoleWorkflow(body = {}, {
         discussBeforePlan: body.discussBeforePlan,
         pauseAfterPlan: body.pauseAfterPlan,
         maxStepRetries: body.maxStepRetries,
+        maxConcurrency: body.maxConcurrency,
         syncDirty: body.syncDirty !== false,
         runnerFn,
         onUpdate,
@@ -402,6 +423,9 @@ export function getHomeSnapshot({
   const hostLive = {};
   for (const h of hosts) {
     const wfItem = runningWf?.items?.[h.id] || null;
+    const isFanoutWorking = runningWf?.kind === 'fanout' && Object.values(runningWf.items || {}).some(
+      it => it && it.hostId === h.id && (it.status === 'running' || it.status === 'verifying'),
+    );
     const isSupWorking = runningWf?.kind === 'supervised' && (
       (runningWf.phase === 'discussing' && (runningWf.peers || []).includes(h.id)) ||
       ((runningWf.phase === 'planning' || runningWf.phase === 'summarizing') && runningWf.supervisor === h.id) ||
@@ -411,7 +435,7 @@ export function getHomeSnapshot({
         (runningWf.runbook?.steps?.some(s => s.status === 'supervising') && runningWf.supervisor === h.id)
       ))
     );
-    const isWorking = Boolean((wfItem && wfItem.status === 'running') || isSupWorking);
+    const isWorking = Boolean((wfItem && wfItem.status === 'running') || isSupWorking || isFanoutWorking);
     const recentLounge = loungeMsgs.some(ev => (nowMs - (ev.ts || 0)) < 240_000 && String(ev.from || '').toLowerCase().startsWith(h.id));
     const state = isWorking
       ? 'working'
@@ -586,6 +610,12 @@ export function handleConsoleAction(action, body = {}, {
     return res;
   }
 
+  if (action === 'workflow-cancel-task') {
+    const res = cancelSubagentTask({ home, room: chosenRoom, runId: body.runId, taskId: body.taskId });
+    onUpdate?.(chosenRoom);
+    return res;
+  }
+
   if (action === 'arena-apply') {
     if (String(body.runId || '').startsWith('S-')) {
       return applySupervisedRun({
@@ -593,6 +623,16 @@ export function handleConsoleAction(action, body = {}, {
         room: chosenRoom,
         runId: body.runId,
         cleanupAfterApply: body.cleanupAfterApply !== false,
+        force: Boolean(body.force),
+      });
+    }
+    if (String(body.runId || '').startsWith('F-')) {
+      return applyFanoutTask({
+        home,
+        room: chosenRoom,
+        runId: body.runId,
+        taskId: body.taskId || body.hostId,
+        cleanupTaskAfterApply: body.cleanupAfterApply !== false,
         force: Boolean(body.force),
       });
     }
@@ -609,6 +649,9 @@ export function handleConsoleAction(action, body = {}, {
   if (action === 'arena-cleanup') {
     if (String(body.runId || '').startsWith('S-')) {
       return cleanupSupervisedRun({ home, room: chosenRoom, runId: body.runId });
+    }
+    if (String(body.runId || '').startsWith('F-')) {
+      return cleanupFanoutRun({ home, room: chosenRoom, runId: body.runId });
     }
     return cleanupArenaRun({ home, room: chosenRoom, runId: body.runId });
   }
